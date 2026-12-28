@@ -1,0 +1,86 @@
+/// The monochrome petrol / emerald film look as a 3D LUT, built with `pkg/color`
+/// (sRGB transfer, a contrast `Curve`, linear-light gradient map) and exportable as `.cube`.
+namespace pblood.lut
+
+/// Gradient stops of the look, sRGB-encoded, dark to light.
+priv fn stops() -> Vec<color.Rgb> {
+    [
+        color.Rgb.from_srgb_u8(2, 10, 12),
+        color.Rgb.from_srgb_u8(8, 38, 44),
+        color.Rgb.from_srgb_u8(22, 92, 82),
+        color.Rgb.from_srgb_u8(70, 160, 128),
+        color.Rgb.from_srgb_u8(170, 222, 196),
+        color.Rgb.from_srgb_u8(236, 251, 242),
+    ]
+}
+
+priv fn lerp_rgb(a: color.Rgb, b: color.Rgb, t: f32) -> color.Rgb {
+    color.Rgb.new(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t)
+}
+
+/// Grades one sRGB-encoded colour (the LUT's input domain) to the petrol / emerald look.
+pub fn grade(c: color.Rgb, curve: color.Curve, st: [color.Rgb], chroma: f32) -> color.Rgb {
+    let lin = color.Transfer.Srgb.decode_rgb(c)
+    let y = lin.relative_luminance().to_f32()
+    let s = color.Transfer.Srgb.encode(y.to_f64()).to_f32()
+    let k = std.num.clamp(curve.sample(s), 0.0, 1.0)
+    let segs = (st.len() - 1).to_f32()
+    let pos = k * segs
+    let i = std.num.min(pos.floor().to_u64(), st.len() - 2)
+    let f = pos - i.to_f32()
+    let g = lerp_rgb(st[i], st[i + 1], f)
+    let gl = g.relative_luminance().to_f32()
+    let scale = if y > 0.0001 { gl / y } else { 0.0 }
+    let tint = color.Rgb.new(lin.r * scale, lin.g * scale, lin.b * scale)
+    let mixed = lerp_rgb(g, tint, chroma)
+    color.Transfer.Srgb.encode_rgb(mixed).clean()
+}
+
+/// `n`^3 RGB triples, red fastest (the `.cube` order), sRGB-encoded in and out.
+pub fn build(n: u64, chroma: f32) -> Vec<f32> fails { color.CurveError } {
+    let curve = color.Curve.new([
+        color.Knot { x: 0.0, y: 0.0 },
+        color.Knot { x: 0.18, y: 0.12 },
+        color.Knot { x: 0.5, y: 0.52 },
+        color.Knot { x: 0.82, y: 0.9 },
+        color.Knot { x: 1.0, y: 1.0 },
+    ])?
+    let st = stops()
+    let out: Vec<f32> = Vec.with_capacity(n * n * n * 3)
+    let d = (n - 1).to_f32()
+    for b in 0..n {
+        for g in 0..n {
+            for r in 0..n {
+                let c = color.Rgb.new(r.to_f32() / d, g.to_f32() / d, b.to_f32() / d)
+                let o = grade(c, curve, st, chroma)
+                out.push(o.r)
+                out.push(o.g)
+                out.push(o.b)
+            }
+        }
+    }
+    out
+}
+
+/// Serialises a LUT built by `build` as an Adobe/Resolve `.cube` file.
+pub fn to_cube(title: str, n: u64, data: [f32]) -> str {
+    let s = "TITLE \"$title\"\nLUT_3D_SIZE $n\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n"
+    let i: u64 = 0
+    while i + 2 < data.len() {
+        s.push("${fmt6(data[i])} ${fmt6(data[i + 1])} ${fmt6(data[i + 2])}\n")
+        i += 3
+    }
+    s
+}
+
+/// Fixed 6-decimal formatting (stable bytes for golden files).
+priv fn fmt6(x: f32) -> str {
+    let v = std.num.clamp(x, 0.0, 1.0)
+    let scaled = (v.to_f64() * 1000000.0).round().to_u64()
+    let ip = scaled / 1000000
+    let fp = scaled % 1000000
+    let fs = "$fp"
+    let pad = ""
+    for _ in fs.len()..6 { pad.push("0") }
+    "$ip.$pad$fs"
+}

@@ -1,0 +1,52 @@
+/// Generator 1 morphogenesis (Houdini-style, decoupled from rendering): the hero cells of a
+/// translucent-membrane shot as a pure function of (seed, t). Drift comes from `pkg/noise`
+/// wiggles, mitosis is a closed-form `pkg/motion` spring, so any frame can be evaluated in any
+/// order and gives the same cells.
+namespace pblood.gen.cells
+
+@derive(Copy)
+pub struct Params {
+    pub count: u64 = 7
+    /// Seconds between staggered divisions.
+    pub stagger: f32 = 1.6
+    /// First division time.
+    pub first_split: f32 = 1.2
+    pub drift: f32 = 0.035
+    pub spring: motion.Spring = motion.Spring { duration: 1.8, bounce: 0.18 }
+}
+
+/// Mitosis progress in [0, 1]: rest before `start`, then an underdamped spring towards 1.
+pub fn split_at(p: Params, start: f32, t: f32) -> f32 {
+    if t <= start { return 0.0 }
+    let pose = motion.sample(p.spring, 0.0, 0.0, 1.0, t - start)
+    std.num.clamp(pose.x, 0.0, 1.0)
+}
+
+/// The hero cells at time `t` seconds, sorted far -> near (the order the shader composites in).
+pub fn at(seed: u32, t: f64, p: Params) -> Vec<pblood.contract.CellInst> {
+    let out: Vec<pblood.contract.CellInst> = Vec.with_capacity(p.count)
+    let n = std.num.min(p.count, pblood.contract.MAX_CELLS)
+    for i in 0..n {
+        let iu = i.to_u32()
+        let bx = (pblood.rng.hash01(seed, iu, 1) - 0.5) * 1.5
+        let by = (pblood.rng.hash01(seed, iu, 2) - 0.5) * 0.8
+        let nz = noise.Noise { seed: seed + iu * 31 }
+        let wx = nz.wiggle(0.12, p.drift, 2, 0.5, t)
+        let wy = noise.Noise { seed: seed + iu * 31 + 7 }.wiggle(0.12, p.drift, 2, 0.5, t)
+        let start = p.first_split + p.stagger * i.to_f32() + pblood.rng.hash01(seed, iu, 3) * 0.4
+        let split = split_at(p, start, t.to_f32())
+        let prophase = std.num.clamp((t.to_f32() - start + 0.8) / 0.8, 0.0, 1.0)
+        out.push(pblood.contract.CellInst {
+            x: bx + wx,
+            y: by + wy,
+            radius: 0.075 + 0.045 * pblood.rng.hash01(seed, iu, 4),
+            depth: 0.22 + 0.5 * pblood.rng.hash01(seed, iu, 5),
+            phase: pblood.rng.hash01(seed, iu, 6) * 6.2831,
+            nucleus: 1.0 - 0.18 * prophase * (1.0 - split),
+            split,
+            axis: pblood.rng.hash01(seed, iu, 7) * 3.1416 + 0.05 * t.to_f32(),
+        })
+    }
+    out.sort_by { a, b => if a.depth > b.depth { Ordering.Less } else if a.depth < b.depth { Ordering.Greater } else { Ordering.Equal } }
+    out
+}

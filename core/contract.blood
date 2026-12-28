@@ -1,0 +1,114 @@
+/// The GPU contract shared by Blood and Metal: per-frame uniforms, hero-cell instances and the
+/// unified HDR G-buffer layout. `@derive(abi.Metal)` emits the MSL structs from these exact
+/// definitions, so the shader header can never drift from the Blood side.
+namespace pblood.contract
+
+/// Generators known to the engine (`gen_kind` in `FrameU`).
+@derive(Copy, Eq, Show)
+pub enum Generator { Cells, Voronoi }
+
+pub fn Generator.id(g: Generator) -> u32 { match g { .Cells => 0, .Voronoi => 1 } }
+pub fn Generator.label(g: Generator) -> str { match g { .Cells => "cells", .Voronoi => "voronoi" } }
+pub fn Generator.from_id(id: u32) -> Generator { if id == 1 { .Voronoi } else { .Cells } }
+
+/// Microscope illumination modes (`mode` in `FrameU`).
+@derive(Copy, Eq, Show)
+pub enum Mode { Brightfield, PhaseContrast, DarkField }
+
+pub fn Mode.id(m: Mode) -> u32 { match m { .Brightfield => 0, .PhaseContrast => 1, .DarkField => 2 } }
+pub fn Mode.label(m: Mode) -> str { match m { .Brightfield => "brightfield", .PhaseContrast => "phase", .DarkField => "darkfield" } }
+pub fn Mode.from_id(id: u32) -> Mode { match id { 0 => .Brightfield, 2 => .DarkField, _ => .PhaseContrast } }
+
+/// Most hero cells a frame can carry (`cells` buffer capacity).
+pub const MAX_CELLS: u64 = 64
+
+/// Per-frame uniforms, bound at `buffer(0)` of every kernel.
+@repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
+pub struct FrameU {
+    // resolution
+    pub width: f32
+    pub height: f32
+    pub inv_width: f32
+    pub inv_height: f32
+    // deterministic clock: t = frame / fps
+    pub t: f32
+    pub dt: f32
+    pub frame: u32
+    pub fps: u32
+    pub seed: u32
+    pub gen_kind: u32
+    pub mode: u32
+    pub cell_count: u32
+    // camera (2.5D): pan in field units, zoom, roll
+    pub cam_x: f32
+    pub cam_y: f32
+    pub cam_zoom: f32
+    pub cam_roll: f32
+    // focus / macro DoF: focus plane in [0, 1] depth, aperture = CoC in px per unit depth
+    pub focus: f32
+    pub aperture: f32
+    pub bokeh: f32
+    pub max_coc: f32
+    // microscope optics
+    pub phase_gain: f32
+    pub halo_radius: f32
+    pub dark_gain: f32
+    pub absorb: f32
+    // halation
+    pub hal_threshold: f32
+    pub hal_gain: f32
+    pub hal_radius: f32
+    pub hal_warmth: f32
+    // grade
+    pub exposure: f32
+    pub contrast: f32
+    pub grain: f32
+    pub vignette: f32
+    pub lut_mix: f32
+    pub lut_size: f32
+    pub noise_size: f32
+    pub grain_size: f32
+    // generator controls
+    pub density: f32
+    pub scale: f32
+    pub wobble: f32
+    pub flow: f32
+}
+
+/// One hero cell produced by the Blood morphogenesis step (`buffer(1)`).
+@repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
+pub struct CellInst {
+    pub x: f32
+    pub y: f32
+    pub radius: f32
+    pub depth: f32
+    pub phase: f32
+    pub nucleus: f32
+    pub split: f32
+    pub axis: f32
+}
+
+/// The unified HDR G-buffer every generator writes and the optical chain reads.
+@derive(Copy, Eq, Show)
+pub enum Plane {
+    /// rgba16f: absorbance tint (rgb, premultiplied) + density / coverage (a).
+    Density
+    /// rgba16f: surface normal (xyz, view space) + optical path difference (w, waves).
+    Normal
+    /// rgba16f: linear depth in [0, 1] (x), signed CoC px (y), emission (z), layer id (w).
+    Depth
+    /// rg16f: screen-space velocity in px per frame.
+    Velocity
+}
+
+pub fn Plane.all() -> Vec<Plane> { [.Density, .Normal, .Depth, .Velocity] }
+pub fn Plane.format(p: Plane) -> str { match p { .Velocity => "rg16f", _ => "rgba16f" } }
+pub fn Plane.slot(p: Plane) -> u32 { match p { .Density => 0, .Normal => 1, .Depth => 2, .Velocity => 3 } }
+pub fn Plane.label(p: Plane) -> str { match p { .Density => "density", .Normal => "normal", .Depth => "depth", .Velocity => "velocity" } }
+
+/// The MSL prelude shared with `shaders/pblood.metal`, generated from the structs above.
+pub fn metal_header() -> str {
+    let f: Option<FrameU> = .None
+    let c: Option<CellInst> = .None
+    abi.metal_header([abi.Metal.metal_decl(f), abi.Metal.metal_decl(c)])
+}

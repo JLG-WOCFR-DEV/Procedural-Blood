@@ -1,0 +1,282 @@
+/// Interactive viewer: a native `pkg/ui` window (Metal on macOS) showing the engine's output through
+/// an external texture slot, with frame-accurate scrubbing and a GPU timing HUD.
+///
+/// Keys: Space play/pause, Left/Right +-1 frame (Shift +-10), Home/End, 1 brightfield, 2 phase
+/// contrast, 3 dark field, 0 film modes, G cycle generator, [ ] focus, F auto focus, H HUD,
+/// S snapshot (PNG16 of the current frame), Esc quit.
+namespace pblood.app
+
+pub const SLOT: u32 = 1
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Play
+    Step { n: i64 }
+    Seek { f: f32 }
+    Home
+    End
+    Mode { m: u32 }
+    Gen
+    Focus { d: f32 }
+    FocusAuto
+    Snap
+    Hud
+    Quit
+    Tick
+}
+
+pub struct State {
+    pub frame: u64 = 0
+    pub total: u64 = 1
+    pub fps: u32 = 60
+    pub playing: bool = false
+    pub play_t0: u64 = 0
+    pub play_f0: u64 = 0
+    pub next_due: u64 = 0
+    /// 0 = follow the film, 1..3 = brightfield / phase / dark field.
+    pub mode_ov: u32 = 0
+    /// 0 = follow the film, 1 = cells, 2 = voronoi.
+    pub gen_ov: u32 = 0
+    pub focus_ov: f32 = -1.0
+    pub hud: bool = true
+    pub dirty: bool = true
+    pub snap: bool = false
+    pub quit: bool = false
+    pub timings: pblood.engine.Timings = pblood.engine.Timings {}
+    pub fps_ema: f32 = 0.0
+    pub last_present: u64 = 0
+    pub shot: u64 = 0
+    pub shots: u64 = 1
+    pub mode_label: str = ""
+    pub gen_label: str = ""
+    pub focus: f32 = 0.0
+    pub rss: u64 = 0
+    pub gpu_mem: u64 = 0
+    pub rendered: u64 = 0
+    pub status: str = ""
+    pub width: u64 = 0
+    pub height: u64 = 0
+}
+
+priv fn clamp_frame(s: State, f: i64) -> u64 {
+    if f < 0 { 0 } else { std.num.min(f.to_u64(), s.total - 1) }
+}
+
+pub fn update(mut s: State, move msg: Msg, now: u64) {
+    match move msg {
+        Msg.Play => {
+            s.playing = !s.playing
+            s.play_t0 = now
+            s.play_f0 = s.frame
+            s.next_due = now
+        },
+        Msg.Step { n } => { s.playing = false; s.frame = clamp_frame(s, s.frame.to_i64() + n); s.dirty = true },
+        Msg.Seek { f } => { s.playing = false; s.frame = clamp_frame(s, f.round().to_i64()); s.dirty = true },
+        Msg.Home => { s.frame = 0; s.play_t0 = now; s.play_f0 = 0; s.dirty = true },
+        Msg.End => { s.playing = false; s.frame = s.total - 1; s.dirty = true },
+        Msg.Mode { m } => { s.mode_ov = m; s.dirty = true },
+        Msg.Gen => { s.gen_ov = (s.gen_ov + 1) % 3; s.dirty = true },
+        Msg.Focus { d } => {
+            let base = if s.focus_ov < 0.0 { s.focus } else { s.focus_ov }
+            s.focus_ov = std.num.clamp(base + d, 0.0, 1.0)
+            s.dirty = true
+        },
+        Msg.FocusAuto => { s.focus_ov = -1.0; s.dirty = true },
+        Msg.Snap => { s.snap = true },
+        Msg.Hud => { s.hud = !s.hud },
+        Msg.Quit => { s.quit = true },
+        Msg.Tick => {},
+    }
+}
+
+pub fn overrides(s: State) -> pblood.shots.Overrides {
+    let mode: Option<pblood.contract.Mode> = if s.mode_ov == 0 { .None } else { .Some(pblood.contract.Mode.from_id(s.mode_ov - 1)) }
+    let generator: Option<pblood.contract.Generator> = if s.gen_ov == 0 { .None } else { .Some(pblood.contract.Generator.from_id(s.gen_ov - 1)) }
+    let focus: Option<f32> = if s.focus_ov < 0.0 { .None } else { .Some(s.focus_ov) }
+    pblood.shots.Overrides { mode, generator, focus }
+}
+
+priv fn line(mut v: ui.View<Msg>, key: str, text: str, st: ui.StyleId) { v.text(key, text, st) }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    v.key(.Space, none, Msg.Play)
+    v.key(.Right, none, Msg.Step { n: 1 })
+    v.key(.Left, none, Msg.Step { n: -1 })
+    v.key(.Right, shift, Msg.Step { n: 10 })
+    v.key(.Left, shift, Msg.Step { n: -10 })
+    v.key(.Home, none, Msg.Home)
+    v.key(.End, none, Msg.End)
+    v.key(.Escape, none, Msg.Quit)
+    v.key(.Char('0'), none, Msg.Mode { m: 0 })
+    v.key(.Char('1'), none, Msg.Mode { m: 1 })
+    v.key(.Char('2'), none, Msg.Mode { m: 2 })
+    v.key(.Char('3'), none, Msg.Mode { m: 3 })
+    v.key(.Char('g'), none, Msg.Gen)
+    v.key(.Char('['), none, Msg.Focus { d: -0.02 })
+    v.key(.Char(']'), none, Msg.Focus { d: 0.02 })
+    v.key(.Char('f'), none, Msg.FocusAuto)
+    v.key(.Char('h'), none, Msg.Hud)
+    v.key(.Char('s'), none, Msg.Snap)
+    let mono = v.style(ui.Style { color: .Some(ui.Color.srgb(170, 222, 196, 1.0)), font: ui.Font { size_pt: 12.0, tabular_digits: true } })
+    let dim = v.style(ui.Style { color: .Some(ui.Color.srgb(110, 150, 136, 1.0)), font: ui.Font { size_pt: 11.0 } })
+    let head = v.style(ui.Style { color: .Some(ui.Color.srgb(236, 251, 242, 1.0)), font: ui.Font { size_pt: 15.0 } })
+    let root = v.style(ui.Style { bg: .Some(ui.Color.srgb(4, 14, 16, 1.0)) })
+    let slot = ui.ExternalSlot.new(SLOT) ?? return
+    let clock = pblood.clock.Clock { frame: s.frame, fps: s.fps }
+    let t = clock.t()
+    v.row("root", ui.Box { style: root, gap: 14.0, pad: ui.Insets.all(14.0), h: .Fill }) { mut v =>
+        v.col("stage", ui.Box { gap: 8.0, w: .Hug }) { mut v =>
+            v.image("frame", ui.Size { w: 1280.0, h: 720.0 }, ui.ImageId.external(slot))
+            ui.kit.slider(mut v, "scrub", "frame", s.frame.to_f32(), ui.kit.SliderSpec { min: 0.0, max: (s.total - 1).to_f32(), step: 1.0, width: 1280.0 }, .Dark, { x => Msg.Seek { f: x } })
+        }
+        if s.hud {
+            v.col("hud", ui.Box { gap: 5.0, w: .Fixed { pt: 300.0 } }) { mut v =>
+                line(mut v, "title", "Procedural-Blood", head)
+                line(mut v, "sub", "specimen_01  ${s.width}x${s.height}  Metal", dim)
+                line(mut v, "tc", "frame ${s.frame} / ${s.total - 1}   ${clock.timecode()}   ${pblood.stats.f2(t.to_f32())} s", mono)
+                line(mut v, "shot", "shot ${s.shot + 1}/${s.shots}  ${s.gen_label}  ${s.mode_label}", mono)
+                line(mut v, "focus", "focus ${pblood.stats.f2(s.focus)} ${if s.focus_ov < 0.0 { "(rack)" } else { "(manual)" }}", mono)
+                line(mut v, "play", if s.playing { "playing  ${pblood.stats.f2(s.fps_ema)} fps" } else { "paused" }, mono)
+                line(mut v, "gpuh", "GPU ms (synchronous)", dim)
+                line(mut v, "g0", "gen       ${pblood.stats.f2(s.timings.gen)}", mono)
+                line(mut v, "g1", "optics    ${pblood.stats.f2(s.timings.optics)}", mono)
+                line(mut v, "g2", "dof       ${pblood.stats.f2(s.timings.dof)}", mono)
+                line(mut v, "g3", "halation  ${pblood.stats.f2(s.timings.halation)}", mono)
+                line(mut v, "g4", "finish    ${pblood.stats.f2(s.timings.finish)}", mono)
+                line(mut v, "g5", "total     ${pblood.stats.f2(s.timings.gpu_total)}   cpu ${pblood.stats.f2(s.timings.cpu_encode)}", mono)
+                line(mut v, "mem", "rss ${pblood.stats.mib(s.rss)} MiB  gpu ${pblood.stats.mib(s.gpu_mem)} MiB", mono)
+                ui.kit.segments(mut v, "modes", ["film", "bright", "phase", "dark"], s.mode_ov.to_u64(), 300.0, .Dark, { i => Msg.Mode { m: i.to_u32() } })
+                v.row("btns", ui.Box { gap: 6.0 }) { mut v =>
+                    v.button("play_b", if s.playing { "pause" } else { "play" }, Msg.Play)
+                    v.button("gen_b", "generator", Msg.Gen)
+                    v.button("snap_b", "snapshot", Msg.Snap)
+                }
+                line(mut v, "keys", "space play  <- -> step  [ ] focus  f rack  1 2 3 0 mode  g gen  s snap", dim)
+                line(mut v, "status", s.status.clone(), dim)
+            }
+        }
+    }
+}
+
+/// Renders the state's frame and hands it to the window. Returns false when the engine refused.
+priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, mut s: State, host: u64) -> bool needs { pblood.engine.Native } {
+    let inp = pblood.shots.compose(film, s.frame, e.width, e.height, pblood.assets.LUT_SIZE, pblood.assets.NOISE_SIZE, overrides(s))
+    if pblood.engine.Native.render(e.handle, inp.u, inp.cells) == 0 { return false }
+    let _ = pblood.engine.Native.present(e.handle, host, SLOT.to_u64())
+    s.timings = e.timings()
+    s.shot = inp.cursor.shot
+    s.mode_label = inp.look.mode.label()
+    s.gen_label = pblood.contract.Generator.from_id(inp.u.gen_kind).label()
+    s.focus = inp.u.focus
+    s.rendered += 1
+    true
+}
+
+priv fn snapshot(e: pblood.engine.Engine, film: pblood.shots.Film, mut s: State) needs { pblood.engine.Native, std.sys.Fs } {
+    let rep = pblood.export.Report {}
+    let png = pblood.export.render_png(e, film, s.frame, mut rep) catch { err => { s.status = "snapshot failed: $err"; return } }
+    let path = "out/snapshots/frame_${s.frame}.png"
+    let wrote = try {
+        std.sys.Fs.make_dir_all("out/snapshots")?
+        std.sys.Fs.write(path, png)?
+    }
+    if wrote is .Err(std.sys.IoError { kind, .. }) { s.status = "write failed ($kind): $path"; return }
+    s.status = "saved $path"
+    s.dirty = true
+}
+
+/// Writes what the window actually shows (8-bit RGBA readback) for automated checks.
+priv fn probe_window(mut r: ui.app.Runner<ui.app.Main, Msg>, path: str) -> u64 needs { ui.WindowHost, std.sys.Fs } {
+    let got: u64 = 0
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        let sz = w.pixel_size()
+        if !sz.is_empty() {
+            let buf: Vec<u8> = Vec.filled(sz.byte_len(), 0)
+            let n = w.read_pixels(mut buf.items.slice_mut(0, sz.byte_len()))
+            if n > 0 {
+                // the drawable is BGRA: swap to RGBA for PNG
+                let i: u64 = 0
+                while i + 3 < n {
+                    let b = buf[i]
+                    buf[i] = buf[i + 2]
+                    buf[i + 2] = b
+                    i += 4
+                }
+                let img = image.Image { w: sz.w, h: sz.h, pixels: buf }
+                let png = image.png_encode(img) ?? []
+                if png.len() > 0 && (try std.sys.Fs.write(path, png)).is_ok() { got = n }
+            }
+        }
+    }
+    got
+}
+
+pub fn run(w: u64, h: u64, frame: u64, quit_after: u64) -> u8 needs { ui.WindowHost, pblood.engine.Native, std.sys.Fs, std.sys.Stdio } {
+    let film = pblood.shots.specimen_01()
+    let e = pblood.assets.open_engine(w, h) catch {
+        pblood.engine.EngineError { msg } => { std.sys.Stdio.eprintln("pblood: engine: $msg"); return 1 },
+        color.CurveError { .. } => { return 1 },
+    }
+    defer e.close()
+    let s = State { total: film.total_frames(), fps: film.fps, shots: film.shots.len(), width: w, height: h }
+    s.frame = std.num.min(frame, s.total - 1)
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let probed = false
+    let step_ns = 1_000_000_000 / film.fps.to_u64()
+    while r.next(
+        mut s,
+        { s, mut sh => {
+            sh.window(ui.app.MAIN, "Procedural-Blood", 1628.0, 820.0)
+            if s.playing { sh.at("tick", s.next_due, Msg.Tick) } else if s.dirty || (quit_after > 0 && s.rendered >= quit_after) { sh.frame() }
+        } },
+        { _w, s, mut v => { draw(s, mut v) } },
+        { mut s, move msg, mut _cmds => { update(mut s, move msg, ui.WindowHost.now_ns()) } },
+    ) {
+        if s.quit { r.request_quit() }
+        let now = r.now_ns()
+        if s.playing {
+            // the film clock stays frame-exact; wall time only decides which frame is due
+            let k = (now - std.num.min(s.play_t0, now)) / step_ns
+            let f = (s.play_f0 + k) % s.total
+            if f != s.frame { s.frame = f; s.dirty = true }
+            s.next_due = s.play_t0 + (k + 1) * step_ns
+        }
+        if s.snap { s.snap = false; snapshot(e, film, mut s) }
+        if s.dirty {
+            s.dirty = false
+            let host = r.window_handle(ui.app.MAIN)
+            if host != 0 && render(e, film, mut s, host) {
+                if s.last_present > 0 && now > s.last_present {
+                    let inst = 1000000000.0 / (now - s.last_present).to_f32()
+                    s.fps_ema = if s.fps_ema == 0.0 { inst } else { s.fps_ema * 0.9 + inst * 0.1 }
+                }
+                s.last_present = now
+                s.rss = pblood.engine.Native.rss()
+                s.gpu_mem = pblood.engine.Native.gpu_allocated(e.handle)
+                r.invalidate(ui.app.MAIN)
+            }
+        }
+        if quit_after > 0 {
+            if probed {
+                // one turn after the last present: the window has drawn it, so its replay is valid
+                let n = probe_window(mut r, "out/viewer_probe.png")
+                std.sys.Stdio.eprintln("viewer: ${s.rendered} frames, ${pblood.stats.f2(s.fps_ema)} fps, gpu ${pblood.stats.f2(s.timings.gpu_total)} ms, rss ${pblood.stats.mib(pblood.engine.Native.rss())} MiB, footprint ${pblood.stats.mib(pblood.engine.Native.footprint())} MiB, window probe ${n} bytes")
+                r.request_quit()
+            } else if s.rendered >= quit_after {
+                probed = true
+                s.playing = false
+                s.dirty = false
+                r.invalidate(ui.app.MAIN)
+            } else if !s.playing && s.rendered >= 1 {
+                s.playing = true
+                s.play_t0 = now
+                s.play_f0 = s.frame
+                s.next_due = now
+            }
+        }
+    }
+    0
+}

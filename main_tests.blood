@@ -1,0 +1,13 @@
+namespace pblood
+
+test "parse render args" {
+    let a = parse_args(["render", "--from", "10", "--to", "20", "--size", "1280x720", "--verify"])?
+    assert a.cmd == "render" && a.first == 10 && a.last == 20 && a.width == 1280 && a.height == 720 && a.verify
+}
+
+test "default is the viewer and bad flags are refused" {
+    let a = parse_args([])?
+    assert a.cmd == "view" && a.width == 1920
+    let bad = try parse_args(["render", "--size", "12"])
+    assert bad.is_err()
+}

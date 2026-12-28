@@ -1,0 +1,75 @@
+/// Composition: (film, global frame, overrides) -> the exact GPU inputs of that frame.
+/// Pure and order-independent: rendering frame N never depends on having rendered N - 1.
+namespace pblood.shots
+
+/// Interactive overrides from the viewer (none in exports).
+@derive(Copy, Show)
+pub struct Overrides {
+    pub mode: Option<pblood.contract.Mode> = .None
+    pub generator: Option<pblood.contract.Generator> = .None
+    pub focus: Option<f32> = .None
+}
+
+pub struct FrameInputs {
+    pub u: pblood.contract.FrameU
+    pub cells: Vec<pblood.contract.CellInst>
+    pub cursor: Cursor
+    pub look: pblood.optics.Look
+}
+
+pub fn blank_frame() -> pblood.contract.FrameU {
+    pblood.contract.FrameU {
+        width: 0.0, height: 0.0, inv_width: 0.0, inv_height: 0.0,
+        t: 0.0, dt: 0.0, frame: 0, fps: 60, seed: 0, gen_kind: 0, mode: 1, cell_count: 0,
+        cam_x: 0.0, cam_y: 0.0, cam_zoom: 1.0, cam_roll: 0.0,
+        focus: 0.5, aperture: 0.0, bokeh: 0.0, max_coc: 1.0,
+        phase_gain: 0.0, halo_radius: 0.0, dark_gain: 0.0, absorb: 0.0,
+        hal_threshold: 1.0, hal_gain: 0.0, hal_radius: 0.0, hal_warmth: 0.0,
+        exposure: 0.0, contrast: 1.0, grain: 0.0, vignette: 0.0, lut_mix: 0.0, lut_size: 33.0,
+        noise_size: 64.0, grain_size: 1.0, density: 0.8, scale: 1.0, wobble: 1.0, flow: 0.0,
+    }
+}
+
+pub fn compose(f: Film, frame: u64, w: u64, h: u64, lut_size: u64, noise_size: u64, ov: Overrides) -> FrameInputs {
+    let cur = f.cursor(frame)
+    let s = f.shots[cur.shot]
+    let t = cur.local_t
+    let mode = ov.mode ?? s.mode
+    let generator = ov.generator ?? s.generator
+    let look = pblood.optics.Look.for_mode(mode)
+    let u = blank_frame()
+    u.width = w.to_f32()
+    u.height = h.to_f32()
+    u.inv_width = 1.0 / w.to_f32()
+    u.inv_height = 1.0 / h.to_f32()
+    u.t = t.to_f32()
+    u.dt = 1.0 / f.fps.to_f32()
+    u.frame = frame.to_u32()
+    u.fps = f.fps
+    u.seed = f.seed * 7919 + s.seed
+    u.gen_kind = generator.id()
+    // camera: push-in plus a slow noise drift (pkg/noise wiggle, deterministic in t)
+    let nz = noise.Noise { seed: u.seed }
+    u.cam_zoom = s.zoom_at(t)
+    u.cam_x = s.pan_x * t.to_f32() / s.seconds.to_f32() + nz.wiggle(0.2, 0.012, 2, 0.5, t)
+    u.cam_y = s.pan_y * t.to_f32() / s.seconds.to_f32() + noise.Noise { seed: u.seed + 1 }.wiggle(0.2, 0.012, 2, 0.5, t)
+    u.cam_roll = s.roll * t.to_f32() / s.seconds.to_f32()
+    u.focus = ov.focus ?? s.focus_at(t)
+    look.write(mut u)
+    // keep blur sizes resolution independent (tuned at 1080p)
+    let k = h.to_f32() / 1080.0
+    u.aperture = u.aperture * k
+    u.max_coc = u.max_coc * k
+    u.lut_size = lut_size.to_f32()
+    u.noise_size = noise_size.to_f32()
+    u.grain_size = u.grain_size * std.num.max(k, 0.5)
+    u.density = s.density
+    u.scale = s.scale
+    u.wobble = s.wobble
+    u.flow = s.flow
+    let cells: Vec<pblood.contract.CellInst> = if generator == .Cells {
+        pblood.gen.cells.at(u.seed, t, pblood.gen.cells.Params {})
+    } else { [] }
+    u.cell_count = cells.len().to_u32()
+    FrameInputs { u, cells, cursor: cur, look }
+}

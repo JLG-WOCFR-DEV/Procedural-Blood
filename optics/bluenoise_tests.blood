@@ -1,0 +1,46 @@
+namespace pblood.bluenoise
+
+priv fn box_variance(v: [f32], n: u64) -> f32 {
+    // variance of a 3x3 toroidal box filter: low for blue noise, high for white noise
+    let sum: f32 = 0.0
+    let sq: f32 = 0.0
+    for y in 0..n {
+        for x in 0..n {
+            let acc: f32 = 0.0
+            for dy in 0..3 {
+                for dx in 0..3 {
+                    acc += v[((y + dy + n - 1) % n) * n + (x + dx + n - 1) % n]
+                }
+            }
+            let m = acc / 9.0
+            sum += m
+            sq += m * m
+        }
+    }
+    let cnt = (n * n).to_f32()
+    let mean = sum / cnt
+    sq / cnt - mean * mean
+}
+
+test "void-and-cluster ranks are a permutation with blue spectrum" {
+    let n: u64 = 16
+    let v = generate(n, 7)
+    assert v.len() == n * n
+    let seen: Vec<bool> = Vec.filled(n * n, false)
+    for x in v {
+        let r = (x * (n * n - 1).to_f32()).round().to_u64()
+        assert !seen[r]
+        seen[r] = true
+    }
+    // white noise of the same values: a fixed shuffle
+    let w: Vec<f32> = Vec.filled(n * n, 0.0)
+    let rng = pblood.rng.Rng { state: 99 }
+    for i in 0..n * n { w[i] = pblood.rng.u01(rng.next()) }
+    assert box_variance(v, n) < box_variance(w, n) * 0.5
+}
+
+test "same seed same tile" {
+    let a = generate(8, 3)
+    let b = generate(8, 3)
+    assert a == b
+}

@@ -1,0 +1,110 @@
+/// Deterministic blue noise (Ulichney void-and-cluster) for film grain and dithering. The tile is a
+/// pure function of (`n`, `seed`); the shader offsets it per frame with the R2 sequence.
+namespace pblood.bluenoise
+
+priv fn wrap_d(a: u64, b: u64, n: u64) -> u64 {
+    let d = if a > b { a - b } else { b - a }
+    std.num.min(d, n - d)
+}
+
+priv fn gauss_table(n: u64, sigma: f32) -> Vec<f32> {
+    let t: Vec<f32> = Vec.filled(n * n, 0.0)
+    let k = 1.0 / (2.0 * sigma * sigma)
+    for y in 0..n {
+        for x in 0..n {
+            let dx = wrap_d(x, 0, n).to_f32()
+            let dy = wrap_d(y, 0, n).to_f32()
+            t[y * n + x] = (-(dx * dx + dy * dy) * k).exp()
+        }
+    }
+    t
+}
+
+/// Adds `sign` * gaussian centred at pixel `p` to `energy` (toroidal).
+priv fn splat(mut energy: Vec<f32>, g: [f32], n: u64, p: u64, sign: f32) {
+    let px = p % n
+    let py = p / n
+    for y in 0..n {
+        let gy = ((y + n - py) % n) * n
+        let row = y * n
+        for x in 0..n {
+            let gx = (x + n - px) % n
+            energy[row + x] += sign * g[gy + gx]
+        }
+    }
+}
+
+priv fn tightest_cluster(e: [f32], bits: [bool]) -> u64 {
+    let best: u64 = 0
+    let bv: f32 = -1.0
+    for i in 0..e.len() {
+        if bits[i] && e[i] > bv { bv = e[i]; best = i }
+    }
+    best
+}
+
+priv fn largest_void(e: [f32], bits: [bool]) -> u64 {
+    let best: u64 = 0
+    let bv: f32 = 3.0e38
+    for i in 0..e.len() {
+        if !bits[i] && e[i] < bv { bv = e[i]; best = i }
+    }
+    best
+}
+
+/// An `n` x `n` tile of ranks normalised to [0, 1] (row-major).
+pub fn generate(n: u64, seed: u32) -> Vec<f32> {
+    let total = n * n
+    let g = gauss_table(n, 1.5)
+    let rng = pblood.rng.Rng { state: seed }
+    // initial binary pattern: ~10% minority pixels
+    let bits: Vec<bool> = Vec.filled(total, false)
+    let energy: Vec<f32> = Vec.filled(total, 0.0)
+    let ones: u64 = 0
+    let want = std.num.max(total / 10, 1)
+    while ones < want {
+        let p = rng.next().to_u64() % total
+        if !bits[p] {
+            bits[p] = true
+            splat(mut energy, g, n, p, 1.0)
+            ones += 1
+        }
+    }
+    // relax into a well-spaced prototype pattern
+    let guard: u64 = 0
+    while guard < total * 4 {
+        guard += 1
+        let c = tightest_cluster(energy, bits)
+        bits[c] = false
+        splat(mut energy, g, n, c, -1.0)
+        let v = largest_void(energy, bits)
+        bits[v] = true
+        splat(mut energy, g, n, v, 1.0)
+        if v == c { break }
+    }
+    let rank: Vec<u64> = Vec.filled(total, 0)
+    // phase 1: rank the prototype's minority pixels by removing tightest clusters
+    let b1 = bits.clone()
+    let e1 = energy.clone()
+    let r1 = ones
+    while r1 > 0 {
+        let c = tightest_cluster(e1, b1)
+        b1[c] = false
+        splat(mut e1, g, n, c, -1.0)
+        r1 -= 1
+        rank[c] = r1
+    }
+    // phases 2 + 3: fill the largest voids until every pixel is ranked
+    let r2 = ones
+    while r2 < total {
+        let v = largest_void(energy, bits)
+        bits[v] = true
+        splat(mut energy, g, n, v, 1.0)
+        rank[v] = r2
+        r2 += 1
+    }
+    let out: Vec<f32> = Vec.filled(total, 0.0)
+    let d = (total - 1).to_f32()
+    for i in 0..total { out[i] = rank[i].to_f32() / d }
+    out
+}

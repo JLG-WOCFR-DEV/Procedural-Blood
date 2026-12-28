@@ -1,0 +1,28 @@
+namespace pblood.shots
+
+test "specimen film is 12 s and cuts land on shot boundaries" {
+    let f = specimen_01()
+    assert f.total_frames() == 720
+    assert f.cursor(0).shot == 0
+    assert f.cursor(239).shot == 0
+    assert f.cursor(240).shot == 1 && f.cursor(240).local_frame == 0
+    assert f.cursor(719).shot == 2 && f.cursor(719).local_frame == 239
+}
+
+test "rack focus eases between its planes" {
+    let s = Shot { focus_from: 0.8, focus_to: 0.2, rack_at: 1.0, rack_for: 2.0 }
+    assert s.focus_at(0.0) == 0.8
+    assert (s.focus_at(5.0) - 0.2).abs() < 0.0001
+    let mid = s.focus_at(2.0)
+    assert mid < 0.8 && mid > 0.2
+}
+
+test "compose is pure: same frame, same inputs" {
+    let f = specimen_01()
+    let a = compose(f, 123, 640, 360, 33, 64, Overrides {})
+    let b = compose(f, 123, 640, 360, 33, 64, Overrides {})
+    assert a.u.focus == b.u.focus && a.u.cam_x == b.u.cam_x && a.cells.len() == b.cells.len()
+    assert a.u.cell_count == 7
+    let v = compose(f, 600, 640, 360, 33, 64, Overrides {})
+    assert v.u.gen_kind == 1 && v.cells.len() == 0
+}

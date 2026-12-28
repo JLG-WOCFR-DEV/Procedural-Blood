@@ -1,0 +1,58 @@
+/// The optical chain's parameters (microscope + cinema optics + grade), one value per frame.
+namespace pblood.optics
+
+@derive(Copy, Show)
+pub struct Look {
+    pub mode: pblood.contract.Mode = .PhaseContrast
+    // microscope
+    pub phase_gain: f32 = 1.6
+    pub halo_radius: f32 = 14.0
+    pub dark_gain: f32 = 1.4
+    pub absorb: f32 = 0.9
+    // macro DoF: CoC px per unit of depth away from the focal plane
+    pub aperture: f32 = 26.0
+    pub bokeh: f32 = 0.65
+    pub max_coc: f32 = 22.0
+    // halation
+    pub hal_threshold: f32 = 0.75
+    pub hal_gain: f32 = 0.55
+    pub hal_radius: f32 = 28.0
+    pub hal_warmth: f32 = 0.6
+    // grade
+    pub exposure: f32 = 0.0
+    pub contrast: f32 = 1.08
+    pub grain: f32 = 0.055
+    pub grain_size: f32 = 1.35
+    pub vignette: f32 = 0.42
+    pub lut_mix: f32 = 1.0
+}
+
+/// Per-mode defaults: dark field wants more gain and halation, brightfield less phase.
+pub fn Look.for_mode(m: pblood.contract.Mode) -> Look {
+    match m {
+        .Brightfield => Look { mode: m, exposure: -0.1, hal_gain: 0.35 },
+        .PhaseContrast => Look { mode: m },
+        .DarkField => Look { mode: m, exposure: 0.35, hal_threshold: 0.45, hal_gain: 0.9, contrast: 1.15 },
+    }
+}
+
+pub fn Look.write(l: Look, mut u: pblood.contract.FrameU) {
+    u.mode = l.mode.id()
+    u.phase_gain = l.phase_gain
+    u.halo_radius = l.halo_radius
+    u.dark_gain = l.dark_gain
+    u.absorb = l.absorb
+    u.aperture = l.aperture
+    u.bokeh = l.bokeh
+    u.max_coc = l.max_coc
+    u.hal_threshold = l.hal_threshold
+    u.hal_gain = l.hal_gain
+    u.hal_radius = l.hal_radius
+    u.hal_warmth = l.hal_warmth
+    u.exposure = l.exposure
+    u.contrast = l.contrast
+    u.grain = l.grain
+    u.grain_size = l.grain_size
+    u.vignette = l.vignette
+    u.lut_mix = l.lut_mix
+}

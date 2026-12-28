@@ -1,0 +1,11 @@
+namespace pblood.stats
+
+test "percentiles and formatting" {
+    let xs: Vec<f32> = [5.0, 1.0, 3.0, 2.0, 4.0]
+    assert percentile(xs, 0.5) == 3.0
+    assert percentile(xs, 0.95) == 5.0
+    assert mean(xs) == 3.0
+    assert f2(3.14159) == "3.14"
+    assert f2(2.05) == "2.05"
+    assert mib(1048576 * 3) == "3.00"
+}

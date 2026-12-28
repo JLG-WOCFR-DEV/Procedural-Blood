@@ -1,0 +1,95 @@
+/// Multi-shot film description: generator, microscope mode, rack focus and camera per shot.
+/// Cuts live on the integer-nanosecond `pkg/timeline` axis; animation curves are `pkg/motion` eases.
+namespace pblood.shots
+
+@derive(Copy, Show)
+pub struct Shot {
+    pub generator: pblood.contract.Generator = .Cells
+    pub mode: pblood.contract.Mode = .PhaseContrast
+    pub seconds: f64 = 4.0
+    pub seed: u32 = 1
+    // rack focus: focal plane goes from -> to, starting `rack_at` s into the shot over `rack_for` s
+    pub focus_from: f32 = 0.8
+    pub focus_to: f32 = 0.3
+    pub rack_at: f64 = 0.8
+    pub rack_for: f64 = 1.6
+    pub rack_ease: motion.Ease = .CubicInOut
+    // camera: slow push-in and drift
+    pub zoom_from: f32 = 1.0
+    pub zoom_to: f32 = 1.12
+    pub pan_x: f32 = 0.0
+    pub pan_y: f32 = 0.0
+    pub roll: f32 = 0.0
+    // generator controls
+    pub density: f32 = 0.82
+    pub scale: f32 = 1.0
+    pub wobble: f32 = 1.0
+    pub flow: f32 = 0.25
+}
+
+pub struct Film {
+    pub name: str
+    pub fps: u32 = 60
+    pub seed: u32 = 1
+    pub shots: Vec<Shot>
+}
+
+/// Where a global frame lands: shot index and the frame / time inside it.
+@derive(Copy, Show)
+pub struct Cursor { pub shot: u64, pub local_frame: u64, pub local_t: f64, pub shot_t: f64 }
+
+pub fn Film.clock(f: Film) -> pblood.clock.Clock { pblood.clock.Clock { fps: f.fps, seed: f.seed } }
+
+/// Cut points in ns (start of each shot after the first), for `timeline.ShotWindow`.
+pub fn Film.cuts_ns(f: Film) -> Vec<u64> {
+    let cuts: Vec<u64> = []
+    let acc: u64 = 0
+    for i in 0..f.shots.len() {
+        acc += f.clock().frames_for(f.shots[i].seconds)
+        if i + 1 < f.shots.len() { cuts.push(timeline.frame_to_ns(acc, f.clock().fps_t())) }
+    }
+    cuts
+}
+
+pub fn Film.total_frames(f: Film) -> u64 {
+    let n: u64 = 0
+    for s in f.shots { n += f.clock().frames_for(s.seconds) }
+    n
+}
+
+pub fn Film.cursor(f: Film, frame: u64) -> Cursor {
+    let c = f.clock().at(frame)
+    let win = timeline.ShotWindow.at(f.cuts_ns(), c.t_ns())
+    let first = c.frame_at_ns(win.first_ns)
+    // shot index = number of cuts at or before this frame's window start
+    let idx: u64 = 0
+    for cut in f.cuts_ns() { if cut <= win.first_ns { idx += 1 } }
+    let shot = std.num.min(idx, f.shots.len() - 1)
+    let local = frame - std.num.min(first, frame)
+    Cursor { shot, local_frame: local, local_t: local.to_f64() / f.fps.to_f64(), shot_t: f.shots[shot].seconds }
+}
+
+/// Rack-focus plane of `s` at local time `t` (seconds).
+pub fn Shot.focus_at(s: Shot, t: f64) -> f32 {
+    let k = motion.curve_window(timeline.sec(t), timeline.sec(s.rack_at), timeline.sec(s.rack_for), s.rack_ease)
+    s.focus_from + (s.focus_to - s.focus_from) * k
+}
+
+pub fn Shot.zoom_at(s: Shot, t: f64) -> f32 {
+    let k = motion.curve_window(timeline.sec(t), 0, timeline.sec(s.seconds), .QuadInOut)
+    s.zoom_from + (s.zoom_to - s.zoom_from) * k
+}
+
+/// The first test film: three shots covering both generators and all three microscope modes.
+pub fn specimen_01() -> Film {
+    Film {
+        name: "specimen_01"
+        fps: 60
+        seed: 1337
+        shots: [
+            Shot { generator: .Cells, mode: .PhaseContrast, seconds: 4.0, seed: 11, focus_from: 0.9, focus_to: 0.32, rack_at: 0.6, rack_for: 2.0, zoom_from: 1.0, zoom_to: 1.15 },
+            Shot { generator: .Cells, mode: .DarkField, seconds: 4.0, seed: 23, focus_from: 0.28, focus_to: 0.7, rack_at: 1.4, rack_for: 1.8, zoom_from: 1.25, zoom_to: 1.4, pan_x: 0.12, pan_y: -0.05, flow: 0.35 },
+            Shot { generator: .Voronoi, mode: .PhaseContrast, seconds: 4.0, seed: 37, focus_from: 0.15, focus_to: 0.85, rack_at: 0.5, rack_for: 3.0, zoom_from: 1.0, zoom_to: 1.08, roll: 0.08, flow: 0.4, scale: 0.9 },
+        ]
+    }
+}

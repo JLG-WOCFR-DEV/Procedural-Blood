@@ -1,0 +1,98 @@
+/// Deterministic film export: frame-by-frame, 16-bit PNG (sRGB-encoded RGB16) per frame plus a
+/// BLAKE3 manifest. `verify` re-renders every frame out of order and checks the bytes match.
+namespace pblood.export
+
+pub struct Options {
+    pub first: u64 = 0
+    pub last: u64 = 0
+    pub width: u64 = 1920
+    pub height: u64 = 1080
+    pub dir: str = "out/specimen_01"
+    pub verify: bool = false
+    pub write: bool = true
+}
+
+pub struct Report {
+    pub frames: u64 = 0
+    pub gpu_ms: Vec<f32> = []
+    pub gen_ms: Vec<f32> = []
+    pub optics_ms: Vec<f32> = []
+    pub dof_ms: Vec<f32> = []
+    pub hal_ms: Vec<f32> = []
+    pub finish_ms: Vec<f32> = []
+    pub readback_ms: Vec<f32> = []
+    pub encode_ms: Vec<f32> = []
+    pub wall_ms: f32 = 0.0
+    pub bytes: u64 = 0
+    pub mismatches: u64 = 0
+    pub manifest: str = ""
+}
+
+priv fn ms_since(t0: u64) -> f32 { (std.perf.now_ns() - t0).to_f32() / 1000000.0 }
+
+priv fn frame_name(i: u64) -> str {
+    let s = "$i"
+    let pad = ""
+    for _ in s.len()..5 { pad.push("0") }
+    "frame_$pad$s.png"
+}
+
+/// Renders `frame` and returns its PNG bytes.
+pub fn render_png(e: pblood.engine.Engine, film: pblood.shots.Film, frame: u64, mut rep: Report) -> Vec<u8> needs { pblood.engine.Native } fails { image.Error } {
+    let inp = pblood.shots.compose(film, frame, e.width, e.height, pblood.assets.LUT_SIZE, pblood.assets.NOISE_SIZE, pblood.shots.Overrides {})
+    let _ = pblood.engine.Native.render(e.handle, inp.u, inp.cells)
+    let tm = e.timings()
+    rep.gpu_ms.push(tm.gpu_total)
+    rep.gen_ms.push(tm.gen)
+    rep.optics_ms.push(tm.optics)
+    rep.dof_ms.push(tm.dof)
+    rep.hal_ms.push(tm.halation)
+    rep.finish_ms.push(tm.finish)
+    let t0 = std.perf.now_ns()
+    let px = e.readback()
+    rep.readback_ms.push(ms_since(t0))
+    let t1 = std.perf.now_ns()
+    let img = image.Image16 { width: e.width.to_u32(), height: e.height.to_u32(), color: .Rgb, samples: px }
+    let png = image.png_encode_16(img)?
+    rep.encode_ms.push(ms_since(t1))
+    png
+}
+
+pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs } fails { image.Error, std.sys.IoError } {
+    let rep = Report {}
+    let t0 = std.perf.now_ns()
+    if o.write { std.sys.Fs.make_dir_all(o.dir)? }
+    let hashes: Vec<str> = []
+    let m = "{\n  \"film\": \"${film.name}\",\n  \"fps\": ${film.fps},\n  \"width\": ${o.width},\n  \"height\": ${o.height},\n  \"format\": \"png rgb16 srgb\",\n  \"frames\": [\n"
+    for f in o.first..o.last + 1 {
+        let png = render_png(e, film, f, mut rep)?
+        let hx = std.text.to_hex(std.hash.blake3(png).to_vec())
+        rep.bytes += png.len()
+        let sep = if f == o.last { "" } else { "," }
+        m.push("    { \"frame\": $f, \"file\": \"${frame_name(f)}\", \"blake3\": \"$hx\" }$sep\n")
+        hashes.push(hx)
+        if o.write { std.sys.Fs.write(std.path.join(o.dir, frame_name(f)), png)? }
+        rep.frames += 1
+    }
+    m.push("  ]\n}\n")
+    if o.verify {
+        // re-render in reverse order: any hidden state or time dependence would change the bytes
+        let f = o.last + 1
+        while f > o.first {
+            f -= 1
+            let scratch = Report {}
+            let png = render_png(e, film, f, mut scratch)?
+            let hx = std.text.to_hex(std.hash.blake3(png).to_vec())
+            if hx != hashes[f - o.first] { rep.mismatches += 1 }
+        }
+    }
+    if o.write { std.sys.write_text(std.path.join(o.dir, "manifest.json"), m)? }
+    rep.manifest = m
+    rep.wall_ms = ms_since(t0)
+    rep
+}
+
+/// One-line p50 / p95 summary of a timing column.
+pub fn summary(label: str, xs: [f32]) -> str {
+    "$label p50 ${pblood.stats.f2(pblood.stats.percentile(xs, 0.5))} ms  p95 ${pblood.stats.f2(pblood.stats.percentile(xs, 0.95))} ms"
+}
