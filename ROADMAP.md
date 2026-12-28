@@ -1,130 +1,260 @@
-# Procedural-Blood — Roadmap
+# Procedural-Blood — Roadmap d'architecture et d'exécution
 
-Native engine for procedural animation and launch films, written in **Blood** (`anomalyco/blood`,
-toolchain `0.0.26`) on a **Mac mini M4 (Apple Silicon / Metal)**.
+Moteur natif d'animations procédurales et de **films de lancement**, écrit en **Blood** (`anomalyco/blood`,
+toolchain `0.0.26`) sur **Mac mini M4 (Apple Silicon / Metal)**.
 
-**Look:** organic procedural films in the style of microscopy and scientific film stock.
-**Software DNA:**
+- **Direction artistique** : films procéduraux organiques façon microscopie optique et pellicule scientifique
+  (contraste de phase, fond noir, DIC, macro DoF, halation argentique, grain *blue noise*, LUT monochrome pétrole/émeraude).
+- **ADN logiciel** :
+  - **TiXL** : rendu GPU temps réel + timeline de film pilotée par courbes.
+  - **TouchDesigner** : pipeline HDR unifié, feedback ping-pong, optique temps réel.
+  - **Cavalry** : champs spatiaux (*falloffs*), ressorts, comportements paramétriques, seeds par instance.
+  - **Houdini** : morphogenèse procédurale strictement découplée du rendu optique.
+  - **Motion Canvas / Remotion** : horloge déterministe `t = frame / fps` en nanosecondes entières, jamais `performance.now()`.
 
-- **TiXL:** real-time GPU render plus a film timeline driven by curves.
-- **TouchDesigner:** one unified HDR pipeline, ping-pong feedback, real-time optics.
-- **Cavalry:** fields, springs, parametric behaviours, seeds.
-- **Houdini:** procedural morphogenesis kept separate from rendering.
-- **Motion Canvas / Remotion:** a deterministic clock, `t = frame / fps`, never `performance.now()`.
-
-Legend: **[x]** done and measured · **[~]** partly done · **[ ]** to do
-
----
-
-## Phase 0 — Deterministic core and G-buffer contract
-
-- [x] Clean Blood project (`package.blood`, `blood check` / `blood test` / `blood lint` all green) and a git repository.
-- [x] Deterministic clock `pblood.clock.Clock { frame, fps, seed }` on `pkg/timeline`.
-  - Time is integer nanoseconds (`timeline.frame_to_ns`) and `t = frame / fps`.
-  - Timecode is `MM:SS:FF`.
-  - Wall time only chooses *which* frame is due during playback.
-- [x] **Single-source GPU contract** (`core/contract.blood`).
-  - `FrameU` (160 B) and `CellInst` (32 B) are declared once in Blood with `@derive(abi.Metal, abi.C)`.
-  - The MSL header (`static_assert` on sizes and offsets) is generated from them and prepended to the shaders at startup.
-  - `pblood header` writes it to `shaders/generated/contract.h` for offline `xcrun metal` checks.
-- [x] Unified HDR G-buffer `pblood.contract.Plane`:
-
-  | Plane | Format | Contents |
-  |---|---|---|
-  | g0 | rgba16f | absorbance tint + density |
-  | g1 | rgba16f | normal + optical path difference |
-  | g2 | rgba16f | depth, signed CoC, emission, layer |
-  | g3 | rg16f | velocity (px/frame) |
-
-- [x] Native Metal window via `pkg/ui`.
-  - `ui.app.Runner` drives the window; the engine texture is bound to an **external slot** (`blood_mac_set_external_texture`, zero copy, same `MTLDevice`).
-  - Frame-by-frame scrubbing: keys and slider.
-  - Play/pause runs at the film's fps.
-  - HUD shows GPU time per pass, total GPU, CPU encode, RSS and GPU memory.
-- [x] Determinism verified:
-  - A reverse-order re-render is byte-identical (`render --verify`).
-  - Two separate processes produce identical BLAKE3 hashes on 60 frames at 1080p.
-
-## Phase 1 — Microscope and cinema optical chain (built first, so every generator shares the same render)
-
-- [x] Microscope modes, selected per shot or with keys 1/2/3:
-  - **Brightfield** (Beer-Lambert absorbance).
-  - **Phase contrast**: positive Zernike contrast, a difference of the optical path against its golden-ring low-pass, which gives the bright **halo** and dark objects.
-  - **Dark field**: scattering from the gradient of the optical path plus a high-pass of the density, on a black background.
-- [x] **Macro DoF / bokeh**:
-  - Per-layer analytic defocus inside the generator: edge width = √(px² + CoC²), and stippling fades with CoC.
-  - Plus a 40-tap golden-angle scatter-as-gather pass that weights highlights, which gives bokeh discs.
-- [x] **Rack focus**: the focal plane is a `pkg/motion` curve (`curve_window`, `Ease.CubicInOut`) defined per shot.
-- [x] Soft **halation**: quarter-resolution soft-knee threshold, 2× separable 9-tap blur, warm tint (film red-orange).
-- [x] Filmic curve (ACES fit), S contrast, vignette.
-- [x] **Deterministic blue-noise grain**:
-  - 64×64 Ulichney void-and-cluster tile generated in Blood (`optics/bluenoise.blood`; a test checks its spectrum).
-  - Offset per frame by the R2 sequence; amplitude weighted towards the mid-tones.
-- [x] **Monochrome petrol / emerald LUT**:
-  - 33³ 3D LUT built with `pkg/color` (sRGB `Transfer`, contrast `Curve`, linear-light gradient map, 8% residual chroma).
-  - Exported as `.cube` (`looks/petrol_emerald.cube`) and checked by re-parsing it with `color.CubeLut`.
-- [ ] DIC (Nomarski) and oblique illumination; per-shot user `.cube` LUT (`color.CubeLut.parse` is already wired in the tests).
-- [ ] Chromatic aberration and bokeh "cat-eye" at the frame edges.
-
-## Phase 2 — The 6 organic generators
-
-1. [x] **Cells / translucent membranes**:
-   - 4 depth planes of jittered cells.
-   - Membranes deformed by an animated angular Fourier series.
-   - Dome thickness gives the optical path and the normals.
-   - Nucleus and internal granule stippling.
-   - **Hero cells** come from Blood (`gen/cells.blood`): `pkg/noise` wiggle drift and **mitosis** as a closed-form `pkg/motion` spring (two-lobe smooth union and a split nucleus).
-2. [ ] **Laminar flows and ribbons**: 2D/3D curl-noise advection plus ping-pong feedback.
-   - Planned design: deterministic replay from the start of the shot, plus feedback checkpoints every N frames so scrubbing stays exact.
-3. [x] **3D cellular mesh**:
-   - Voronoi F2−F1 (exact border distance) on two octaves.
-   - Height pass (rg32f) followed by a shading pass: normals from neighbours, **GGX grazing light**.
-   - Tilted focal slab, so the rack focus sweeps across the frame.
-4. [ ] Vogel phyllotaxis (137.5°) turning into a double-spiral vortex.
-5. [ ] Fractal fern crozier (Euler spiral / clothoid unrolling, L-system, trichomes).
-6. [ ] Leaf venation (space colonisation, Runions 2005) turning into luminous branching growth (Physarum / DLA).
-   - Growth simulated in Blood, CPU or GPU, with deterministic checkpoints.
-
-## Phase 3 — Multi-shot timeline, transitions and behaviours
-
-- [x] Shot list `pblood.shots.Film`: cuts on the `timeline.ShotWindow` axis, shot cursor, per-shot overrides (mode, generator, focus, camera).
-- [x] Camera: `motion` push-in plus `noise.wiggle` drift, deterministic in `t`.
-- [ ] Transitions between generators: depth mask, noise dissolve, particle transfer (G-buffer A/B plus a mask).
-- [ ] Cavalry-style fields (falloffs, spring behaviours on parameters, seeds per instance).
-- [ ] Deterministic FFT audio reactivity (offline analysis per frame, `pkg/audio`).
-
-## Phase 4 — Deterministic film export
-
-- [x] Frame-by-frame loop → **16-bit PNG** (sRGB-encoded RGB16, `image.png_encode_16`) plus `manifest.json` (BLAKE3 per frame).
-- [x] `--verify` mode: re-render in reverse order and compare hashes.
-- [x] H.264 preview through local FFmpeg (in a shell for now: `ffmpeg -framerate 60 -i frame_%05d.png ...`).
-- [ ] Direct FFmpeg pipe from Blood (`std.sys.spawn_io`): MP4 H.264/HEVC (VideoToolbox) at 1080p/4K 60 fps, **ProRes 4444** (`prores_ks`) for DaVinci Resolve.
-- [ ] `pkg/ffv1` lossless output (RGB48/RGBA64 → `.mkv`).
-- [ ] Pipeline the export: double-buffer GPU readback while Blood encodes the previous frame. Today PNG16 encoding (~45 ms/frame) is the bottleneck, not the GPU (~13–18 ms).
-- [ ] Shutter motion blur: sub-samples `timeline.subsample_ns` / `ShutterKernel` plus the g3 velocity.
-
-## Phase 5 — Lightweight node editor and agent-native CLI/MCP
-
-- [ ] Operator graph serialisable to JSON/Blood (`@derive(std.Json)`), hot-reloading the shaders (`Engine.open(source)` is already supported).
-- [ ] CLI/MCP tools (`pkg/mcp`): `render_contact_sheet`, `set_shot`, `export_film`, `bench`.
-- [x] Today's CLI: `pblood view | render | bench | header | lut`.
+Légende : **[x]** livré et mesuré · **[~]** base livrée, à durcir / compléter · **[ ]** à faire
 
 ---
 
-## Measurements (Mac mini M4, macOS, Blood 0.0.26, Metal) — milestone 1
+## 1. État actuel (Jalon M1) & audit technique
 
-| Measure | Value |
-|---|---|
-| `pblood` binary (window + engine + export) | **2.0 MB** (2,007,827 B); system frameworks only |
-| Build `blood build` (warm) | ~7 s |
-| GPU frame 1080p, whole film (p50 / p95) | **12.9 / 13.5 ms** (gen 9.1, optics 1.4, DoF 1.7, halation 0.2, finish 0.5) |
-| GPU frame 1080p, cells generator | 13.2 ms (gen 9.3) |
-| GPU frame 1080p, Voronoi generator | 12.5 ms (gen 6.9) |
-| GPU frame 4K UHD, whole film (p50 / p95) | **52.4 / 54.5 ms** (gen 35.3) |
-| Synchronous throughput 1080p | 79 frames/s (19.8 at 4K) |
-| Interactive window 1080p | **60 fps** stable (paced to the film's fps), RSS ~99–117 MB, footprint ~300 MB |
-| CLI bench RSS | 23 MB (GPU allocation 187 MB at 1080p, 742 MB at 4K) |
-| Export 720 frames 1080p PNG16 | 60.8 s (11.8 fps; PNG16 encode 45 ms/frame), max RSS 78 MB, 7.5 GB |
-| Determinism | 60/60 frames identical across processes and in reverse order |
+Le jalon M1 (`d0a2725`) prouve la chaîne complète Blood → Metal → `pkg/ui` → export PNG16 déterministe
+avec 18 tests verts et 0 avertissement `blood lint`. L'audit du code et des rendus (`docs/contact_sheet.jpg`,
+`docs/viewer.jpg`) fait toutefois ressortir **7 points de dette technique** à traiter avant de passer à 6 générateurs :
 
-See `README.md` for commands and architecture.
+| Point audité | Constat dans M1 | Action ciblée |
+|---|---|---|
+| **Déterminisme vs fast-math** | `native/pb_engine.m` compile avec `MTLMathModeFast` alors que le commentaire indique « no fast-math ». | Séparer deux modes explicites : `--strict` (`MTLMathModeSafe`, export master) et interactif (`MTLMathModeFast` optionnel), en optimisant les shaders pour tenir le budget temps réel même en `Safe`. |
+| **Soumission GPU synchrone** | 5 `MTLCommandBuffer` distincts par frame + `waitUntilCompleted` bloquant uniquement pour lire `GPUStartTime`/`GPUEndTime`. | Regrouper en **1 seul `MTLCommandBuffer`** + `MTLCounterSampleBuffer` (timestamps GPU natifs) + ring asynchrone pour la fenêtre et l'export. |
+| **Coût de `gen_cells`** | 9,1 ms en 1080p / 35,3 ms en 4K : chaque pixel teste 4 couches × 9 voisins + jusqu'à 64 cellules héros. | **Tile culling 16×16** en compute (binning spatial des cellules par tuile) + profondeur continue (sortir des 4 tranches rigides) → cible **< 2 ms** en 1080p / **< 8 ms** en 4K. |
+| **Artefacts optiques** | `optics` calcule le passe-bas de phase sur 16 taps discrets (anneaux concentriques pointillés visibles dans `viewer.jpg`) ; DarkField sature en disques blancs plats ; DoF 40 taps plein format sans séparation *near/far* devient sous-échantillonné en 4K (CoC 44 px). | Introduire une **pyramide de mipmaps / Kawase** (1/2 → 1/16) partagée entre halo de phase, passe-haut DarkField, halation multi-échelle et **DoF bi-champ (near/far) demi-résolution** avec *roll-off* HDR avant bokeh. |
+| **Plan `g3` (vélocité) inutilisé** | `g3` (`rg16f`, 16 Mo en 4K) est alloué et rempli à chaque frame, mais aucune passe ne le lit. | Brancher un **flou de mouvement vectoriel** (tile-max velocity + reconstruction) et/ou le cumul *shutter* (`timeline.ShutterKernel`). |
+| **Graphe Metal codé en dur** | `pb_engine.m` code en dur `gen[2]` et `gen_kind == 1`. | Passer à un **registre de générateurs & graphe de passes piloté par Blood** (supportant N générateurs, buffers de géométrie, textures ping-pong et G-buffer B pour transitions). |
+| **Goulot d'export & dépendances** | Export PNG16 CPU = 45 ms/frame et **7,5 Go** pour 12 s ; `gpu`, `shader`, `ffv1` déclarés dans `package.blood` sans usage. | Pipe FFmpeg direct (`ProRes 4444` / `HEVC 10-bit` / `H.264`) avec readback GPU double-bufférisé ; nettoyer `package.blood` et exploiter les vrais paquets Blood 0.0.26 (`watch`, `graph`, `cache`, `audio`, `verify`, `mcp`, `svg`, `math`). |
+
+---
+
+## 2. Architecture cible (Blood 0.0.26 + Metal)
+
+### Contrat de séparation des responsabilités
+- **Blood décide tout** : horloge, timeline, transitions, morphogenèse (paramétrique ou simulée par étapes déterministes), champs façon Cavalry, génération/chargement des LUT `.cube`, audio FFT hors-ligne, description déclarative de film (`film.json`), export et serveur MCP.
+- **Metal exécute le graphe de passes** (`native/pb_engine.m` + `shaders/*.metal`) : compilation dynamique avec en-tête généré par `abi.Metal`, gestion des ressources (G-Buffer A/B, pyramide, buffers d'instances/graphes, ping-pong), profiling `MTLCounterSampleBuffer`, présentation zero-copy dans `pkg/ui` et readback asynchrone.
+
+### Cartographie des paquets Blood 0.0.26 réellement exploités
+| Domaine | Paquets Blood 0.0.26 | Rôle dans Procedural-Blood |
+|---|---|---|
+| Temps & animation | `timeline`, `motion`, `noise`, `math` | Horloge entière ns, `ShotWindow`, `ShutterKernel`, ressorts/courbes, wiggle/fBm, algèbre 2D/3D |
+| Optique & couleur | `color`, `image`, `svg` | LUT `.cube` 33³, espaces couleur, PNG16, incrustations vectorielles scientifiques (réticules, échelle `µm`, titres) |
+| Simulation & graphe | `graph`, `cache`, `watch` | Space Colonization / L-system / DAG nodal, cache LRU de checkpoints GPU/CPU, hot-reload live |
+| Audio & export | `audio`, `ffv1`, `std.sys` | Analyse FFT déterministe / synthèse sonore, flux sans perte FFV1, pipe FFmpeg `spawn_io` |
+| UI & agents | `ui`, `ui.app`, `ui.desktop`, `mcp`, `mcp.stdio` | Viewer natif Metal, sélecteurs fichiers, serveur MCP stdio agent-native |
+| Qualité | `verify` | Tests de propriétés (invariants timeline, déterminisme du scrub, acyclicité du DAG) |
+
+> **Hygiène** : retirer les dépendances non utilisées (`gpu`, `shader`) tant qu'elles ne sont pas activement câblées, ou les isoler dans un module de test si besoin.
+
+---
+
+## 3. Roadmap détaillée (Phases 0 à 5)
+
+### Phase 0 — Socle déterministe, contrat G-Buffer & moteur Metal durci
+
+- [x] Workspace Blood propre (`blood check` / `blood test` / `blood lint` verts) et dépôt Git.
+- [x] Horloge déterministe `pblood.clock.Clock { frame, fps, seed }` sur `pkg/timeline` (`frame_to_ns`, timecode `MM:SS:FF`).
+- [x] **Contrat GPU source unique** (`core/contract.blood`, `@derive(abi.Metal, abi.C)` → `shaders/generated/contract.h`).
+- [x] G-Buffer HDR unifié `pblood.contract.Plane` :
+  - `g0` (`rgba16f`) : teinte d'absorbance prémultipliée + densité
+  - `g1` (`rgba16f`) : normale vue (`xyz`) + différence de marche optique OPD (`w`)
+  - `g2` (`rgba16f`) : profondeur linéaire `[0,1]`, CoC signé (px), émission HDR, identifiant de matériau/surface
+  - `g3` (`rg16f`) : vélocité écran (px/frame)
+- [x] Fenêtre native Metal `pkg/ui` zero-copy (`blood_mac_set_external_texture`), scrub frame par frame, HUD temps GPU/RAM.
+- [x] Vérification de déterminisme (`render --verify` en ordre inverse + cross-process BLAKE3).
+- [ ] **Durcissement Phase 0 (M2)** :
+  - Unifier l'exécution sur **1 `MTLCommandBuffer`** + `MTLCounterSampleBuffer` (supprimer le stall synchrone inter-passes).
+  - Double-buffering / ring asynchrone pour le viewer et l'export.
+  - Modes de précision explicites : `--strict` (`MTLMathModeSafe`, défaut en export) vs `--fast` (`MTLMathModeFast` en preview).
+  - **Registre de générateurs & graphe de passes** extensible dans `pb_engine.m` (buffers génériques d'instances/segments/particules + allocation paresseuse du G-Buffer B et des textures ping-pong).
+  - Fichier de film déclaratif (`films/*.json`, `@derive(std.Json)`) + **hot-reload instantané** (`pkg/watch`) des films, shaders `.metal` et LUT `.cube`.
+  - Vues d'inspection G-Buffer dans le viewer (`F1` final, `F2` `g0` densité, `F3` `g1` normales/OPD, `F4` `g2` depth/CoC, `F5` `g3` vélocité, `F6` false-color / clipping).
+
+**Critères de sortie Phase 0** :
+- Hot-reload shader/film < 150 ms sans fermer la fenêtre.
+- 0 fuite mémoire sur une boucle de 3 600 frames (RSS et `gpu_allocated` stables à ±2 %).
+- Parité géométrique et optique vérifiée entre 720p, 1080p et 4K.
+
+---
+
+### Phase 1 — Chaîne optique Microscope & Cinéma (qualité pellicule scientifique)
+
+- [x] Modes de base : **Brightfield** (Beer-Lambert), **Phase Contrast** (Zernike positif), **Dark Field** (gradient OPD + passe-haut).
+- [x] **Macro DoF / Bokeh** avec *rack focus* animé (`pkg/motion` `curve_window`).
+- [x] **Halation** douce quart-résolution, courbe filmique ACES, contraste, vignettage.
+- [x] **Grain Blue Noise déterministe** (tuile 64×64 void-and-cluster générée en Blood + offset R2 par frame).
+- [x] **LUT 3D 33³ pétrole/émeraude** construite avec `pkg/color`, exportée `.cube` et vérifiée par round-trip.
+- [ ] **Refonte optique v2 (qualité cinéma)** :
+  - **Pyramide multi-échelle partagée** (1/2, 1/4, 1/8, 1/16, filtre de Karis anti-firefly) alimentant :
+    - le passe-bas de contraste de phase (suppression totale des anneaux pointillés de la v1) ;
+    - le passe-haut DarkField + *soft highlight roll-off* HDR (fin des disques blancs brûlés) ;
+    - une halation multi-octave physiquement crédible (halo court intense + voile rouge-orange large).
+  - **DoF bi-champ (*near* / *far*) demi-résolution** : séparation avant-plan/arrière-plan, vrai débordement des objets flous au premier plan, bokeh « œil de chat » (*cat-eye* optique en bord de champ) et nombre de taps adaptatif 1080p/4K.
+  - **Modes microscopie avancés** : **DIC (Nomarski)** (relief directionnel par cisaillement d'OPD) et **éclairage oblique**.
+  - **Flou de mouvement vectoriel** exploitant `g3` (vélocité) + cumul multi-sous-frames optionnel (`timeline.ShutterKernel`).
+  - **Aberration chromatique radiale** subtile (dispersion latérale R/G/B) et **LUT `.cube` par plan** avec crossfade fluide entre deux LUTs.
+  - **Incrustations scientifiques & films de lancement** (`pkg/svg` / overlay SDF) : barre d'échelle (`10 µm`), réticule de mise au point, métadonnées spécimen et cartons titre/fin optionnels, composités après ou avant le grain pellicule.
+
+**Critères de sortie Phase 1** :
+- Chaîne optique complète (`optics + pyramid + dof + motion_blur + halation + finish`) **≤ 3,5 ms** en 1080p et **≤ 12 ms** en 4K sur M4.
+- Aucun artefact d'anneau discret en Phase Contrast ni de clipping plat en Dark Field sur le film de référence.
+
+---
+
+### Phase 2 — Les 6 générateurs organiques (paramétriques & morphogenèse checkpointée)
+
+Architecture en deux classes claires (ADN Houdini) pour garantir un scrub exact partout :
+- **Classe A — Paramétriques purs ($O(1)$ par frame)** : évalués directement à `t` sans état persistant (`Cells`, `Voronoi 3D`, `Vogel`, `Fern`).
+- **Classe B — Morphogenèse itérative déterministe** : pas fixe `dt`, **checkpoints déterministes tous les $K$ frames** stockés dans un cache LRU borné (`pkg/cache`, GPU textures ou états Blood), rejoués depuis le dernier checkpoint ≤ `frame` pour un scrub exact et un `--verify` bit-exact (`Laminar Curl`, `Venation / Physarum`).
+
+1. [~] **Cellules / membranes translucides** (Classe A)
+   - *Livré* : 4 plans de profondeur, membranes Fourier animées, dôme d'épaisseur, noyaux + stippling, cellules héros avec mitose ressort en Blood (`gen/cells.blood`).
+   - *À améliorer (v2)* : binning par tuiles 16×16 (**< 2 ms** en 1080p), distribution continue en profondeur (fin de l'effet « 4 couches plates »), membranes double paroi / organites internes et adhésion fluide entre cellules héros.
+2. [ ] **Flux laminaires et rubans** (Classe B)
+   - Advection *curl noise* 2D/3D (champ à divergence nulle) + feedback ping-pong HDR (`rgba16f` double buffer) + traînées de particules / rubans filamenteux.
+   - Checkpoints GPU toutes les 30 frames dans un cache LRU borné → scrub aléatoire exact et ré-exécution déterministe.
+3. [~] **Maillage cellulaire 3D** (Classe A)
+   - *Livré (v1 2.5D)* : Voronoi `F2 - F1` deux octaves, passe hauteur + normales + éclairage rasant GGX sur plan incliné.
+   - *À compléter (v2 3D)* : véritable **Voronoi 3D** (tranches volumétriques / raymarch court 8–16 pas ou empilement de travées trabéculaires) avec parallaxe réelle au *push-in*, épaisseur optique intégrée (OPD) et diffusion sous-surfacique (*subsurface approximation*).
+4. [ ] **Phyllotaxie de Vogel → tourbillon double spirale** (Classe A)
+   - Primordia placés en Blood/GPU selon l'angle d'or ($137{,}507764^\circ$, $\theta_n = n \cdot \varphi$, $r_n = c\sqrt{n}$), morphing continu vers spirales logarithmiques contra-rotatives (nombres de Fibonacci 13/21/34), modulation de taille/profondeur/OPD par ondes radiales.
+   - Rendu via tuiles 16×16 ou instancing GPU (jusqu'à 8 000–32 000 primordia à 60 fps).
+5. [ ] **Crosse de fougère fractale** (Classe A)
+   - Colonne vertébrale en **spirale d'Euler / clothoïde** (intégrales de Fresnel) déroulée en fonction de `t`, ramifications récursives (L-system paramétrique calculé en Blood), folioles et **trichomes** (poils translucides rétro-éclairés magnifiques en Dark Field / Phase Contrast).
+   - Évaluation GPU par segments SDF / capsules binnés par tuiles 16×16.
+6. [ ] **Nervation de feuille (*Space Colonization*, Runions 2005) → croissance ramifiée lumineuse (*Physarum* / DLA)** (Classe B)
+   - Phase de croissance vasculaire en Blood sur `pkg/graph` (attracteurs auxine, bifurcation, loi de Murray $r_p^3 = r_1^3 + r_2^3$ pour l'épaisseur des veines) avec checkpoints de graphe tous les $K$ pas.
+   - Couplage / morphing vers un réseau **Physarum** (agents + carte de phéromone `r16f` diffusion/décroissance en compute Metal) ou **DLA** lumineux, injecté dans `g0..g3` (OPD + émission bioluminescente + vélocité de flux dans les vaisseaux).
+
+**Critères de sortie Phase 2** :
+- Chacun des 6 générateurs passe `render --verify` (y compris les générateurs Classe B avec sauts arrière/aléatoires).
+- Budget GPU par générateur en 1080p **≤ 6 ms** (≤ 10 ms au total avec chaîne optique → **60 fps réels** en 1080p ; **≤ 33 ms / 30 fps** en 4K).
+
+---
+
+### Phase 3 — Timeline multi-plans, transitions, champs & audio-réactivité
+
+- [x] `pblood.shots.Film` : découpage sur `timeline.ShotWindow`, curseur de plan, surcharges par plan, caméra *push-in* + `noise.wiggle`.
+- [ ] **Timeline avancée & format déclaratif** :
+  - Sérialisation JSON complète (`Film`, `Shot`, `Transition`, `Track`, `Keyframes` avec courbes de Bézier / `pkg/motion` / `timeline.TimeRamp` pour ralenti/accéléré *speed-ramp*).
+  - Pistes d'animation nommées permettant de piloter n'importe quel paramètre optique ou générateur sans recompiler Blood.
+- [ ] **Transitions natives dans l'espace G-Buffer** (avant la chaîne optique !) :
+  - Évaluation simultanée `G-Buffer A` et `G-Buffer B` uniquement pendant la fenêtre de transition, puis passe `gbuffer_blend` :
+    - *Depth mask* (révélation guidée par la carte de profondeur) ;
+    - *Noise dissolve* organique (seuil fBm / Voronoi sur l'OPD) ;
+    - *Focus-whip transition* (défocalisation maximale partagée masquant la bascule) ;
+    - *Particle / attribute transfer* (les centroïdes du générateur A deviennent les graines du générateur B, ex. cellules → primordia de Vogel).
+- [ ] **Champs façon Cavalry** (`core/fields.blood` + buffer GPU) :
+  - *Falloffs* composables (radial, linéaire, onde, bruit, plan focal) appliqués aux instances (échelle, opacité, décalage temporel *stagger*, ressorts `motion.Spring`, seeds déterministes).
+- [ ] **Audio-réactivité FFT déterministe** :
+  - Chargement WAV/FLAC hors-ligne (`pkg/audio`, `pkg/flac`), fenêtre Hann centrée exactement sur `clock.t_ns()` (zéro dérive, scrub exact), extraction de bandes (sub, bass, mid, high) + détection d'*onsets* lissés en courbe déterministe.
+  - Option de synchronisation / muxing de la piste audio dans l'export final.
+
+**Critères de sortie Phase 3** :
+- Un film de lancement complet de 30–60 s enchaînant les 6 générateurs, 5 transitions G-Buffer, 2+ LUTs et synchronisation audio, piloté à 100 % par un fichier `films/launch_01.json`.
+- Propriétés de timeline (`ShotWindow`, transitions, `TimeRamp`, audio lookup) couvertes par `pkg/verify`.
+
+---
+
+### Phase 4 — Export film déterministe (studio & DaVinci Resolve)
+
+- [x] Boucle déterministe frame par frame → **PNG 16-bit** + `manifest.json` (BLAKE3 par frame) + `--verify`.
+- [x] Aperçu H.264 via FFmpeg externe.
+- [ ] **Pipeline d'export asynchrone (fin du goulot CPU)** :
+  - Double-buffering GPU : pendant que le GPU rend la frame `N+1`, le CPU lit le buffer de readback de la frame `N` et l'écrit dans le pipe/encodeur → cible **≥ 45–60 fps** en 1080p, **≥ 15–20 fps** en 4K.
+- [ ] **Pipe FFmpeg natif depuis Blood** (`std.sys.spawn_io`, flux `rawvideo rgb48le` / `rgba64le`) :
+  - **ProRes 4444** (`prores_ks`, 12-bit, alpha optionnel) prêt pour DaVinci Resolve.
+  - **HEVC 10-bit / H.264** (accélération matérielle `hevc_videotoolbox` / `h264_videotoolbox` pour previews ultra-rapides, et `libx265`/`libx264` déterministe pour masters web).
+  - Muxing automatique de la piste audio (`-i audio.wav`) et des métadonnées colorimétriques (`bt709` / `smpte432` P3).
+- [ ] **Sorties archival / compositing** :
+  - `pkg/ffv1` sans perte RGB48/RGBA64 → `.mkv`.
+  - Séquence **OpenEXR 16-bit half-float linéaire** (ou PNG16/TIFF16) pour compositing HDR externe, avec export optionnel des passes AOV (`g0..g3`, depth, velocity).
+- [ ] **Workflow Proxy → Master & reprise sur incident** :
+  - `--preset proxy` (720p30 rapide), `--preset review` (1080p60 H.264 + contact sheet auto), `--preset master` (4K60 ProRes 4444 + manifeste BLAKE3 + `--strict`).
+  - Reprise sur interruption (`--resume`) sur les exports séquences longues.
+
+**Critères de sortie Phase 4** :
+- Export 1080p60 12 s (720 frames) en ProRes 4444 **< 18 s** (vs 60,8 s en PNG16 aujourd'hui) sans fichiers intermédiaires sur disque.
+- Export 4K60 12 s en ProRes 4444 **< 60 s**, RAM résidente < 250 Mo.
+
+---
+
+### Phase 5 — Authoring interactif, graphe nodal & CLI/MCP Agent-Native
+
+Découpée en trois incréments pour livrer de la valeur immédiatement sans s'enliser dans un gros éditeur UI trop tôt :
+
+- [x] CLI de base : `pblood view | render | bench | header | lut`.
+- [ ] **5A — Studio interactif léger (`pkg/ui` + `pkg/watch`)** :
+  - Inspecteur de paramètres en direct (sliders optiques, caméra, générateur) avec export vers `film.json`.
+  - Bande de timeline visuelle (blocs de plans, zones de transitions, marqueurs audio, tête de lecture).
+  - Vues debug G-Buffer + histogramme / waveform luminance + hot-reload automatique.
+- [ ] **5B — Serveur MCP Agent-Native (`pkg/mcp` + `pkg/mcp.stdio`)** :
+  - Permet à un agent de diriger, ajuster et valider visuellement un film en boucle fermée :
+    - `inspect_film`, `list_generators`, `list_looks`
+    - `set_shot`, `add_transition`, `set_look`, `set_keyframes`
+    - `render_frame`, `render_contact_sheet` (génère la planche contact + métriques GPU + stats exposition/clipping)
+    - `export_film`, `bench`, `verify_determinism`
+- [ ] **5C — Graphe nodal sérialisable (`pkg/graph` + `@derive(std.Json)`)** :
+  - DAG typé d'opérateurs (`Generator`, `Field`, `Feedback`, `GMerge`, `Optics`, `Overlay`, `Grade`, `Output`) validé statiquement (types de plans, absence de cycles hors nœud `Feedback` explicite).
+  - Édition bidirectionnelle : graphe visuel minimaliste dans `pkg/ui` synchronisé sur le même JSON que le serveur MCP.
+
+**Critères de sortie Phase 5** :
+- Un agent connecté via `pblood mcp` peut créer ou modifier un film de 3 plans, inspecter la planche contact, ajuster le *rack focus* et l'exposition, vérifier le déterminisme et exporter un MP4/ProRes sans éditer une ligne de code.
+
+---
+
+## 4. Plan d'exécution recommandé (Jalons verticaux M1 → M6)
+
+Plutôt que d'exécuter les phases strictement en cascade (ce qui retarderait le pipe FFmpeg et le hot-reload jusqu'à la fin), voici l'ordre d'exécution optimal par tranches verticales :
+
+| Jalon | Contenu livré | Effet levier |
+|---|---|---|
+| **M1 (fait)** | Socle déterministe, optique v1, Cellules v1 + Voronoi 2.5D, viewer, PNG16 | Preuve end-to-end sur M4 |
+| **M2 — Performance, Optique v2 & Export rapide** | 1 CB + `MTLCounterSampleBuffer`, `--strict` vs `--fast`, pyramide mip + DoF near/far + DIC, tile-culling `gen_cells`, pipe FFmpeg ProRes/H.264 double-bufférisé, `film.json` + `pkg/watch` hot-reload, vues debug G-Buffer | Divise par ~3 le temps GPU et le temps d'export ; débloque une boucle d'itération instantanée |
+| **M3 — Simulations & 6 générateurs** | Flux laminaires (*curl noise* + ping-pong + cache checkpoints LRU), Voronoi 3D volumétrique, Vogel phyllotaxie, Fougère clothoïde + trichomes, Nervation *Space Colonization* + *Physarum* | Palette organique complète (6/6 générateurs), tous testés `--verify` |
+| **M4 — Langage filmique & Audio** | Transitions G-Buffer A/B (4 types), champs façon Cavalry, flou de mouvement `g3`, audio FFT déterministe, incrustations scientifiques `pkg/svg` + LUT par plan | Permet de monter de vrais films de lancement complets |
+| **M5 — Agent-Native (MCP) & Mastering** | Serveur `pblood mcp` (`pkg/mcp.stdio`), export EXR/FFV1/AOV, presets `proxy`/`review`/`master`, film vitrine 4K60 complet (`launch_01`) | Pilotage complet par agent + qualité studio |
+| **M6 — Éditeur nodal** | DAG d'opérateurs sérialisable (`pkg/graph`) + éditeur nodal léger dans `pkg/ui` | Extensibilité libre façon TouchDesigner/TiXL |
+
+---
+
+## 5. Budgets de performance & mesures (Mac mini M4, macOS, Metal)
+
+### Mesures réelles — Jalon M1 (baseline)
+| Mesure | 1080p | 4K UHD |
+|---|---|---|
+| Binaire `pblood` (fenêtre + moteur + export) | **2,0 Mo** (2 007 827 o), frameworks système uniquement | — |
+| Build `blood build` (chaud) | ~7 s | — |
+| GPU total film entier (p50 / p95) | **12,9 / 13,5 ms** (gen 9,1 · optics 1,4 · DoF 1,7 · hal 0,2 · finish 0,5) | **52,4 / 54,5 ms** (gen 35,3 · optics 7,5 · DoF 6,6 · hal 0,9 · finish 2,0) |
+| Débit synchrone (CPU + GPU) | 79,5 fps | 19,8 fps |
+| Fenêtre interactive `pkg/ui` | **60 fps stables**, RSS 99–117 Mo, footprint ~300 Mo | — |
+| Export 720 frames PNG16 | 60,8 s (11,8 fps ; encode PNG16 = 45 ms/frame), 7,5 Go | — |
+| Mémoire CLI bench | RSS 23 Mo, GPU alloc 187 Mo | RSS 23 Mo, GPU alloc 742 Mo |
+| Déterminisme | **60/60 frames** identiques (ordre inverse + cross-process BLAKE3) | — |
+
+### Budgets cibles — Jalon M2+ (sur le même Mac mini M4)
+| Métrique | Cible 1080p | Cible 4K UHD |
+|---|---|---|
+| Générateur (moyenne des 6) | **≤ 4,5 ms** (max 6 ms) | **≤ 18 ms** (max 22 ms) |
+| Chaîne optique v2 complète | **≤ 3,5 ms** | **≤ 12 ms** |
+| Frame GPU totale (`--strict` / `MTLMathModeSafe`) | **≤ 8,5 ms** (> 115 fps GPU) | **≤ 30 ms** (> 33 fps GPU) |
+| Export pipe FFmpeg ProRes 4444 (720 frames) | **< 18 s** (≥ 40 fps), 0 fichier temporaire | **< 60 s** (≥ 12 fps) |
+| RAM résidente en export long (3 600 frames) | **< 180 Mo** | **< 250 Mo** |
+| Déterminisme (`render --verify`) | **100 % bit-exact** (Classe A & Classe B) | **100 % bit-exact** |
+
+---
+
+## 6. Risques clés & garde-fous
+
+1. **Dérive flottante en mode fast-math** : ne jamais se reposer sur `MTLMathModeFast` pour les exports certifiés. Maintenir `--strict` (`MTLMathModeSafe`) comme mode par défaut de `render` et exiger le respect des budgets GPU dans ce mode.
+2. **Explosion mémoire VRAM en 4K lors des transitions A/B + feedback** : 2 G-Buffers complets + pyramide + ping-pong en 4K dépasseraient vite 1,5 Go si alloués en permanence. **Garde-fou** : allocation paresseuse / pooling par alias (`MTLHeap`) et libération des tampons B hors transition.
+3. **Lenteur du scrub sur les générateurs itératifs (Classe B)** : rejouer 600 frames depuis `t=0` casserait l'interactivité. **Garde-fou** : checkpoints tous les 30 frames en cache LRU borné (ex. 256 Mo VRAM max) → pire temps de seek ≤ 30 pas de simulation (< 40 ms en 1080p).
+4. **Validation locale continue (sans CI cloud)** : chaque jalon doit passer localement `blood check && blood test && blood lint && ./build/pblood render --to 59 --verify` avant commit.
+
+Voir [`README.md`](README.md) pour les commandes et l'architecture du dépôt.
