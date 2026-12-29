@@ -1,0 +1,28 @@
+namespace pblood.fields
+
+test "falloffs stay in [0, 1] and invert exactly" {
+    for k in [Kind.Radial, .Linear, .Wave, .Noise] {
+        let f = Field { kind: k, speed: 0.4, freq: 3.0, angle: 0.7 }
+        let g = Field { invert: true, ..f }
+        for i in 0..40 {
+            let x = i.to_f32() * 0.05 - 1.0
+            let v = f.value(x, 0.3 - x, 1.5)
+            assert v >= 0.0 && v <= 1.0
+            assert (v + g.value(x, 0.3 - x, 1.5) - 1.0).abs() < 0.00001
+        }
+    }
+}
+
+test "a radial reveal springs the centre in before the rim" {
+    let f = [Field { target: .Reveal, radius: 0.0, soft: 1.0, amount: 2.0 }]
+    assert scale_at(f, 0.0, 0.0, 0.0) == 0.0
+    assert scale_at(f, 0.0, 0.0, 0.6) > 0.9
+    assert scale_at(f, 0.9, 0.0, 0.6) == 0.0
+    assert (scale_at(f, 0.9, 0.0, 6.0) - 1.0).abs() < 0.01
+}
+
+test "no field leaves instances untouched and labels round-trip" {
+    assert scale_at([], 0.2, 0.2, 1.0) == 1.0
+    for k in [Kind.Radial, .Linear, .Wave, .Noise] { assert Kind.parse(k.label()) == .Some(k) }
+    for t in [Target.Size, .Opacity, .Reveal] { assert Target.parse(t.label()) == .Some(t) }
+}

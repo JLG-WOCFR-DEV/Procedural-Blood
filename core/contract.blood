@@ -94,11 +94,34 @@ pub fn DebugView.from_id(id: u32) -> DebugView {
     match id { 1 => .Density, 2 => .NormalOpd, 3 => .DepthCoc, 4 => .Velocity, 5 => .FalseColor, _ => .Final }
 }
 
-/// Buffer capacities shared with Metal.
+/// Native G-buffer transitions (`trans_kind` in `FrameU`), blended *before* the optical chain so
+/// halos, bokeh and halation react to the morph itself.
+@derive(Copy, Eq, Show)
+pub enum TransitionKind { Cut, Dissolve, DepthMask, NoiseDissolve, FocusWhip, Transfer }
+
+pub fn TransitionKind.id(k: TransitionKind) -> u32 {
+    match k { .Cut => 0, .Dissolve => 1, .DepthMask => 2, .NoiseDissolve => 3, .FocusWhip => 4, .Transfer => 5 }
+}
+pub fn TransitionKind.label(k: TransitionKind) -> str {
+    match k { .Cut => "cut", .Dissolve => "dissolve", .DepthMask => "depth", .NoiseDissolve => "noise", .FocusWhip => "focus_whip", .Transfer => "transfer" }
+}
+pub fn TransitionKind.parse(s: str) -> Option<TransitionKind> {
+    for k in [TransitionKind.Cut, .Dissolve, .DepthMask, .NoiseDissolve, .FocusWhip, .Transfer] {
+        if k.label() == s { return .Some(k) }
+    }
+    .None
+}
+
+/// Buffer capacities shared with Metal. Cells and segments hold two layers (shot A then shot B).
 pub const MAX_CELLS: u64 = 64
 pub const MAX_SEGS: u64 = 512
+pub const MAX_PARTS: u64 = 160
+pub const MAX_FIELDS: u64 = 4
+pub const MAX_OVERLAYS: u64 = 16
+pub const MAX_TEXTS: u64 = 32
+pub const MAX_LUTS: u64 = 8
 
-/// Per-frame uniforms (192 bytes, 16-byte aligned), bound at `buffer(0)` of every kernel.
+/// Per-frame uniforms (256 bytes, 16-byte aligned), bound at `buffer(0)` of every kernel.
 @repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
 pub struct FrameU {
     // resolution
@@ -159,6 +182,25 @@ pub struct FrameU {
     pub seg_count: u32
     pub sim_width: f32
     pub sim_height: f32
+    // M4: G-buffer transition A -> B (progress already eased by Blood)
+    pub trans_kind: u32
+    pub trans_p: f32
+    pub trans_soft: f32
+    pub trans_seed: u32
+    // M4: second microscope mode and LUT pair crossfaded with the transition
+    pub mode_b: u32
+    pub lut_a: u32
+    pub lut_b: u32
+    pub lut_b_mix: f32
+    // M4: where this layer's instances start inside the shared buffers
+    pub cell_first: u32
+    pub seg_first: u32
+    pub field_first: u32
+    pub field_count: u32
+    pub part_count: u32
+    pub overlay_count: u32
+    pub focus_whip: f32
+    pub ink: f32
 }
 
 /// One hero cell produced by Blood morphogenesis (`buffer(1)` for `Cells`).
@@ -187,6 +229,37 @@ pub struct SegInst {
     pub kind: f32
 }
 
+/// One spatial falloff (`buffer(3)`), evaluated per instance. See `core/fields.blood`.
+@repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
+pub struct FieldInst {
+    pub kind: u32
+    pub target: u32
+    pub invert: u32
+    pub seed: u32
+    pub x: f32
+    pub y: f32
+    pub radius: f32
+    pub soft: f32
+    pub angle: f32
+    pub freq: f32
+    pub speed: f32
+    pub amount: f32
+}
+
+/// One title / scale bar / reticle element (`finish` pass), in output pixels.
+/// `kind`: 0 text (texture `slot`), 1 filled rect, 2 ring, 3 cross hair.
+@repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
+pub struct OverlayInst {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub kind: u32
+    pub slot: u32
+    pub opacity: f32
+    pub blur: f32
+}
+
 /// The unified HDR G-buffer every generator writes and the optical chain reads.
 @derive(Copy, Eq, Show)
 pub enum Plane {
@@ -210,5 +283,17 @@ pub fn metal_header() -> str {
     let f: Option<FrameU> = .None
     let c: Option<CellInst> = .None
     let s: Option<SegInst> = .None
-    abi.metal_header([abi.Metal.metal_decl(f), abi.Metal.metal_decl(c), abi.Metal.metal_decl(s)])
+    let d: Option<FieldInst> = .None
+    let o: Option<OverlayInst> = .None
+    abi.metal_header([abi.Metal.metal_decl(f), abi.Metal.metal_decl(c), abi.Metal.metal_decl(s), abi.Metal.metal_decl(d), abi.Metal.metal_decl(o)])
+}
+
+/// The same structs for `native/pb_engine.m`, so the engine never hard-codes a field offset.
+pub fn native_header() -> str {
+    let f: Option<FrameU> = .None
+    let c: Option<CellInst> = .None
+    let s: Option<SegInst> = .None
+    let d: Option<FieldInst> = .None
+    let o: Option<OverlayInst> = .None
+    abi.c_header("PB_CONTRACT_H", [abi.C.c_decl(f), abi.C.c_decl(c), abi.C.c_decl(s), abi.C.c_decl(d), abi.C.c_decl(o)])
 }

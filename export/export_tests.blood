@@ -1,0 +1,16 @@
+namespace pblood.export
+
+priv fn line(args: [str]) -> str {
+    let out = ""
+    for a in args { out.push(" "); out.push(a) }
+    out
+}
+
+test "a soundtrack is cut to the exported range and coded per container" {
+    let mov = line(ffmpeg_args(.ProRes, 1920, 1080, 60, "s.wav", 90, "o.mov"))
+    assert mov.contains("-ss 1.5 -i s.wav") && mov.contains("pcm_s24le") && mov.contains("-shortest")
+    let mp4 = line(ffmpeg_args(.H264, 1920, 1080, 60, "s.wav", 0, "o.mp4"))
+    assert mp4.contains("-c:a aac") && !mp4.contains("pcm_s24le")
+    let silent = line(ffmpeg_args(.H264, 1920, 1080, 60, "", 0, "o.mp4"))
+    assert !silent.contains("-map") && silent.ends_with("o.mp4")
+}

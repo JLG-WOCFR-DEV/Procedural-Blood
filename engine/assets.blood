@@ -1,23 +1,33 @@
-/// Procedural assets the engine needs before the first frame: the 3D LUT (built-in or `.cube`)
-/// and the blue-noise tile.
+/// Procedural assets the engine needs before the first frame: LUT bank, blue-noise tile, title
+/// textures, vein skeletons and the audio analysis.
 namespace pblood.assets
 
 pub const LUT_SIZE: u64 = 33
 pub const NOISE_SIZE: u64 = 64
 pub const NOISE_SEED: u32 = 0x5eed
 
-/// Opens the engine and uploads the default petrol/emerald LUT and blue noise.
+/// A film made ready for `e`: what `compose` reads, plus the soundtrack to mux.
+pub struct Prepared {
+    pub assets: pblood.shots.Assets
+    pub sound: Option<audio.Buffer> = .None
+}
+
+/// Opens the engine and uploads the built-in petrol/emerald LUT and the blue noise.
 pub fn open_engine(w: u64, h: u64, strict: bool) -> pblood.engine.Engine needs { pblood.engine.Native } fails { pblood.engine.EngineError, color.CurveError } {
     let e = pblood.engine.Engine.open(w, h, "", strict)?
-    let lut = pblood.lut.build(LUT_SIZE, 0.08)?
-    if pblood.engine.Native.set_lut(e.handle, lut, LUT_SIZE) == 0 { fail pblood.engine.EngineError { msg: "LUT upload failed" } }
+    builtin_lut(e, 0)?
     let bn = pblood.bluenoise.generate(NOISE_SIZE, NOISE_SEED)
     if pblood.engine.Native.set_blue_noise(e.handle, bn, NOISE_SIZE) == 0 { fail pblood.engine.EngineError { msg: "blue noise upload failed" } }
     e
 }
 
-/// Loads an Adobe/Resolve `.cube` 3D LUT file via `pkg/color` and uploads it to the engine.
-pub fn load_cube_lut(e: pblood.engine.Engine, path: str) -> u64 needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError } {
+priv fn builtin_lut(e: pblood.engine.Engine, slot: u64) needs { pblood.engine.Native } fails { pblood.engine.EngineError, color.CurveError } {
+    let lut = pblood.lut.build(LUT_SIZE, 0.08)?
+    if pblood.engine.Native.set_lut(e.handle, slot, lut, LUT_SIZE) == 0 { fail pblood.engine.EngineError { msg: "LUT upload failed" } }
+}
+
+/// Loads an Adobe/Resolve `.cube` 3D LUT file via `pkg/color` into LUT bank `slot`.
+priv fn load_cube_lut(e: pblood.engine.Engine, slot: u64, path: str) needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError } {
     let text = std.sys.Fs.read_text(path)?
     let (n, _dmin, _dmax, table) = color.CubeLut.parse_3d(text, 128)?
     let data: Vec<f32> = Vec.with_capacity(table.len() * 3)
@@ -26,8 +36,47 @@ pub fn load_cube_lut(e: pblood.engine.Engine, path: str) -> u64 needs { pblood.e
         data.push(rgb.g)
         data.push(rgb.b)
     }
-    if pblood.engine.Native.set_lut(e.handle, data, n) == 0 {
+    if pblood.engine.Native.set_lut(e.handle, slot, data, n) == 0 {
         fail pblood.engine.EngineError { msg: "LUT upload failed for $path" }
     }
-    n
+}
+
+/// The film's soundtrack: its WAV file, or a score synthesised from the edit.
+pub fn soundtrack(film: pblood.shots.Film) -> Option<audio.Buffer> needs { std.sys.Fs } fails { std.sys.IoError, audio.Error } {
+    if film.audio.is_empty() { return .None }
+    if film.audio != "synth" { return .Some(audio.decode_wav(std.sys.Fs.read(film.audio)?)?) }
+    let starts = film.starts()
+    let cues: Vec<pblood.sound.Cue> = []
+    let hits: Vec<f64> = []
+    for i in 0..film.shots.len() {
+        let tr = film.shots[i].transition
+        if i > 0 {
+            let len = if tr.kind == .Cut { 0.0 } else { tr.seconds }
+            cues.push(pblood.sound.Cue { at: starts[i], seconds: len, whip: tr.kind == .FocusWhip })
+        }
+        for t in film.shots[i].titles { hits.push(starts[i] + t.at) }
+    }
+    .Some(pblood.sound.score(film.total_frames().to_f64() / film.fps.to_f64(), cues, hits))
+}
+
+/// Uploads the film's LUTs and titles and runs every per-film precomputation.
+pub fn prepare(e: pblood.engine.Engine, film: pblood.shots.Film) -> Prepared needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError, color.CurveError, audio.Error } {
+    let bank = film.luts()
+    for i in 0..bank.len() {
+        if bank[i].is_empty() { builtin_lut(e, i)? } else { load_cube_lut(e, i, bank[i])? }
+    }
+    let boxes: Vec<pblood.shots.TextBox> = []
+    let specs = film.texts()
+    let k = e.height.to_f32() / 1080.0
+    for i in 0..specs.len() {
+        let bw: f32 = 0.0
+        let bh: f32 = 0.0
+        if pblood.engine.Native.set_text(e.handle, i, std.bytes.of_str(specs[i].text), specs[i].size * k, specs[i].weight.to_u64(), specs[i].tracking, mut bw, mut bh) == 0 {
+            fail pblood.engine.EngineError { msg: "cannot rasterise title '${specs[i].text}'" }
+        }
+        boxes.push(pblood.shots.TextBox { w: bw, h: bh })
+    }
+    let sound = soundtrack(film)?
+    let features = if sound is .Some(b) { pblood.sound.analyse(b, film.total_frames(), film.fps, 0.16) } else { pblood.sound.Features {} }
+    Prepared { assets: pblood.shots.Assets { texts: boxes, sound: features, skeletons: film.skeletons() }, sound }
 }

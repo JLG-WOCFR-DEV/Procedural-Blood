@@ -34,15 +34,18 @@ pub struct Options {
     pub height: u64 = 1080
     pub dir: str = "out/specimen_01"
     pub format: Format = .Png16
-    pub lut_size: u64 = pblood.assets.LUT_SIZE
     pub verify: bool = false
+    /// WAV to mux, read from the export's first frame on; "" for none.
+    pub audio: str = ""
     pub write: bool = true
 }
 
 pub struct Report {
     pub frames: u64 = 0
     pub gpu_ms: Vec<f32> = []
+    pub sim_ms: Vec<f32> = []
     pub gen_ms: Vec<f32> = []
+    pub blend_ms: Vec<f32> = []
     pub optics_ms: Vec<f32> = []
     pub dof_ms: Vec<f32> = []
     pub hal_ms: Vec<f32> = []
@@ -64,10 +67,12 @@ priv fn frame_name(i: u64) -> str {
     "frame_$pad$s.png"
 }
 
-priv fn push_timings(e: pblood.engine.Engine, mut rep: Report) needs { pblood.engine.Native } {
+pub fn push_timings(e: pblood.engine.Engine, mut rep: Report) needs { pblood.engine.Native } {
     let tm = e.timings()
     rep.gpu_ms.push(tm.gpu_total)
+    rep.sim_ms.push(tm.sim)
     rep.gen_ms.push(tm.gen)
+    rep.blend_ms.push(tm.blend)
     rep.optics_ms.push(tm.optics)
     rep.dof_ms.push(tm.dof)
     rep.hal_ms.push(tm.halation)
@@ -75,9 +80,9 @@ priv fn push_timings(e: pblood.engine.Engine, mut rep: Report) needs { pblood.en
 }
 
 /// Renders `frame` and returns its PNG bytes.
-pub fn render_png(e: pblood.engine.Engine, film: pblood.shots.Film, frame: u64, lut_size: u64, mut rep: Report) -> Vec<u8> needs { pblood.engine.Native } fails { image.Error } {
-    let inp = pblood.shots.compose(film, frame, e.width, e.height, lut_size, pblood.assets.NOISE_SIZE, pblood.shots.Overrides {})
-    let _ = pblood.engine.Native.render(e.handle, inp.u, inp.cells, inp.segs)
+pub fn render_png(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, mut rep: Report) -> Vec<u8> needs { pblood.engine.Native } fails { ExportError, image.Error } {
+    let inp = pblood.shots.compose(film, a, frame, e.width, e.height, pblood.shots.Overrides {})
+    if !e.render(inp) { fail ExportError { msg: "frame $frame: ${e.last_error()}" } }
     push_timings(e, mut rep)
     let t0 = std.perf.now_ns()
     let px = e.readback()
@@ -90,14 +95,14 @@ pub fn render_png(e: pblood.engine.Engine, film: pblood.shots.Film, frame: u64, 
 }
 
 /// Renders a PNG16 sequence + BLAKE3 manifest.
-pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs } fails { image.Error, std.sys.IoError } {
+pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs } fails { ExportError, image.Error, std.sys.IoError } {
     let rep = Report {}
     let t0 = std.perf.now_ns()
     if o.write { std.sys.Fs.make_dir_all(o.dir)? }
     let hashes: Vec<str> = []
     let m = "{\n  \"film\": \"${film.name}\",\n  \"fps\": ${film.fps},\n  \"width\": ${o.width},\n  \"height\": ${o.height},\n  \"format\": \"png rgb16 srgb\",\n  \"strict\": ${e.strict},\n  \"frames\": [\n"
     for f in o.first..o.last + 1 {
-        let png = render_png(e, film, f, o.lut_size, mut rep)?
+        let png = render_png(e, film, a, f, mut rep)?
         let hx = std.text.to_hex(std.hash.blake3(png).to_vec())
         rep.bytes += png.len()
         let sep = if f == o.last { "" } else { "," }
@@ -112,7 +117,7 @@ pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) -> Repo
         while f > o.first {
             f -= 1
             let scratch = Report {}
-            let png = render_png(e, film, f, o.lut_size, mut scratch)?
+            let png = render_png(e, film, a, f, mut scratch)?
             let hx = std.text.to_hex(std.hash.blake3(png).to_vec())
             if hx != hashes[f - o.first] { rep.mismatches += 1 }
         }
@@ -123,14 +128,21 @@ pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) -> Repo
     rep
 }
 
-/// Builds the FFmpeg CLI arguments for raw `rgb48le` streaming over stdin.
-pub fn ffmpeg_args(fmt: Format, w: u64, h: u64, fps: u32, out_path: str) -> Vec<str> {
+/// Builds the FFmpeg CLI arguments for raw `rgb48le` streaming over stdin, with an optional WAV
+/// soundtrack starting at `from_frame` (PCM 24-bit in `.mov`, AAC in `.mp4`).
+pub fn ffmpeg_args(fmt: Format, w: u64, h: u64, fps: u32, wav: str, from_frame: u64, out_path: str) -> Vec<str> {
     let args: Vec<str> = [
         "-y", "-loglevel", "error",
         "-f", "rawvideo", "-pix_fmt", "rgb48le",
         "-s", "${w}x${h}", "-r", "$fps",
         "-i", "pipe:0",
     ]
+    if !wav.is_empty() {
+        let ss = (from_frame.to_f64() / fps.to_f64()).to_f32()
+        for x in ["-ss", "$ss", "-i", wav.clone(), "-map", "0:v", "-map", "1:a", "-shortest"] { args.push(x.clone()) }
+        if fmt == .ProRes { args.push("-c:a"); args.push("pcm_s24le") }
+        else { for x in ["-c:a", "aac", "-b:a", "256k"] { args.push(x.clone()) } }
+    }
     match fmt {
         .ProRes => {
             for a in ["-c:v", "prores_videotoolbox", "-profile:v", "4", "-pix_fmt", "p416le",
@@ -155,14 +167,14 @@ pub fn ffmpeg_args(fmt: Format, w: u64, h: u64, fps: u32, out_path: str) -> Vec<
 }
 
 /// Pipelined double-buffered GPU -> FFmpeg stdin export (zero temporary PNGs on disk).
-pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs, std.sys.Process } fails { ExportError, std.sys.IoError } {
+pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs, std.sys.Process } fails { ExportError, std.sys.IoError } {
     let rep = Report {}
     let t0 = std.perf.now_ns()
     let parent = std.path.parent(o.dir) catch { std.NotFound { .. } => "." }
     if parent != "." { std.sys.Fs.make_dir_all(parent)? }
 
     let cmd = std.sys.command("ffmpeg")
-    cmd.args = ffmpeg_args(o.format, e.width, e.height, film.fps, o.dir)
+    cmd.args = ffmpeg_args(o.format, e.width, e.height, film.fps, o.audio, o.first, o.dir)
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Pipe,
         stdout: .Null,
@@ -177,10 +189,10 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) 
     let count = o.last + 1 - o.first
 
     // Prime slot 0 with the first frame
-    let first_inp = pblood.shots.compose(film, o.first, e.width, e.height, o.lut_size, pblood.assets.NOISE_SIZE, pblood.shots.Overrides {})
-    if !e.render_async(first_inp.u, first_inp.cells, first_inp.segs, 0) {
+    let first_inp = pblood.shots.compose(film, a, o.first, e.width, e.height, pblood.shots.Overrides {})
+    if !e.render_async(first_inp, 0) {
         child.abort()
-        fail ExportError { msg: "GPU render_async failed on frame ${o.first}" }
+        fail ExportError { msg: "frame ${o.first}: ${e.last_error()}" }
     }
 
     for i in 1..count {
@@ -188,16 +200,16 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) 
         let cur = i % 2
         let prev = (i - 1) % 2
         // Submit frame f on GPU while we read back and pipe frame f-1 on CPU
-        let inp = pblood.shots.compose(film, f, e.width, e.height, o.lut_size, pblood.assets.NOISE_SIZE, pblood.shots.Overrides {})
-        if !e.render_async(inp.u, inp.cells, inp.segs, cur) {
+        let inp = pblood.shots.compose(film, a, f, e.width, e.height, pblood.shots.Overrides {})
+        if !e.render_async(inp, cur) {
             child.abort()
-            fail ExportError { msg: "GPU render_async failed on frame $f" }
+            fail ExportError { msg: "frame $f: ${e.last_error()}" }
         }
         let tr = std.perf.now_ns()
         let got = e.readback_rgb48_wait(prev, mut raw.items.slice_mut(0, frame_bytes))
         if got != frame_bytes {
             child.abort()
-            fail ExportError { msg: "readback failed on frame ${f - 1}" }
+            fail ExportError { msg: "frame ${f - 1}: ${e.last_error()}" }
         }
         rep.readback_ms.push(ms_since(tr))
         push_timings(e, mut rep)
@@ -214,7 +226,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) 
     let got = e.readback_rgb48_wait(last_slot, mut raw.items.slice_mut(0, frame_bytes))
     if got != frame_bytes {
         child.abort()
-        fail ExportError { msg: "readback failed on final frame" }
+        fail ExportError { msg: "frame ${o.last}: ${e.last_error()}" }
     }
     rep.readback_ms.push(ms_since(tr))
     push_timings(e, mut rep)
@@ -237,9 +249,9 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) 
         let f = o.last + 1
         while f > o.first {
             f -= 1
-            let inp = pblood.shots.compose(film, f, e.width, e.height, o.lut_size, pblood.assets.NOISE_SIZE, pblood.shots.Overrides {})
-            if !e.render_async(inp.u, inp.cells, inp.segs, 0) { fail ExportError { msg: "verify render failed at $f" } }
-            let _ = e.readback_rgb48_wait(0, mut raw.items.slice_mut(0, frame_bytes))
+            let inp = pblood.shots.compose(film, a, f, e.width, e.height, pblood.shots.Overrides {})
+            if !e.render_async(inp, 0) { fail ExportError { msg: "verify, frame $f: ${e.last_error()}" } }
+            if e.readback_rgb48_wait(0, mut raw.items.slice_mut(0, frame_bytes)) != frame_bytes { fail ExportError { msg: "verify, frame $f: ${e.last_error()}" } }
             let hx = std.text.to_hex(std.hash.blake3(raw).to_vec())
             if hx != hashes[f - o.first] { rep.mismatches += 1 }
         }

@@ -1,0 +1,130 @@
+namespace pblood.shots
+
+/// cells -(1 s of `kind`)-> vogel, with everything M4 can attach to a shot.
+priv fn two_shots(kind: str) -> str {
+    "{ \"name\": \"t\", \"lut\": \"a.cube\", \"audio\": \"synth\", \"shots\": [
+      { \"generator\": \"cells\", \"seconds\": 2.0, \"seed\": 11, \"caption\": \"FIG. 1\", \"scale_bar\": 20,
+        \"titles\": [{ \"text\": \"TITLE\", \"at\": 0.5, \"hold\": 1.0 }],
+        \"fields\": [{ \"kind\": \"radial\", \"target\": \"reveal\", \"amount\": 1.2 }],
+        \"audio\": [{ \"param\": \"exposure\", \"band\": \"bass\", \"amount\": 0.1 }] },
+      { \"generator\": \"vogel\", \"mode\": \"darkfield\", \"seconds\": 2.0, \"seed\": 5, \"lut\": \"b.cube\", \"reticle\": true,
+        \"transition\": { \"kind\": \"$kind\", \"seconds\": 1.0, \"ease\": \"bezier(0.2,0.0,0.4,1.0)\" },
+        \"tracks\": [{ \"param\": \"dark_gain\", \"keys\": [{ \"t\": 0.0, \"v\": 1.0 }, { \"t\": 1.0, \"v\": 2.0, \"ease\": \"linear\" }] }],
+        \"speed\": [{ \"at\": 0.0, \"rate\": 2.0 }, { \"at\": 1.0, \"rate\": 0.5 }] } ] }"
+}
+
+priv fn refused(json: str) -> bool {
+    let _ = decode_film(json) catch { SpecError { .. } => return true }
+    false
+}
+
+test "a transition starts on the cut and never moves the film's length" {
+    let f = decode_film(two_shots("noise"))?
+    assert f.total_frames() == 240
+    assert f.transition_at(f.cursor(119)) is .None
+    let a = f.transition_at(f.cursor(120)) ?? 0.0
+    let b = f.transition_at(f.cursor(179)) ?? 0.0
+    assert a > 0.0 && a < 0.02 && b > 0.98 && b < 1.0
+    assert f.transition_at(f.cursor(180)) is .None
+}
+
+test "a transition frame carries both shots, their modes and their LUTs" {
+    let f = decode_film(two_shots("depth"))?
+    let x = compose(f, Assets {}, 150, 640, 360, Overrides {})
+    assert x.u.trans_kind == pblood.contract.TransitionKind.DepthMask.id()
+    assert x.u.gen_kind == pblood.contract.Generator.Cells.id() && x.ub.gen_kind == pblood.contract.Generator.Vogel.id()
+    // A runs on past its end, B has just begun
+    assert x.u.local_frame == 150 && x.ub.local_frame == 30
+    assert x.u.mode_b == pblood.contract.Mode.DarkField.id() && x.u.mode != x.u.mode_b
+    assert x.u.lut_a == 0 && x.u.lut_b == 1 && x.u.lut_b_mix > 0.0
+    assert x.fields.len() == 1 && x.u.field_count == 1 && x.ub.field_count == 0
+    let plain = compose(f, Assets {}, 200, 640, 360, Overrides {})
+    assert plain.u.trans_kind == 0 && plain.u.lut_a == 1
+}
+
+test "the grade is continuous at both ends of a transition" {
+    let f = decode_film(two_shots("dissolve"))?
+    for cut in [119u64, 179] {
+        let a = compose(f, Assets {}, cut, 640, 360, Overrides {})
+        let b = compose(f, Assets {}, cut + 1, 640, 360, Overrides {})
+        assert (a.u.exposure - b.u.exposure).abs() < 0.03 && (a.u.halo_radius - b.u.halo_radius).abs() < 0.8
+    }
+}
+
+test "focus whip only defocuses inside its transition" {
+    let f = decode_film(two_shots("focus_whip"))?
+    let mid = compose(f, Assets {}, 150, 640, 360, Overrides {})
+    assert mid.u.focus_whip.abs() > 1.0 && mid.u.max_coc >= mid.u.focus_whip.abs()
+    assert compose(f, Assets {}, 60, 640, 360, Overrides {}).u.focus_whip == 0.0
+}
+
+test "transfer particles leave from A, land on B and stay bounded" {
+    let a = [Site { x: -0.5, y: 0.0, r: 0.05 }, Site { x: -0.4, y: 0.2, r: 0.05 }, Site { x: -0.6, y: -0.2, r: 0.04 }]
+    let b = [Site { x: 0.5, y: 0.1, r: 0.01 }, Site { x: 0.3, y: -0.1, r: 0.01 }]
+    let start = transfer(a, b, 0.0, 9, 0.5)
+    let end = transfer(a, b, 1.0, 9, 0.5)
+    let mid = transfer(a, b, 0.5, 9, 0.5)
+    assert start.len() == pblood.contract.MAX_PARTS && end.len() == start.len()
+    for i in 0..start.len() {
+        assert start[i].x <= -0.39 && end[i].x >= 0.29
+        assert start[i].nucleus == 0.0 && end[i].nucleus == 0.0
+        assert mid[i].nucleus >= 0.0 && mid[i].nucleus <= 1.0 && mid[i].radius >= 0.004 && mid[i].radius <= 0.09
+    }
+    let again = transfer(a, b, 0.5, 9, 0.5)
+    for i in 0..mid.len() { assert mid[i].x == again[i].x && mid[i].y == again[i].y }
+    assert transfer([], b, 0.5, 9, 0.5).len() == 0
+}
+
+test "tracks ease between keys and hold outside them" {
+    let tr = Track { param: .Exposure, keys: [Key { t: 1.0, v: 2.0 }, Key { t: 3.0, v: 4.0, ease: .Linear }] }
+    assert tr.at(0.0) == 2.0 && tr.at(9.0) == 4.0
+    assert (tr.at(2.0) - 3.0).abs() < 0.0001
+    for p in Param.all() {
+        let u = blank_frame()
+        p.set(mut u, 0.75)
+        assert (p.get(u) - 0.75).abs() < 0.0001
+        assert Param.parse(p.label()) == .Some(p)
+    }
+}
+
+test "a speed ramp integrates its rate" {
+    let r = compile_speed([SpeedKey { at: 0.0, rate: 2.0 }, SpeedKey { at: 1.0, rate: 0.5 }])?
+    assert (r.at(1.0) - 1.25).abs() < 0.01
+    assert (r.at(3.0) - 2.25).abs() < 0.01
+    let last = r.at(0.0)
+    for i in 1..180u64 {
+        let now = r.at(i.to_f64() / 60.0)
+        assert now > last
+        last = now
+    }
+}
+
+test "text slots follow the film and overlays stay on screen" {
+    let f = decode_film(two_shots("cut"))?
+    let texts = f.texts()
+    assert texts.len() == 3 && texts[0].text == "TITLE" && texts[1].text == "FIG. 1" && texts[2].text == "20 \u{b5}m"
+    let a = Assets { texts: [TextBox { w: 200.0, h: 40.0 }, TextBox { w: 90.0, h: 20.0 }, TextBox { w: 60.0, h: 20.0 }] }
+    let x = compose(f, a, 80, 1920, 1080, Overrides {})
+    // title, caption, bar, bar label
+    assert x.overlays.len() == 4 && x.u.overlay_count == 4
+    for o in x.overlays { assert o.x >= 0.0 && o.y >= 0.0 && o.x + o.w <= 1920.0 && o.y + o.h <= 1080.0 && o.opacity <= 1.0 }
+    // ring and cross
+    assert compose(f, a, 200, 1920, 1080, Overrides {}).overlays.len() == 2
+}
+
+test "a full M4 film round-trips through its json" {
+    let f = decode_film(two_shots("transfer"))?
+    let text = encode_film(f)
+    assert encode_film(decode_film(text)?) == text
+    assert text.contains("bezier(") && text.contains("transfer") && text.contains("dark_gain")
+}
+
+test "mistakes in a film are named, not ignored" {
+    assert refused("{ \"shots\": [{ \"generatr\": \"cells\" }] }")
+    assert refused("{ \"shots\": [{ \"transition\": { \"kind\": \"wipe\" } }] }")
+    assert refused("{ \"shots\": [{ \"tracks\": [{ \"param\": \"flow\", \"keys\": [{ \"t\": 0.0, \"v\": 1.0 }] }] }] }")
+    assert refused("{ \"shots\": [{ \"generator\": \"laminar\", \"tracks\": [{ \"param\": \"density\", \"keys\": [{ \"t\": 0.0, \"v\": 1.0 }] }] }] }")
+    assert refused("{ \"shots\": [{ \"generator\": \"venation\", \"speed\": [{ \"at\": 0.0, \"rate\": 2.0 }] }] }")
+    assert refused("{ \"shots\": [{ \"audio\": [{ \"param\": \"exposure\", \"band\": \"treble\", \"amount\": 1.0 }] }] }")
+    assert !refused("{ \"shots\": [{ \"generator\": \"cells\" }] }")
+}

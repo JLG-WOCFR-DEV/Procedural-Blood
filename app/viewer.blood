@@ -75,7 +75,6 @@ pub struct State {
     pub status: str = ""
     pub width: u64 = 0
     pub height: u64 = 0
-    pub lut_size: u64 = pblood.assets.LUT_SIZE
 }
 
 @derive(Copy, Eq)
@@ -184,7 +183,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 line(mut v, "view", "view $dbg_label  focus ${pblood.stats.f2(s.focus)} ${if s.focus_ov < 0.0 { "(rack)" } else { "(manual)" }}", mono)
                 line(mut v, "play", if s.playing { "playing  ${pblood.stats.f2(s.fps_ema)} fps" } else { "paused" }, mono)
                 line(mut v, "gpuh", "GPU ms (1 CB + counters)", dim)
-                line(mut v, "g0", "gen       ${pblood.stats.f2(s.timings.gen)}", mono)
+                line(mut v, "g0", "sim+gen   ${pblood.stats.f2(s.timings.sim + s.timings.gen)}   B+blend ${pblood.stats.f2(s.timings.blend)}", mono)
                 line(mut v, "g1", "optics    ${pblood.stats.f2(s.timings.optics)}", mono)
                 line(mut v, "g2", "dof/mb    ${pblood.stats.f2(s.timings.dof)}", mono)
                 line(mut v, "g3", "halation  ${pblood.stats.f2(s.timings.halation)}", mono)
@@ -206,22 +205,28 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, mut s: State, host: u64) -> bool needs { pblood.engine.Native } {
-    let inp = pblood.shots.compose(film, s.frame, e.width, e.height, s.lut_size, pblood.assets.NOISE_SIZE, overrides(s))
-    if pblood.engine.Native.render(e.handle, inp.u, inp.cells, inp.segs) == 0 { return false }
+priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, mut s: State, host: u64) -> bool needs { pblood.engine.Native } {
+    let inp = pblood.shots.compose(film, a, s.frame, e.width, e.height, overrides(s))
+    if !e.render(inp) { s.status = e.last_error(); return false }
     let _ = pblood.engine.Native.present(e.handle, host, SLOT.to_u64())
     s.timings = e.timings()
     s.shot = inp.cursor.shot
-    s.mode_label = inp.look.mode.label()
+    s.mode_label = pblood.contract.Mode.from_id(inp.u.mode).label()
     s.gen_label = pblood.contract.Generator.from_id(inp.u.gen_kind).label()
+    if inp.u.trans_kind != 0 {
+        s.mode_label = "-> ${pblood.contract.Generator.from_id(inp.ub.gen_kind).label()}  ${film.shots[inp.cursor.shot].transition.kind.label()} ${pblood.stats.f2(inp.u.trans_p)}"
+    }
     s.focus = inp.u.focus
     s.rendered += 1
     true
 }
 
-priv fn snapshot(e: pblood.engine.Engine, film: pblood.shots.Film, mut s: State) needs { pblood.engine.Native, std.sys.Fs } {
+priv fn snapshot(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, mut s: State) needs { pblood.engine.Native, std.sys.Fs } {
     let rep = pblood.export.Report {}
-    let png = pblood.export.render_png(e, film, s.frame, s.lut_size, mut rep) catch { err => { s.status = "snapshot failed: $err"; return } }
+    let png = pblood.export.render_png(e, film, a, s.frame, mut rep) catch {
+        pblood.export.ExportError { msg } => { s.status = "snapshot failed: $msg"; return },
+        err => { s.status = "snapshot failed: $err"; return },
+    }
     let path = "out/snapshots/frame_${s.frame}.png"
     let wrote = try {
         std.sys.Fs.make_dir_all("out/snapshots")?
@@ -246,34 +251,54 @@ priv fn reload_shader(e: pblood.engine.Engine, mut s: State) needs { pblood.engi
     s.dirty = true
 }
 
-priv fn reload_film(film_path: str, mut film: pblood.shots.Film, mut s: State) needs { std.sys.Fs } {
-    if film_path.is_empty() { return }
-    let loaded = pblood.shots.load_film_file(film_path) catch {
-        pblood.shots.SpecError { msg } => { s.status = "film err: $msg"; return },
-        std.sys.IoError { kind, .. } => { s.status = "film read ($kind)"; return },
-        std.Malformed { .. } => { s.status = "film invalid utf-8"; return },
+/// Reloads the film with its LUTs, titles and sound; the running film is kept on any error.
+priv fn reload_film(e: pblood.engine.Engine, film_path: str, lut_path: str, mut film: pblood.shots.Film, mut ready: pblood.assets.Prepared, mut s: State) needs { pblood.engine.Native, std.sys.Fs } {
+    let res = try open_film(e, film_path, lut_path)
+    match move res {
+        .Err(OpenError { msg }) => { s.status = "film err: $msg" },
+        .Ok((nf, np)) => {
+            film = nf
+            ready = np
+            s.film_name = film.name.clone()
+            s.total = film.total_frames()
+            s.fps = film.fps
+            s.shots = film.shots.len()
+            if s.frame >= s.total { s.frame = s.total - 1 }
+            s.status = "reloaded ${film.name}"
+            s.dirty = true
+        },
     }
-    film = loaded
-    s.film_name = film.name.clone()
-    s.total = film.total_frames()
-    s.fps = film.fps
-    s.shots = film.shots.len()
-    if s.frame >= s.total { s.frame = s.total - 1 }
-    s.status = "reloaded $film_path"
-    s.dirty = true
 }
 
-priv fn reload_lut(e: pblood.engine.Engine, lut_path: str, mut s: State) needs { pblood.engine.Native, std.sys.Fs } {
-    if lut_path.is_empty() { return }
-    let n = pblood.assets.load_cube_lut(e, lut_path) catch {
-        pblood.engine.EngineError { msg } => { s.status = "lut err: $msg"; return },
-        color.CubeError { line, kind } => { s.status = "lut line $line ($kind)"; return },
-        std.sys.IoError { kind, .. } => { s.status = "lut read ($kind)"; return },
-        std.Malformed { .. } => { s.status = "lut invalid utf-8"; return },
+priv struct OpenError { msg: str }
+
+/// Reads and prepares a film, folding every failure into one message for the status line.
+priv fn open_film(e: pblood.engine.Engine, film_path: str, lut_path: str) -> (pblood.shots.Film, pblood.assets.Prepared) needs { pblood.engine.Native, std.sys.Fs } fails { OpenError } {
+    let film = if film_path.is_empty() { pblood.shots.specimen_01() } else {
+        pblood.shots.load_film_file(film_path) catch {
+            pblood.shots.SpecError { msg } => fail OpenError { msg },
+            std.sys.IoError { kind, path } => fail OpenError { msg: "io $kind $path" },
+            std.Malformed { .. } => fail OpenError { msg: "invalid utf-8" },
+        }
     }
-    s.lut_size = n
-    s.status = "reloaded LUT $lut_path (${n}^3)"
-    s.dirty = true
+    if !lut_path.is_empty() { film.use_lut(lut_path) }
+    let ready = pblood.assets.prepare(e, film) catch {
+        pblood.engine.EngineError { msg } => fail OpenError { msg },
+        color.CubeError { line, kind } => fail OpenError { msg: "lut line $line: $kind" },
+        color.CurveError { .. } => fail OpenError { msg: "lut curve" },
+        audio.Error { detail } => fail OpenError { msg: "audio: $detail" },
+        std.sys.IoError { kind, path } => fail OpenError { msg: "io $kind $path" },
+        std.Malformed { .. } => fail OpenError { msg: "lut invalid utf-8" },
+    }
+    (film, ready)
+}
+
+/// Modification stamps of every file the film reads besides its own JSON.
+priv fn asset_stamps(film: pblood.shots.Film) -> Vec<FileStamp> needs { std.sys.Fs } {
+    let out: Vec<FileStamp> = []
+    for l in film.luts() { out.push(stamp_of(l)) }
+    if film.audio != "synth" { out.push(stamp_of(film.audio)) }
+    out
 }
 
 priv fn probe_window(mut r: ui.app.Runner<ui.app.Main, Msg>, path: str) -> u64 needs { ui.WindowHost, std.sys.Fs } {
@@ -301,39 +326,23 @@ priv fn probe_window(mut r: ui.app.Runner<ui.app.Main, Msg>, path: str) -> u64 n
 }
 
 pub fn run(w: u64, h: u64, frame: u64, quit_after: u64, strict: bool, film_path: str, lut_path: str, debug_view: u32) -> u8 needs { ui.WindowHost, pblood.engine.Native, std.sys.Fs, std.sys.Stdio } {
-    let film = if film_path.is_empty() {
-        pblood.shots.specimen_01()
-    } else {
-        pblood.shots.load_film_file(film_path) catch {
-            pblood.shots.SpecError { msg } => { std.sys.Stdio.eprintln("pblood: film: $msg"); return 1 },
-            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("pblood: io $kind $path"); return 1 },
-            std.Malformed { .. } => { std.sys.Stdio.eprintln("pblood: film invalid utf-8"); return 1 },
-        }
-    }
     let e = pblood.assets.open_engine(w, h, strict) catch {
         pblood.engine.EngineError { msg } => { std.sys.Stdio.eprintln("pblood: engine: $msg"); return 1 },
         color.CurveError { .. } => { return 1 },
     }
     defer e.close()
-    let active_lut = if !lut_path.is_empty() { lut_path.clone() } else { film.lut.clone() }
-    let lut_size = pblood.assets.LUT_SIZE
-    if !active_lut.is_empty() {
-        lut_size = pblood.assets.load_cube_lut(e, active_lut) catch {
-            pblood.engine.EngineError { msg } => { std.sys.Stdio.eprintln("pblood: lut: $msg"); return 1 },
-            color.CubeError { line, kind } => { std.sys.Stdio.eprintln("pblood: lut line $line: $kind"); return 1 },
-            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("pblood: io $kind $path"); return 1 },
-            std.Malformed { .. } => { std.sys.Stdio.eprintln("pblood: lut invalid utf-8"); return 1 },
-        }
+    let (film, ready) = open_film(e, film_path, lut_path) catch {
+        OpenError { msg } => { std.sys.Stdio.eprintln("pblood: film: $msg"); return 1 },
     }
 
     let s = State {
         film_name: film.name.clone(), total: film.total_frames(), fps: film.fps, strict,
-        shots: film.shots.len(), width: w, height: h, lut_size, debug_ov: debug_view % 6,
+        shots: film.shots.len(), width: w, height: h, debug_ov: debug_view % 6,
     }
     s.frame = std.num.min(frame, s.total - 1)
     let st_shader = stamp_of(SHADER_PATH)
     let st_film = stamp_of(film_path)
-    let st_lut = stamp_of(active_lut)
+    let st_assets = asset_stamps(film)
     let last_poll: u64 = 0
 
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -356,19 +365,21 @@ pub fn run(w: u64, h: u64, frame: u64, quit_after: u64, strict: bool, film_path:
         if s.want_reload {
             s.want_reload = false
             reload_shader(e, mut s)
-            reload_film(film_path, mut film, mut s)
-            reload_lut(e, active_lut, mut s)
+            reload_film(e, film_path, lut_path, mut film, mut ready, mut s)
             st_shader = stamp_of(SHADER_PATH)
             st_film = stamp_of(film_path)
-            st_lut = stamp_of(active_lut)
+            st_assets = asset_stamps(film)
         } else if quit_after == 0 && (last_poll == 0 || now >= last_poll + 250_000_000) {
             last_poll = now
             let ns_sh = stamp_of(SHADER_PATH)
             if ns_sh != st_shader { st_shader = ns_sh; reload_shader(e, mut s) }
             let ns_fi = stamp_of(film_path)
-            if ns_fi != st_film { st_film = ns_fi; reload_film(film_path, mut film, mut s) }
-            let ns_lu = stamp_of(active_lut)
-            if ns_lu != st_lut { st_lut = ns_lu; reload_lut(e, active_lut, mut s) }
+            let ns_as = asset_stamps(film)
+            if ns_fi != st_film || ns_as != st_assets {
+                st_film = ns_fi
+                reload_film(e, film_path, lut_path, mut film, mut ready, mut s)
+                st_assets = asset_stamps(film)
+            }
         }
         if s.playing {
             let k = (now - std.num.min(s.play_t0, now)) / step_ns
@@ -376,11 +387,11 @@ pub fn run(w: u64, h: u64, frame: u64, quit_after: u64, strict: bool, film_path:
             if f != s.frame { s.frame = f; s.dirty = true }
             s.next_due = s.play_t0 + (k + 1) * step_ns
         }
-        if s.snap { s.snap = false; snapshot(e, film, mut s) }
+        if s.snap { s.snap = false; snapshot(e, film, ready.assets, mut s) }
         if s.dirty {
             s.dirty = false
             let host = r.window_handle(ui.app.MAIN)
-            if host != 0 && render(e, film, mut s, host) {
+            if host != 0 && render(e, film, ready.assets, mut s, host) {
                 if s.last_present > 0 && now > s.last_present {
                     let inst = 1000000000.0 / (now - s.last_present).to_f32()
                     s.fps_ema = if s.fps_ema == 0.0 { inst } else { s.fps_ema * 0.9 + inst * 0.1 }

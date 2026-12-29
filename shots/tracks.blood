@@ -1,0 +1,116 @@
+/// Named animation tracks: any optical, camera or generator parameter driven by keyframes and by
+/// audio bands, straight from `film.json`. Evaluation is a pure function of the shot time.
+namespace pblood.shots
+
+/// The animatable parameters. `flow` is deliberately absent: generators multiply it by absolute
+/// time, so animating it would make the motion jump. Use the shot's `speed` keys instead.
+@derive(Copy, Eq, Show)
+pub enum Param {
+    Exposure, Contrast, Grain, Vignette, LutMix
+    HalGain, HalThreshold, HalRadius, PhaseGain, DarkGain, Absorb, DicAngle, ChromAb, MotionBlur
+    Aperture, Bokeh, Focus, Zoom, PanX, PanY, Roll
+    Density, Scale, Wobble
+}
+
+pub fn Param.all() -> Vec<Param> {
+    [
+        .Exposure, .Contrast, .Grain, .Vignette, .LutMix,
+        .HalGain, .HalThreshold, .HalRadius, .PhaseGain, .DarkGain, .Absorb, .DicAngle, .ChromAb, .MotionBlur,
+        .Aperture, .Bokeh, .Focus, .Zoom, .PanX, .PanY, .Roll,
+        .Density, .Scale, .Wobble,
+    ]
+}
+
+pub fn Param.label(p: Param) -> str {
+    match p {
+        .Exposure => "exposure", .Contrast => "contrast", .Grain => "grain", .Vignette => "vignette", .LutMix => "lut_mix",
+        .HalGain => "hal_gain", .HalThreshold => "hal_threshold", .HalRadius => "hal_radius",
+        .PhaseGain => "phase_gain", .DarkGain => "dark_gain", .Absorb => "absorb", .DicAngle => "dic_angle",
+        .ChromAb => "chrom_ab", .MotionBlur => "motion_blur",
+        .Aperture => "aperture", .Bokeh => "bokeh", .Focus => "focus", .Zoom => "zoom",
+        .PanX => "pan_x", .PanY => "pan_y", .Roll => "roll",
+        .Density => "density", .Scale => "scale", .Wobble => "wobble",
+    }
+}
+
+pub fn Param.parse(s: str) -> Option<Param> {
+    for p in Param.all() { if p.label() == s { return .Some(p) } }
+    .None
+}
+
+/// True for parameters that define the state of a checkpointed (Class B) simulation. Animating
+/// them there would invalidate every checkpoint, so `decode_film` refuses it.
+pub fn Param.shapes_simulation(p: Param) -> bool { p is .Density | .Scale | .Wobble }
+
+pub fn Param.get(p: Param, u: pblood.contract.FrameU) -> f32 {
+    match p {
+        .Exposure => u.exposure, .Contrast => u.contrast, .Grain => u.grain, .Vignette => u.vignette, .LutMix => u.lut_mix,
+        .HalGain => u.hal_gain, .HalThreshold => u.hal_threshold, .HalRadius => u.hal_radius,
+        .PhaseGain => u.phase_gain, .DarkGain => u.dark_gain, .Absorb => u.absorb, .DicAngle => u.dic_angle,
+        .ChromAb => u.chrom_ab, .MotionBlur => u.motion_blur,
+        .Aperture => u.aperture, .Bokeh => u.bokeh, .Focus => u.focus, .Zoom => u.cam_zoom,
+        .PanX => u.cam_x, .PanY => u.cam_y, .Roll => u.cam_roll,
+        .Density => u.density, .Scale => u.scale, .Wobble => u.wobble,
+    }
+}
+
+pub fn Param.set(p: Param, mut u: pblood.contract.FrameU, v: f32) {
+    match p {
+        .Exposure => { u.exposure = v }, .Contrast => { u.contrast = v }, .Grain => { u.grain = v },
+        .Vignette => { u.vignette = v }, .LutMix => { u.lut_mix = std.num.clamp(v, 0.0, 1.0) },
+        .HalGain => { u.hal_gain = v }, .HalThreshold => { u.hal_threshold = v }, .HalRadius => { u.hal_radius = std.num.max(v, 0.5) },
+        .PhaseGain => { u.phase_gain = v }, .DarkGain => { u.dark_gain = v }, .Absorb => { u.absorb = v },
+        .DicAngle => { u.dic_angle = v }, .ChromAb => { u.chrom_ab = v }, .MotionBlur => { u.motion_blur = std.num.max(v, 0.0) },
+        .Aperture => { u.aperture = std.num.max(v, 0.0) }, .Bokeh => { u.bokeh = std.num.clamp(v, 0.0, 1.0) },
+        .Focus => { u.focus = std.num.clamp(v, 0.0, 1.0) }, .Zoom => { u.cam_zoom = std.num.max(v, 0.05) },
+        .PanX => { u.cam_x = v }, .PanY => { u.cam_y = v }, .Roll => { u.cam_roll = v },
+        .Density => { u.density = std.num.clamp(v, 0.0, 1.0) }, .Scale => { u.scale = std.num.max(v, 0.05) },
+        .Wobble => { u.wobble = v },
+    }
+}
+
+/// `ease` shapes the segment that *arrives* at this key.
+@derive(Copy, Show)
+pub struct Key { pub t: f64, pub v: f32, pub ease: motion.Ease = .CubicInOut }
+
+/// Keyframes of one parameter, sorted by time.
+pub struct Track { pub param: Param, pub keys: Vec<Key> }
+
+pub fn Track.at(tr: Track, t: f64) -> f32 {
+    let n = tr.keys.len()
+    if n == 0 { return 0.0 }
+    if t <= tr.keys[0].t { return tr.keys[0].v }
+    for i in 1..n {
+        let b = tr.keys[i]
+        if t < b.t {
+            let a = tr.keys[i - 1]
+            return a.v + (b.v - a.v) * motion.curve_window(timeline.sec(t), timeline.sec(a.t), timeline.sec(b.t - a.t), b.ease)
+        }
+    }
+    tr.keys[n - 1].v
+}
+
+/// Adds `amount * band(frame)` to a parameter.
+@derive(Copy, Show)
+pub struct AudioMod { pub param: Param, pub band: pblood.sound.Band, pub amount: f32 }
+
+/// Generator playback rate from `at` seconds on; rates are eased between keys (speed ramps).
+@derive(Copy, Show)
+pub struct SpeedKey { pub at: f64, pub rate: f64 }
+
+/// Compiles speed keys to a `pkg/timeline` ramp: output seconds -> generator seconds.
+pub fn compile_speed(keys: [SpeedKey]) -> timeline.TimeRamp fails { timeline.Error } {
+    let pins: Vec<timeline.TimePin> = Vec.with_capacity(keys.len() + 2)
+    let src: f64 = 0.0
+    let last = SpeedKey { at: 0.0, rate: keys[0].rate }
+    pins.push(timeline.time_pin(0.0, 0.0, last.rate))
+    for k in keys {
+        if k.at <= 0.0 { continue }
+        src += 0.5 * (last.rate + k.rate) * (k.at - last.at)
+        pins.push(timeline.time_pin(k.at, src, k.rate))
+        last = k
+    }
+    // the ramp clamps after its last pin: carry the final rate on for an hour
+    pins.push(timeline.time_pin(last.at + 3600.0, src + last.rate * 3600.0, last.rate))
+    timeline.TimeRamp.compile(pins)?
+}

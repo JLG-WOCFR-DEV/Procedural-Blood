@@ -1,0 +1,80 @@
+/// Offline audio analysis: one Hann-windowed FFT centred on each film frame's exact time, so a
+/// scrub, a reverse render and an export all read the same table (no real-time drift).
+namespace pblood.sound
+
+pub const FFT_SIZE: u64 = 2048
+
+@derive(Copy, Eq, Show)
+pub enum Band { Sub, Bass, Mid, High, Onset }
+
+pub fn Band.label(b: Band) -> str { match b { .Sub => "sub", .Bass => "bass", .Mid => "mid", .High => "high", .Onset => "onset" } }
+pub fn Band.parse(s: str) -> Option<Band> {
+    for b in [Band.Sub, .Bass, .Mid, .High, .Onset] { if b.label() == s { return .Some(b) } }
+    .None
+}
+priv fn Band.ix(b: Band) -> u64 { match b { .Sub => 0, .Bass => 1, .Mid => 2, .High => 3, .Onset => 4 } }
+
+priv const BANDS: u64 = 5
+/// Upper edges in Hz of sub / bass / mid / high; the first band starts at 20 Hz.
+priv const EDGES: [f32; 5] = [20.0, 80.0, 250.0, 2000.0, 10000.0]
+/// Dynamic range mapped to [0, 1] under each band's own peak.
+priv const RANGE_DB: f32 = 42.0
+
+/// Per-frame band levels in [0, 1], `BANDS` values per film frame.
+pub struct Features { pub frames: u64 = 0, pub levels: Vec<f32> = [] }
+
+pub fn Features.at(x: Features, b: Band, frame: u64) -> f32 {
+    if x.frames == 0 { return 0.0 }
+    x.levels[std.num.min(frame, x.frames - 1) * BANDS + b.ix()]
+}
+
+/// Analyses interleaved stereo `buf` for `frames` film frames at `fps`. `release_s` is the decay
+/// of the envelope follower (the attack is instantaneous).
+pub fn analyse(buf: audio.Buffer, frames: u64, fps: u32, release_s: f32) -> Features {
+    let n = FFT_SIZE
+    let win = audio.hann_window(n)
+    let sr = buf.sample_rate.to_f32()
+    let total = buf.frames().to_i64()
+    let raw: Vec<f32> = Vec.filled(frames * BANDS, 0.0)
+    let prev: Vec<f32> = Vec.filled(n / 2, 0.0)
+    let mag: Vec<f32> = Vec.filled(n / 2, 0.0)
+    let clk = pblood.clock.Clock { fps }
+    for f in 0..frames {
+        let centre = audio.ns_to_frame(clk.at(f).t_ns(), buf.sample_rate).to_i64()
+        let re: Vec<f32> = Vec.filled(n, 0.0)
+        let im: Vec<f32> = Vec.filled(n, 0.0)
+        for i in 0..n {
+            let j = centre + i.to_i64() - (n / 2).to_i64()
+            if j >= 0 && j < total {
+                let k = j.to_u64() * 2
+                re[i] = 0.5 * (buf.samples[k] + buf.samples[k + 1]) * win[i]
+            }
+        }
+        audio.fft_radix2_inplace(mut re, mut im, n)
+        let flux: f32 = 0.0
+        for i in 1..n / 2 {
+            mag[i] = (re[i] * re[i] + im[i] * im[i]).sqrt()
+            let hz = i.to_f32() * sr / n.to_f32()
+            for b in 0..4u64 {
+                if hz >= EDGES[b] && hz < EDGES[b + 1] { raw[f * BANDS + b] += mag[i] * mag[i] }
+            }
+            if f > 0 { flux += std.num.max(mag[i] - prev[i], 0.0) }
+            prev[i] = mag[i]
+        }
+        raw[f * BANDS + 4] = flux
+    }
+    // normalise each column under its own peak: dB for the bands, linear for the spectral flux
+    let peak: Vec<f32> = Vec.filled(BANDS, 0.0)
+    for i in 0..raw.len() { peak[i % BANDS] = std.num.max(peak[i % BANDS], raw[i]) }
+    let decay = (-1.0 / (std.num.max(release_s, 0.001) * fps.to_f32())).exp()
+    let env: Vec<f32> = Vec.filled(BANDS, 0.0)
+    for i in 0..raw.len() {
+        let c = i % BANDS
+        let v: f32 = if peak[c] <= 0.0000001 { 0.0 }
+            else if c == 4 { raw[i] / peak[c] }
+            else { 1.0 + 10.0 * (raw[i] / peak[c] + 0.0000000001).log10() / RANGE_DB }
+        env[c] = std.num.max(std.num.clamp(v, 0.0, 1.0), env[c] * decay)
+        raw[i] = env[c]
+    }
+    Features { frames, levels: raw }
+}

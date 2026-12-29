@@ -2,7 +2,29 @@
 /// Cuts live on the integer-nanosecond `pkg/timeline` axis; animation curves are `pkg/motion` eases.
 namespace pblood.shots
 
+/// How a shot takes over from the previous one. The blend starts on the cut and shot A keeps
+/// running past its nominal end, so the film's length and cut points never move.
 @derive(Copy, Show)
+pub struct Transition {
+    pub kind: pblood.contract.TransitionKind = .Cut
+    pub seconds: f64 = 1.0
+    pub ease: motion.Ease = .CubicInOut
+    /// Width of the soft front of the depth and noise masks.
+    pub soft: f32 = 0.16
+}
+
+/// A title, anchored at fractions of the frame. `align`: 0 left, 1 centre, 2 right.
+pub struct Title {
+    pub text: str
+    pub at: f64 = 0.4
+    pub hold: f64 = 2.4
+    pub x: f32 = 0.5
+    pub y: f32 = 0.5
+    /// Cap size in pixels at 1080p.
+    pub size: f32 = 64.0
+    pub align: u32 = 1
+}
+
 pub struct Shot {
     pub generator: pblood.contract.Generator = .Cells
     pub mode: pblood.contract.Mode = .PhaseContrast
@@ -25,6 +47,19 @@ pub struct Shot {
     pub scale: f32 = 1.0
     pub wobble: f32 = 1.0
     pub flow: f32 = 0.25
+    // edit, animation and graphics
+    pub transition: Transition = Transition {}
+    pub tracks: Vec<Track> = []
+    pub audio: Vec<AudioMod> = []
+    pub fields: Vec<pblood.fields.Field> = []
+    pub speed: Vec<SpeedKey> = []
+    /// `.cube` path of this shot's LUT; empty follows the film.
+    pub lut: str = ""
+    pub titles: Vec<Title> = []
+    pub caption: str = ""
+    /// Scale bar length in micrometres, 0 for none.
+    pub scale_bar: u32 = 0
+    pub reticle: bool = false
 }
 
 pub struct Film {
@@ -32,6 +67,10 @@ pub struct Film {
     pub fps: u32 = 60
     pub seed: u32 = 1
     pub lut: str = ""
+    /// "" (silent), "synth" (scored from the edit), or a WAV path.
+    pub audio: str = ""
+    /// Micrometres per field unit (one frame height at zoom 1), the scale bar's calibration.
+    pub um_per_unit: f32 = 120.0
     pub shots: Vec<Shot>
 }
 
@@ -67,6 +106,53 @@ pub fn Film.cursor(f: Film, frame: u64) -> Cursor {
     let shot = std.num.min(idx, f.shots.len() - 1)
     let local = frame - std.num.min(first, frame)
     Cursor { shot, local_frame: local, local_t: local.to_f64() / f.fps.to_f64(), shot_t: f.shots[shot].seconds }
+}
+
+/// The transition in progress at a cursor: linear progress in (0, 1), or none on a plain frame.
+pub fn Film.transition_at(f: Film, c: Cursor) -> Option<f32> {
+    if c.shot == 0 { return .None }
+    let tr = f.shots[c.shot].transition
+    if tr.kind == .Cut { return .None }
+    let n = f.clock().frames_for(tr.seconds)
+    if c.local_frame >= n { return .None }
+    .Some((c.local_frame.to_f32() + 0.5) / n.to_f32())
+}
+
+/// Start of each shot in seconds.
+pub fn Film.starts(f: Film) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let acc: u64 = 0
+    for s in f.shots {
+        out.push(acc.to_f64() / f.fps.to_f64())
+        acc += f.clock().frames_for(s.seconds)
+    }
+    out
+}
+
+/// The film's LUT bank: slot 0 is the film's own LUT ("" = built-in), then each distinct override.
+pub fn Film.luts(f: Film) -> Vec<str> {
+    let out: Vec<str> = [f.lut.clone()]
+    for s in f.shots {
+        if s.lut.is_empty() { continue }
+        let known = false
+        for o in out { if o == s.lut { known = true } }
+        if !known { out.push(s.lut.clone()) }
+    }
+    out
+}
+
+/// Forces one LUT on the whole film (`--lut`).
+pub fn Film.use_lut(mut f: Film, path: str) {
+    f.lut = path.clone()
+    for i in 0..f.shots.len() { f.shots[i].lut = "" }
+}
+
+pub fn Film.lut_slot(f: Film, shot: u64) -> u32 {
+    let want = f.shots[shot].lut.clone()
+    if want.is_empty() { return 0 }
+    let bank = f.luts()
+    for i in 0..bank.len() { if bank[i] == want { return i.to_u32() } }
+    0
 }
 
 /// Rack-focus plane of `s` at local time `t` (seconds).

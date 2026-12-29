@@ -1,0 +1,78 @@
+/// Scientific film graphics: titles, figure captions, a calibrated scale bar and a reticle, laid
+/// out in Blood and drawn by the `finish` pass (graded and grained with the picture).
+namespace pblood.shots
+
+/// A string to rasterise once per film; `size` is in pixels at 1080p.
+pub struct TextSpec { pub text: str, pub size: f32, pub weight: u32, pub tracking: f32 }
+
+/// Pixel size of a rasterised string.
+@derive(Copy, Show)
+pub struct TextBox { pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+priv const MARGIN: f32 = 64.0
+
+/// Every string of the film in slot order: per shot, its titles, its caption, its scale label.
+pub fn Film.texts(f: Film) -> Vec<TextSpec> {
+    let out: Vec<TextSpec> = []
+    for s in f.shots {
+        for t in s.titles { out.push(TextSpec { text: t.text.clone(), size: t.size, weight: if t.size >= 40.0 { 200 } else { 400 }, tracking: if t.size >= 40.0 { 0.10 } else { 0.16 } }) }
+        if !s.caption.is_empty() { out.push(TextSpec { text: s.caption.clone(), size: 21.0, weight: 400, tracking: 0.14 }) }
+        if s.scale_bar > 0 { out.push(TextSpec { text: "${s.scale_bar} \u{b5}m", size: 21.0, weight: 400, tracking: 0.08 }) }
+    }
+    out
+}
+
+priv fn Film.first_text(f: Film, shot: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..shot {
+        n += f.shots[i].titles.len()
+        if !f.shots[i].caption.is_empty() { n += 1 }
+        if f.shots[i].scale_bar > 0 { n += 1 }
+    }
+    n
+}
+
+/// Appends the graphics of `shot` at shot time `t`, faded by `alpha`.
+pub fn Film.overlays(f: Film, shot: u64, t: f64, alpha: f32, zoom: f32, w: f32, h: f32, boxes: [TextBox], mut out: Vec<pblood.contract.OverlayInst>) {
+    let k = h / 1080.0
+    let slot = f.first_text(shot)
+    let settle = motion.curve_window(timeline.sec(t), timeline.sec(0.3), timeline.sec(0.9), .CubicOut) * alpha
+    for i in 0..f.shots[shot].titles.len() {
+        let tx = slot + i
+        if tx >= boxes.len() { return }
+        let b = boxes[tx]
+        let at = f.shots[shot].titles[i].at
+        let hold = f.shots[shot].titles[i].hold
+        let up = motion.curve_window(timeline.sec(t), timeline.sec(at), timeline.sec(0.9), .CubicOut)
+        let down = motion.curve_window(timeline.sec(t), timeline.sec(at + hold), timeline.sec(0.6), .CubicIn)
+        let a = up * (1.0 - down) * alpha
+        if a <= 0.002 { continue }
+        let anchor = match f.shots[shot].titles[i].align { 0 => 0.0, 2 => 1.0, _ => 0.5 }
+        out.push(pblood.contract.OverlayInst {
+            x: f.shots[shot].titles[i].x * w - anchor * b.w, y: f.shots[shot].titles[i].y * h - 0.5 * b.h, w: b.w, h: b.h,
+            kind: 0, slot: tx.to_u32(), opacity: a,
+            // the title racks into focus with the picture
+            blur: 4.5 * (1.0 - up) + 3.0 * down,
+        })
+    }
+    slot += f.shots[shot].titles.len()
+    if settle <= 0.002 { return }
+    if !f.shots[shot].caption.is_empty() && slot < boxes.len() {
+        let b = boxes[slot]
+        out.push(pblood.contract.OverlayInst { x: MARGIN * k, y: h - MARGIN * k - b.h, w: b.w, h: b.h, kind: 0, slot: slot.to_u32(), opacity: 0.85 * settle, blur: 0.0 })
+        slot += 1
+    }
+    if f.shots[shot].scale_bar > 0 && slot < boxes.len() {
+        let b = boxes[slot]
+        let len = f.shots[shot].scale_bar.to_f32() / f.um_per_unit * zoom * h
+        let x1 = w - MARGIN * k
+        let y = h - MARGIN * k - 4.0 * k
+        out.push(pblood.contract.OverlayInst { x: x1 - len * settle, y, w: len * settle, h: 3.0 * k, kind: 1, slot: 0, opacity: 0.9 * settle, blur: 0.0 })
+        out.push(pblood.contract.OverlayInst { x: x1 - b.w, y: y - b.h - 6.0 * k, w: b.w, h: b.h, kind: 0, slot: slot.to_u32(), opacity: 0.85 * settle, blur: 0.0 })
+    }
+    if f.shots[shot].reticle {
+        let r = 0.30 * h
+        out.push(pblood.contract.OverlayInst { x: 0.5 * w - r, y: 0.5 * h - r, w: 2.0 * r, h: 2.0 * r, kind: 2, slot: 0, opacity: 0.45 * settle, blur: 0.0 })
+        out.push(pblood.contract.OverlayInst { x: 0.5 * w - 0.055 * h, y: 0.5 * h - 0.055 * h, w: 0.11 * h, h: 0.11 * h, kind: 3, slot: 0, opacity: 0.6 * settle, blur: 0.0 })
+    }
+}

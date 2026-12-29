@@ -19,14 +19,14 @@ test "rack focus eases between its planes" {
 
 test "compose is pure across all generator families" {
     let f = specimen_01()
-    let a = compose(f, 123, 640, 360, 33, 64, Overrides {})
-    let b = compose(f, 123, 640, 360, 33, 64, Overrides {})
+    let a = compose(f, Assets {}, 123, 640, 360, Overrides {})
+    let b = compose(f, Assets {}, 123, 640, 360, Overrides {})
     assert a.u.focus == b.u.focus && a.u.cam_x == b.u.cam_x && a.cells.len() == b.cells.len()
     assert a.u.cell_count == 7 && a.u.local_frame == 123
-    let v = compose(f, 600, 640, 360, 33, 64, Overrides {})
+    let v = compose(f, Assets {}, 600, 640, 360, Overrides {})
     assert v.u.gen_kind == pblood.contract.Generator.Voronoi.id() && v.cells.len() == 0 && v.u.local_frame == 120
-    let fern = compose(f, 60, 640, 360, 33, 64, Overrides { generator: .Some(.Fern) })
+    let fern = compose(f, Assets {}, 60, 640, 360, Overrides { generator: .Some(.Fern) })
     assert fern.segs.len() > 100 && fern.u.seg_count == fern.segs.len().to_u32()
-    let ven = compose(f, 60, 640, 360, 33, 64, Overrides { generator: .Some(.Venation) })
+    let ven = compose(f, Assets {}, 60, 640, 360, Overrides { generator: .Some(.Venation) })
     assert ven.segs.len() > 80 && ven.u.seg_count == ven.segs.len().to_u32()
 }

@@ -1,0 +1,188 @@
+/// Attribute transfer (Houdini style): the features of shot A become the features of shot B.
+/// Each generator exposes its visible sites (cell centres, Voronoi seeds, primordia, segment
+/// midpoints); particles fly from A's sites to their nearest free site in B.
+namespace pblood.shots
+
+/// A feature in screen space: origin at the frame centre, one unit = frame height.
+@derive(Copy)
+pub struct Site { pub x: f32, pub y: f32, pub r: f32 }
+
+priv fn h01(x: i32, y: i32, seed: u32) -> f32 { pblood.rng.u01(hash2(x, y, seed)) }
+
+@overflow(wrap)
+priv fn hash2(x: i32, y: i32, seed: u32) -> u32 {
+    pblood.rng.pcg(x.to_u32() * 0x8da6b343 ^ pblood.rng.pcg(y.to_u32() * 0xd8163841 ^ seed))
+}
+
+@overflow(wrap)
+priv fn hash3(x: i32, y: i32, z: i32, seed: u32) -> u32 {
+    pblood.rng.pcg(x.to_u32() * 0x8da6b343 ^ pblood.rng.pcg(y.to_u32() * 0xd8163841 ^ pblood.rng.pcg(z.to_u32() * 0xcb1ab31f ^ seed)))
+}
+
+/// Field position -> screen, the inverse of the shader's `field_of`.
+priv fn push_site(u: pblood.contract.FrameU, x: f32, y: f32, r: f32, mut out: Vec<Site>) {
+    let qx = (x - u.cam_x) * u.cam_zoom
+    let qy = (y - u.cam_y) * u.cam_zoom
+    let c = u.cam_roll.cos()
+    let s = u.cam_roll.sin()
+    let sx = c * qx + s * qy
+    let sy = c * qy - s * qx
+    let aspect = u.width / u.height
+    if sx.abs() < 0.5 * aspect + 0.04 && sy.abs() < 0.54 { out.push(Site { x: sx, y: sy, r: r * u.cam_zoom }) }
+}
+
+/// The nearest lattice layer of `gen_cells`, same hashes and same drift as the shader.
+@overflow(wrap)
+priv fn cell_sites(u: pblood.contract.FrameU, mut out: Vec<Site>) {
+    let l: u32 = 3
+    let depth: f32 = 0.17
+    let par = 1.0 - depth * 0.6
+    let dx = 0.35 * u.flow * u.t * par * 1.6
+    let dy = 0.12 * u.flow * u.t * par * 1.6
+    let seed = u.seed * 7919 + l * 104729
+    let m = (0.85 + 0.3 * (1.0 - depth)) * u.scale * 3.2
+    for j in -4..5i32 {
+        for i in -6..7i32 {
+            let ix = i + (dx + u.cam_x * m).floor().to_i32()
+            let iy = j + (dy + u.cam_y * m).floor().to_i32()
+            if h01(ix, iy, seed ^ 0x51) > u.density { continue }
+            let a = hash2(ix, iy, seed)
+            let cx = ix.to_f32() + 0.5 + (pblood.rng.u01(a) - 0.5) * 0.7
+            let cy = iy.to_f32() + 0.5 + (pblood.rng.u01(pblood.rng.pcg(a)) - 0.5) * 0.7
+            let r = (0.30 + 0.16 * h01(ix, iy, seed ^ 0x99)) / m
+            push_site(u, (cx - dx) / m, (cy - dy) / m, r, mut out)
+        }
+    }
+}
+
+/// Seeds of the front slab of `gen_voronoi`.
+@overflow(wrap)
+priv fn voronoi_sites(u: pblood.contract.FrameU, mut out: Vec<Site>) {
+    let z: f32 = 0.20
+    let m = (0.78 + 0.44 * (1.0 - z)) * 4.4 * u.scale
+    let sc = 4.4 * u.scale
+    let dx = 0.08 * u.flow * u.t * sc
+    let dy = 0.03 * u.flow * u.t * sc
+    let iz = (z * 2.6 + u.t * 0.14 * u.flow + 7.4).floor().to_i32()
+    let seed = u.seed + 38
+    for j in -5..6i32 {
+        for i in -8..9i32 {
+            let ix = i + (dx + u.cam_x * m).floor().to_i32()
+            let iy = j + (dy + u.cam_y * m).floor().to_i32()
+            let a = hash3(ix, iy, iz, seed)
+            let ox = 0.5 + 0.38 * (u.t * 0.32 + 6.2831855 * pblood.rng.u01(a)).sin()
+            let oy = 0.5 + 0.38 * (u.t * 0.32 + 6.2831855 * pblood.rng.u01(pblood.rng.pcg(a))).sin()
+            push_site(u, (ix.to_f32() + ox - dx) / m, (iy.to_f32() + oy - dy) / m, 0.16 / m, mut out)
+        }
+    }
+}
+
+/// Primordia of `gen_vogel`.
+priv fn vogel_sites(u: pblood.contract.FrameU, mut out: Vec<Site>) {
+    let k = std.num.clamp((u.t - 0.15) / 2.65, 0.0, 1.0)
+    let morph = k * k * (3.0 - 2.0 * k)
+    let spin = u.t * (0.12 + 0.28 * u.flow)
+    let twist = (0.25 + 2.2 * morph) * (0.7 + 0.5 * u.wobble)
+    let c = 0.028 / std.num.max(u.scale, 0.35)
+    for n in 0..420u32 {
+        let r = c * n.to_f32().sqrt()
+        let th = n.to_f32() * 2.3999632 + twist * (1.0 + 3.2 * r).ln() + spin
+        push_site(u, th.cos() * r, th.sin() * r, c * 0.42, mut out)
+    }
+}
+
+/// Visible sites of a composed layer. `Laminar` has no discrete features: it answers with a
+/// jittered grid of droplets.
+pub fn sites(u: pblood.contract.FrameU, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst]) -> Vec<Site> {
+    let out: Vec<Site> = []
+    match pblood.contract.Generator.from_id(u.gen_kind) {
+        .Cells => {
+            cell_sites(u, mut out)
+            for c in cells { push_site(u, c.x, c.y, c.radius, mut out) }
+        },
+        .Voronoi => voronoi_sites(u, mut out),
+        .Vogel => vogel_sites(u, mut out),
+        .Fern => { for s in segs { if s.kind < 1.5 { push_site(u, 0.5 * (s.ax + s.bx), 0.5 * (s.ay + s.by), std.num.max(s.r0, 0.006), mut out) } } },
+        .Venation => {
+            let front = std.num.clamp(0.18 + u.t / 2.6, 0.0, 1.15)
+            for s in segs { if s.kind <= front { push_site(u, 0.5 * (s.ax + s.bx), 0.5 * (s.ay + s.by), std.num.max(s.r0, 0.006), mut out) } }
+        },
+        .Laminar => {
+            for j in 0..8i32 {
+                for i in 0..14i32 {
+                    let jx = h01(i, j, u.seed ^ 0x2b7)
+                    let jy = h01(i, j, u.seed ^ 0x51d)
+                    out.push(Site { x: (i.to_f32() + jx) / 14.0 * 1.78 - 0.89, y: (j.to_f32() + jy) / 8.0 - 0.5, r: 0.010 })
+                }
+            }
+        },
+    }
+    out
+}
+
+/// `n` sites drawn from `all` in a hashed order (repeating when there are fewer than `n`), so any
+/// count maps onto any other and neighbours do not leave together.
+priv fn pick(all: [Site], n: u64, seed: u32) -> Vec<Site> {
+    let out: Vec<Site> = Vec.with_capacity(n)
+    let m = all.len()
+    let off = pblood.rng.pcg(seed).to_u64() % m
+    // a stride coprime with m visits every site before repeating one
+    let step = m * 5 / 8 + 1
+    while gcd(step, m) != 1 { step += 1 }
+    for i in 0..n { out.push(all[(off + i * step) % m]) }
+    out
+}
+
+priv fn gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+/// Particles of a transfer at progress `p`, in screen space (`gbuffer_blend`).
+/// `nucleus` carries the particle's opacity.
+pub fn transfer(a: [Site], b: [Site], p: f32, seed: u32, depth: f32) -> Vec<pblood.contract.CellInst> {
+    let out: Vec<pblood.contract.CellInst> = []
+    if a.len() == 0 || b.len() == 0 { return out }
+    let n = pblood.contract.MAX_PARTS
+    let from = pick(a, n, seed)
+    let to = pick(b, n, seed ^ 0x9e37)
+    // several particles share a site when there are fewer sites than particles: they start (and
+    // land) as one body, so each carries only its part of the site's density
+    let share_a = std.num.min(a.len().to_f32() / n.to_f32(), 1.0)
+    let share_b = std.num.min(b.len().to_f32() / n.to_f32(), 1.0)
+    let taken: Vec<bool> = Vec.filled(n, false)
+    for i in 0..n {
+        let best: u64 = 0
+        let best_d: f32 = 1000000.0
+        for j in 0..n {
+            if taken[j] { continue }
+            let dx = to[j].x - from[i].x
+            let dy = to[j].y - from[i].y
+            let d = dx * dx + dy * dy
+            if d < best_d { best_d = d; best = j }
+        }
+        taken[best] = true
+        let iu = i.to_u32()
+        let h = pblood.rng.hash01(seed, iu, 21)
+        let k = timeline.smoother(std.num.clamp((p - 0.12 - h * 0.28) / 0.5, 0.0, 1.0))
+        let arc = (k * 3.1415927).sin()
+        let bend = (pblood.rng.hash01(seed, iu, 22) - 0.5) * 0.5
+        let dx = to[best].x - from[i].x
+        let dy = to[best].y - from[i].y
+        let fade = std.num.clamp(p / 0.16, 0.0, 1.0) * std.num.clamp((1.0 - p) / 0.16, 0.0, 1.0)
+        let share = share_a + (share_b - share_a) * k
+        let r = from[i].r + (to[best].r - from[i].r) * k
+        out.push(pblood.contract.CellInst {
+            x: from[i].x + dx * k - dy * bend * arc, y: from[i].y + dy * k + dx * bend * arc,
+            radius: std.num.clamp(r * (1.0 - 0.35 * arc), 0.004, 0.09),
+            depth: std.num.clamp(depth + (h - 0.5) * 0.35, 0.02, 0.98), phase: h * 6.2831855, nucleus: fade * (share + (1.0 - share) * arc), split: arc, axis: 0.0,
+        })
+    }
+    out
+}

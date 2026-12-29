@@ -60,9 +60,10 @@ pub fn at(seed: u32, t: f64, scale: f32, wobble: f32, flow: f32) -> Vec<pblood.c
 
     // 2) L-system alternating pinnae (curling sub-fronds along both sides of the rachis)
     let idx: u64 = 5
+    let rank: u64 = 0
     while idx < steps - 4 && out.len() + 12 < pblood.contract.MAX_SEGS {
         let u = ru[idx]
-        let side: f32 = if (idx % 2) == 0 { 1.0 } else { -1.0 }
+        let side: f32 = if (rank % 2) == 0 { 1.0 } else { -1.0 }
         let jitter = (pblood.rng.hash01(seed, idx.to_u32(), 11) - 0.5) * 0.22
         // Pinnae lengthen in the mid-frond and taper toward both base and crozier tip
         let env = (u * 3.14159).sin()
@@ -74,15 +75,15 @@ pub fn at(seed: u32, t: f64, scale: f32, wobble: f32, flow: f32) -> Vec<pblood.c
         let pth = rth[idx] + side * (1.05 - 0.35 * (1.0 - open)) + jitter
         let pdepth = rd[idx] + side * 0.035
 
-        let psteps: u64 = 6
+        let psteps: u64 = 12
         for k in 0..psteps {
             if out.len() >= pblood.contract.MAX_SEGS { break }
             let ku0 = k.to_f32() / psteps.to_f32()
             let ku1 = (k + 1).to_f32() / psteps.to_f32()
             // Secondary clothoid curl on each pinna tip
             let pcurl = (1.0 - open * 0.72) * (0.45 + 1.8 * ku1 * ku1)
-            pth = pth + side * pcurl * 0.58 + 0.02 * wobble * (tf * 1.1 + idx.to_f32() + ku1 * 3.0).sin()
-            let seg_l = pin_len * (1.0 - 0.35 * ku0)
+            pth = pth + side * pcurl * 0.29 + 0.01 * wobble * (tf * 1.1 + idx.to_f32() + ku1 * 3.0).sin()
+            let seg_l = 0.5 * pin_len * (1.0 - 0.35 * ku0)
             let qx = px + pth.cos() * seg_l
             let qy = py + pth.sin() * seg_l
             let pr0 = rr[idx] * (0.62 - 0.45 * ku0)
@@ -94,6 +95,7 @@ pub fn at(seed: u32, t: f64, scale: f32, wobble: f32, flow: f32) -> Vec<pblood.c
             px = qx; py = qy
         }
         idx += 2
+        rank += 1
     }
 
     // 3) Backlit trichomes (fine translucent botanical hairs along the outer crozier & rachis)

@@ -1,0 +1,131 @@
+/// Cavalry-style spatial falloffs: a value in [0, 1] per point and time, routed to a per-instance
+/// property. The GPU evaluates the same formulas for lattice generators (`field_value` in
+/// `shaders/pblood.metal`); this side drives the instances Blood builds itself (hero cells, fern
+/// and vein segments). `Noise` uses the shader's integer-hash value noise.
+namespace pblood.fields
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Radial, Linear, Wave, Noise }
+
+pub fn Kind.id(k: Kind) -> u32 { match k { .Radial => 0, .Linear => 1, .Wave => 2, .Noise => 3 } }
+pub fn Kind.label(k: Kind) -> str { match k { .Radial => "radial", .Linear => "linear", .Wave => "wave", .Noise => "noise" } }
+pub fn Kind.parse(s: str) -> Option<Kind> {
+    for k in [Kind.Radial, .Linear, .Wave, .Noise] { if k.label() == s { return .Some(k) } }
+    .None
+}
+
+/// `Size` scales the instance, `Opacity` fades it, `Reveal` springs it in after a delay of
+/// `amount * (1 - value)` seconds (the falloff becomes a stagger).
+@derive(Copy, Eq, Show)
+pub enum Target { Size, Opacity, Reveal }
+
+pub fn Target.id(t: Target) -> u32 { match t { .Size => 0, .Opacity => 1, .Reveal => 2 } }
+pub fn Target.label(t: Target) -> str { match t { .Size => "size", .Opacity => "opacity", .Reveal => "reveal" } }
+pub fn Target.parse(s: str) -> Option<Target> {
+    for t in [Target.Size, .Opacity, .Reveal] { if t.label() == s { return .Some(t) } }
+    .None
+}
+
+@derive(Copy, Show)
+pub struct Field {
+    pub kind: Kind = .Radial
+    pub target: Target = .Size
+    pub invert: bool = false
+    pub seed: u32 = 1
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub radius: f32 = 0.35
+    pub soft: f32 = 0.25
+    pub angle: f32 = 0.0
+    pub freq: f32 = 2.0
+    /// Radial / linear: units per second the falloff travels. Wave / noise: cycles per second.
+    pub speed: f32 = 0.0
+    pub amount: f32 = 1.0
+}
+
+pub fn Field.inst(f: Field) -> pblood.contract.FieldInst {
+    pblood.contract.FieldInst {
+        kind: f.kind.id(), target: f.target.id(), invert: if f.invert { 1 } else { 0 }, seed: f.seed,
+        x: f.x, y: f.y, radius: f.radius, soft: std.num.max(f.soft, 0.0001),
+        angle: f.angle, freq: f.freq, speed: f.speed, amount: f.amount,
+    }
+}
+
+/// The spring every `Reveal` follows (underdamped, ~12 % overshoot); mirrored in the shader.
+pub const REVEAL_OMEGA: f32 = 9.0
+pub const REVEAL_ZETA: f32 = 0.56
+
+pub fn reveal(t: f32) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    let wd = REVEAL_OMEGA * (1.0 - REVEAL_ZETA * REVEAL_ZETA).sqrt()
+    let e = (-REVEAL_ZETA * REVEAL_OMEGA * t).exp()
+    std.num.max(1.0 - e * ((wd * t).cos() + REVEAL_ZETA * REVEAL_OMEGA / wd * (wd * t).sin()), 0.0)
+}
+
+priv fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let u = std.num.clamp((x - a) / (b - a), 0.0, 1.0)
+    u * u * (3.0 - 2.0 * u)
+}
+
+@overflow(wrap)
+priv fn h3(x: i32, y: i32, z: i32, seed: u32) -> f32 {
+    pblood.rng.u01(pblood.rng.pcg(x.to_u32() * 0x8da6b343 ^ pblood.rng.pcg(y.to_u32() * 0xd8163841 ^ pblood.rng.pcg(z.to_u32() * 0xcb1ab31f ^ seed))))
+}
+
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// Value noise in [-1, 1], the shader's `vnoise3`.
+pub fn vnoise3(x: f32, y: f32, z: f32, seed: u32) -> f32 {
+    let ix = x.floor(); let iy = y.floor(); let iz = z.floor()
+    let fx = x - ix; let fy = y - iy; let fz = z - iz
+    let ux = fx * fx * (3.0 - 2.0 * fx)
+    let uy = fy * fy * (3.0 - 2.0 * fy)
+    let uz = fz * fz * (3.0 - 2.0 * fz)
+    let bx = ix.to_i32(); let by = iy.to_i32(); let bz = iz.to_i32()
+    let lo = mix(mix(h3(bx, by, bz, seed), h3(bx + 1, by, bz, seed), ux), mix(h3(bx, by + 1, bz, seed), h3(bx + 1, by + 1, bz, seed), ux), uy)
+    let hi = mix(mix(h3(bx, by, bz + 1, seed), h3(bx + 1, by, bz + 1, seed), ux), mix(h3(bx, by + 1, bz + 1, seed), h3(bx + 1, by + 1, bz + 1, seed), ux), uy)
+    mix(lo, hi, uz) * 2.0 - 1.0
+}
+
+/// Falloff value in [0, 1] at `(x, y)` (field units) and shot time `t`.
+pub fn Field.value(f: Field, x: f32, y: f32, t: f32) -> f32 {
+    let dx = x - f.x
+    let dy = y - f.y
+    let soft = std.num.max(f.soft, 0.0001)
+    let v = match f.kind {
+        .Radial => {
+            let r = f.radius + f.speed * t
+            1.0 - smoothstep(r, r + soft, (dx * dx + dy * dy).sqrt())
+        },
+        .Linear => {
+            let d = dx * f.angle.cos() + dy * f.angle.sin() - f.speed * t
+            1.0 - smoothstep(0.0, soft, d)
+        },
+        .Wave => {
+            let d = dx * f.angle.cos() + dy * f.angle.sin()
+            0.5 + 0.5 * (6.2831855 * (f.freq * d - f.speed * t)).sin()
+        },
+        .Noise => {
+            let n = 0.5 + 0.5 * vnoise3(x * f.freq, y * f.freq, t * f.speed, f.seed)
+            smoothstep(0.5 - 0.5 * soft, 0.5 + 0.5 * soft, n)
+        },
+    }
+    if f.invert { 1.0 - v } else { v }
+}
+
+/// Combined per-instance scale of `fields` (size and reveal; opacity is a separate channel).
+pub fn scale_at(fields: [Field], x: f32, y: f32, t: f32) -> f32 {
+    let size: f32 = 1.0
+    let delay: f32 = 0.0
+    let staged = false
+    for f in fields {
+        let v = f.value(x, y, t)
+        match f.target {
+            .Size => { size = size * mix(1.0, v, f.amount) },
+            .Reveal => { delay += f.amount * (1.0 - v); staged = true },
+            .Opacity => {},
+        }
+    }
+    if staged { size = size * reveal(t - delay) }
+    std.num.max(size, 0.0)
+}

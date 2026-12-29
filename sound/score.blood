@@ -1,0 +1,48 @@
+/// A film score synthesised from the edit itself (`"audio": "synth"`): a bed, a pulse, a riser into
+/// every transition and an impact on its midpoint. Same film, same samples.
+namespace pblood.sound
+
+/// One transition or hard cut, in seconds on the film's timeline.
+@derive(Copy, Show)
+pub struct Cue { pub at: f64, pub seconds: f64, pub whip: bool = false }
+
+/// Quarter notes per second (100 bpm).
+priv const BEAT: f64 = 1.6666667
+
+pub fn score(total_s: f64, cues: [Cue], titles: [f64]) -> audio.Buffer {
+    let tr = audio.sfx.Track.new(timeline.sec(total_s), audio.SR)
+    tr.add_studio_bed(total_s, 55.0, -27.0)
+    // heartbeat: sub hit on each half note, a glassy pentatonic tick on the off-beats
+    let step: u64 = 0
+    while true {
+        let t = 0.6 + step.to_f64() / BEAT
+        if t >= total_s - 1.5 { break }
+        if step % 2 == 0 {
+            tr.sub_lock(timeline.sec(t), 82.0, 41.0, 260.0, 0.30)
+        } else {
+            let note = pblood.rng.pcg(step.to_u32() * 31 + 7).to_u64() % 7
+            let pan: f32 = if step % 4 == 1 { -0.35 } else { 0.35 }
+            tr.add_harmonic_tick(t, audio.sfx.harmonic_tick_hz(note) * 0.5, pan, -25.0)
+        }
+        step += 1
+    }
+    for c in cues {
+        let hit = c.at + 0.5 * c.seconds
+        if c.whip {
+            tr.whoosh(timeline.sec(std.num.max(hit - 0.35, 0.0)), 700.0, 240.0, 3200.0, -0.7, 0.7, .Accent)
+        } else {
+            tr.add_anticipation_riser(hit, 1.5, -21.0)
+        }
+        tr.add_cinema_impact(hit, 1.0, -11.0)
+    }
+    for t in titles { tr.add_harmonic_tick(t, audio.sfx.HARMONIC_D5, 0.0, -19.0) }
+    // fade the last second so the bed does not click off
+    let n = tr.frames()
+    let fade = std.num.min(n, audio.SR.to_u64() * 3 / 2)
+    for i in n - fade..n {
+        let g = (n - i).to_f32() / fade.to_f32()
+        tr.samples[i * 2] = tr.samples[i * 2] * g
+        tr.samples[i * 2 + 1] = tr.samples[i * 2 + 1] * g
+    }
+    tr.master_clean(-16.0, -1.0)
+}

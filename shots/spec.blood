@@ -4,7 +4,54 @@ namespace pblood.shots
 @derive(Show)
 pub struct SpecError { pub msg: str }
 
-@derive(std.Json)
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct KeySpec { pub t: f64, pub v: f32, pub ease: str = "cubic_in_out" }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct TrackSpec { pub param: str, pub keys: Vec<KeySpec> }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct AudioSpec { pub param: str, pub band: str, pub amount: f32 }
+
+@derive(std.Json, Copy) @std.Json(deny_unknown_fields)
+pub struct SpeedSpec { pub at: f64, pub rate: f64 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct FieldSpec {
+    pub kind: str
+    pub target: str = "size"
+    pub invert: bool = false
+    pub seed: u32 = 1
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub radius: f32 = 0.35
+    pub soft: f32 = 0.25
+    pub angle: f32 = 0.0
+    pub freq: f32 = 2.0
+    pub speed: f32 = 0.0
+    pub amount: f32 = 1.0
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct TransitionSpec {
+    pub kind: str = "cut"
+    pub seconds: f64 = 1.0
+    pub ease: str = "cubic_in_out"
+    pub soft: f32 = 0.16
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct TitleSpec {
+    pub text: str
+    pub at: f64 = 0.4
+    pub hold: f64 = 2.4
+    pub x: f32 = 0.5
+    pub y: f32 = 0.5
+    pub size: f32 = 64.0
+    pub align: str = "center"
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
 pub struct ShotSpec {
     pub generator: str = "cells"
     pub mode: str = "phase"
@@ -24,14 +71,26 @@ pub struct ShotSpec {
     pub scale: f32 = 1.0
     pub wobble: f32 = 1.0
     pub flow: f32 = 0.25
+    pub transition: TransitionSpec = TransitionSpec {}
+    pub tracks: Vec<TrackSpec> = []
+    pub audio: Vec<AudioSpec> = []
+    pub fields: Vec<FieldSpec> = []
+    pub speed: Vec<SpeedSpec> = []
+    pub lut: str = ""
+    pub titles: Vec<TitleSpec> = []
+    pub caption: str = ""
+    pub scale_bar: u32 = 0
+    pub reticle: bool = false
 }
 
-@derive(std.Json)
+@derive(std.Json) @std.Json(deny_unknown_fields)
 pub struct FilmSpec {
     pub name: str = "untitled"
     pub fps: u32 = 60
     pub seed: u32 = 1
     pub lut: str = ""
+    pub audio: str = ""
+    pub um_per_unit: f32 = 120.0
     pub shots: Vec<ShotSpec> = []
 }
 
@@ -47,7 +106,15 @@ priv fn parse_ease(s: str) -> motion.Ease fails { SpecError } {
     else if s == "expo_out" { .ExpoOut }
     else if s == "expo_in_out" { .ExpoInOut }
     else if s == "circ_in_out" { .CircInOut }
-    else { fail SpecError { msg: "unknown rack_ease '$s'" } }
+    else if s.starts_with("bezier(") && s.ends_with(")") {
+        let body = s[7..s.len() - 1].clone()
+        let ps = body.split(",")
+        if ps.len() != 4 { fail SpecError { msg: "bezier ease needs four numbers: '$s'" } }
+        let v: Vec<f32> = []
+        for x in ps { v.push(std.num.parse_f32(x.trim()) catch { _ => fail SpecError { msg: "bad number in ease '$s'" } }) }
+        .Bezier { x1: std.num.clamp(v[0], 0.0, 1.0), y1: v[1], x2: std.num.clamp(v[2], 0.0, 1.0), y2: v[3] }
+    }
+    else { fail SpecError { msg: "unknown ease '$s'" } }
 }
 
 priv fn ease_label(e: motion.Ease) -> str {
@@ -63,7 +130,73 @@ priv fn ease_label(e: motion.Ease) -> str {
         .ExpoOut => "expo_out",
         .ExpoInOut => "expo_in_out",
         .CircInOut => "circ_in_out",
+        .Bezier { x1, y1, x2, y2 } => "bezier($x1, $y1, $x2, $y2)",
         _ => "cubic_in_out",
+    }
+}
+
+priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
+    if !(ss.seconds > 0.0) { fail SpecError { msg: "shot $i: seconds must be > 0" } }
+    let gen = pblood.contract.Generator.parse(ss.generator) ?? fail SpecError { msg: "shot $i: unknown generator '${ss.generator}'" }
+    let mode = pblood.contract.Mode.parse(ss.mode) ?? fail SpecError { msg: "shot $i: unknown mode '${ss.mode}'" }
+    // a checkpointed simulation is keyed by these values: animating them would replay it from
+    // frame 0 on every frame
+    let simulated = gen is .Laminar | .Venation
+
+    let kind = pblood.contract.TransitionKind.parse(ss.transition.kind) ?? fail SpecError { msg: "shot $i: unknown transition '${ss.transition.kind}'" }
+    if kind != .Cut {
+        if i == 0 { fail SpecError { msg: "shot 0: the first shot has nothing to transition from" } }
+        if !(ss.transition.seconds > 0.0) || ss.transition.seconds > ss.seconds { fail SpecError { msg: "shot $i: transition must last between 0 and the shot's ${ss.seconds} s" } }
+    }
+
+    let tracks: Vec<Track> = []
+    for tr in ss.tracks {
+        let param = Param.parse(tr.param) ?? fail SpecError { msg: "shot $i: unknown track param '${tr.param}'" }
+        if simulated && param.shapes_simulation() { fail SpecError { msg: "shot $i: '${tr.param}' cannot be animated on ${ss.generator}, a checkpointed simulation" } }
+        if tr.keys.len() == 0 { fail SpecError { msg: "shot $i: track '${tr.param}' has no key" } }
+        let keys: Vec<Key> = []
+        for k in tr.keys {
+            if keys.len() > 0 && k.t <= keys[keys.len() - 1].t { fail SpecError { msg: "shot $i: keys of '${tr.param}' must be in increasing time" } }
+            keys.push(Key { t: k.t, v: k.v, ease: parse_ease(k.ease)? })
+        }
+        tracks.push(Track { param, keys })
+    }
+    let mods: Vec<AudioMod> = []
+    for m in ss.audio {
+        let param = Param.parse(m.param) ?? fail SpecError { msg: "shot $i: unknown audio param '${m.param}'" }
+        if simulated && param.shapes_simulation() { fail SpecError { msg: "shot $i: '${m.param}' cannot follow audio on ${ss.generator}, a checkpointed simulation" } }
+        let band = pblood.sound.Band.parse(m.band) ?? fail SpecError { msg: "shot $i: unknown band '${m.band}' (sub|bass|mid|high|onset)" }
+        mods.push(AudioMod { param, band, amount: m.amount })
+    }
+    if ss.fields.len() > pblood.contract.MAX_FIELDS { fail SpecError { msg: "shot $i: at most ${pblood.contract.MAX_FIELDS} fields" } }
+    let fields: Vec<pblood.fields.Field> = []
+    for x in ss.fields {
+        fields.push(pblood.fields.Field {
+            kind: pblood.fields.Kind.parse(x.kind) ?? fail SpecError { msg: "shot $i: unknown field '${x.kind}'" },
+            target: pblood.fields.Target.parse(x.target) ?? fail SpecError { msg: "shot $i: unknown field target '${x.target}'" },
+            invert: x.invert, seed: x.seed, x: x.x, y: x.y, radius: x.radius, soft: x.soft,
+            angle: x.angle, freq: x.freq, speed: x.speed, amount: x.amount,
+        })
+    }
+    let speed: Vec<SpeedKey> = []
+    for k in ss.speed { speed.push(SpeedKey { at: k.at, rate: k.rate }) }
+    if speed.len() > 0 {
+        if simulated { fail SpecError { msg: "shot $i: ${ss.generator} steps once per frame and cannot be speed-ramped" } }
+        let _ = compile_speed(speed) catch { timeline.Error.Timeline { detail } => fail SpecError { msg: "shot $i: speed: $detail" } }
+    }
+    let titles: Vec<Title> = []
+    for t in ss.titles {
+        let align: u32 = if t.align == "left" { 0 } else if t.align == "center" { 1 } else if t.align == "right" { 2 } else { fail SpecError { msg: "shot $i: unknown title align '${t.align}'" } }
+        titles.push(Title { text: t.text.clone(), at: t.at, hold: t.hold, x: t.x, y: t.y, size: t.size, align })
+    }
+    Shot {
+        generator: gen, mode, seconds: ss.seconds, seed: ss.seed,
+        focus_from: ss.focus_from, focus_to: ss.focus_to, rack_at: ss.rack_at, rack_for: ss.rack_for, rack_ease: parse_ease(ss.rack_ease)?,
+        zoom_from: ss.zoom_from, zoom_to: ss.zoom_to, pan_x: ss.pan_x, pan_y: ss.pan_y, roll: ss.roll,
+        density: ss.density, scale: ss.scale, wobble: ss.wobble, flow: ss.flow,
+        transition: Transition { kind, seconds: ss.transition.seconds, ease: parse_ease(ss.transition.ease)?, soft: ss.transition.soft },
+        tracks, audio: mods, fields, speed, lut: ss.lut.clone(), titles, caption: ss.caption.clone(),
+        scale_bar: ss.scale_bar, reticle: ss.reticle,
     }
 }
 
@@ -72,33 +205,47 @@ pub fn decode_film(json: str) -> Film fails { SpecError } {
     if sp.fps == 0 || sp.fps > 240 { fail SpecError { msg: "fps must be in 1..240" } }
     if sp.shots.len() == 0 { fail SpecError { msg: "film must contain at least one shot" } }
     let shots: Vec<Shot> = Vec.with_capacity(sp.shots.len())
-    for i in 0..sp.shots.len() {
-        let ss = sp.shots[i]
-        if ss.seconds <= 0.0 { fail SpecError { msg: "shot $i: seconds must be > 0" } }
-        let gen = pblood.contract.Generator.parse(ss.generator) ?? fail SpecError { msg: "shot $i: unknown generator '${ss.generator}'" }
-        let mode = pblood.contract.Mode.parse(ss.mode) ?? fail SpecError { msg: "shot $i: unknown mode '${ss.mode}'" }
-        let ease = parse_ease(ss.rack_ease)?
-        shots.push(Shot {
-            generator: gen, mode, seconds: ss.seconds, seed: ss.seed,
-            focus_from: ss.focus_from, focus_to: ss.focus_to, rack_at: ss.rack_at, rack_for: ss.rack_for, rack_ease: ease,
-            zoom_from: ss.zoom_from, zoom_to: ss.zoom_to, pan_x: ss.pan_x, pan_y: ss.pan_y, roll: ss.roll,
-            density: ss.density, scale: ss.scale, wobble: ss.wobble, flow: ss.flow,
-        })
-    }
-    Film { name: sp.name, fps: sp.fps, seed: sp.seed, lut: sp.lut, shots }
+    for i in 0..sp.shots.len() { shots.push(parse_shot(sp.shots[i], i)?) }
+    let film = Film { name: sp.name, fps: sp.fps, seed: sp.seed, lut: sp.lut, audio: sp.audio, um_per_unit: std.num.max(sp.um_per_unit, 0.001), shots }
+    if film.luts().len() > pblood.contract.MAX_LUTS { fail SpecError { msg: "at most ${pblood.contract.MAX_LUTS} different LUTs per film" } }
+    if film.texts().len() > pblood.contract.MAX_TEXTS { fail SpecError { msg: "at most ${pblood.contract.MAX_TEXTS} titles, captions and scale bars per film" } }
+    film
 }
 
 pub fn encode_film(f: Film) -> str {
     let shots: Vec<ShotSpec> = Vec.with_capacity(f.shots.len())
     for s in f.shots {
+        let tracks: Vec<TrackSpec> = []
+        for tr in s.tracks {
+            let keys: Vec<KeySpec> = []
+            for k in tr.keys { keys.push(KeySpec { t: k.t, v: k.v, ease: ease_label(k.ease) }) }
+            tracks.push(TrackSpec { param: tr.param.label(), keys })
+        }
+        let audio: Vec<AudioSpec> = []
+        for m in s.audio { audio.push(AudioSpec { param: m.param.label(), band: m.band.label(), amount: m.amount }) }
+        let fields: Vec<FieldSpec> = []
+        for x in s.fields {
+            fields.push(FieldSpec {
+                kind: x.kind.label(), target: x.target.label(), invert: x.invert, seed: x.seed, x: x.x, y: x.y,
+                radius: x.radius, soft: x.soft, angle: x.angle, freq: x.freq, speed: x.speed, amount: x.amount,
+            })
+        }
+        let speed: Vec<SpeedSpec> = []
+        for k in s.speed { speed.push(SpeedSpec { at: k.at, rate: k.rate }) }
+        let titles: Vec<TitleSpec> = []
+        for t in s.titles {
+            titles.push(TitleSpec { text: t.text.clone(), at: t.at, hold: t.hold, x: t.x, y: t.y, size: t.size, align: match t.align { 0 => "left", 2 => "right", _ => "center" } })
+        }
         shots.push(ShotSpec {
             generator: s.generator.label(), mode: s.mode.label(), seconds: s.seconds, seed: s.seed,
             focus_from: s.focus_from, focus_to: s.focus_to, rack_at: s.rack_at, rack_for: s.rack_for, rack_ease: ease_label(s.rack_ease),
             zoom_from: s.zoom_from, zoom_to: s.zoom_to, pan_x: s.pan_x, pan_y: s.pan_y, roll: s.roll,
             density: s.density, scale: s.scale, wobble: s.wobble, flow: s.flow,
+            transition: TransitionSpec { kind: s.transition.kind.label(), seconds: s.transition.seconds, ease: ease_label(s.transition.ease), soft: s.transition.soft },
+            tracks, audio, fields, speed, lut: s.lut.clone(), titles, caption: s.caption.clone(), scale_bar: s.scale_bar, reticle: s.reticle,
         })
     }
-    let sp = FilmSpec { name: f.name.clone(), fps: f.fps, seed: f.seed, lut: f.lut.clone(), shots }
+    let sp = FilmSpec { name: f.name.clone(), fps: f.fps, seed: f.seed, lut: f.lut.clone(), audio: f.audio.clone(), um_per_unit: f.um_per_unit, shots }
     let raw = std.json.encode(sp)
     std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
 }

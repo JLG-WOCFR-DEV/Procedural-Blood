@@ -3,21 +3,25 @@
 Native engine for procedural animation and organic launch films, in the style of microscopy and scientific film stock.
 It is written in [Blood](https://github.com/anomalyco/blood) and renders through Metal on Apple Silicon.
 
-![all 6 organic generators](docs/contact_sheet_all6.jpg)
+![launch_01: six generators, five G-buffer transitions, two LUTs](docs/contact_sheet_launch.jpg)
 
 ## Quick start
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 23 tests: contract, clock, LUT, blue noise, cells, fern, venation, shots, JSON, CLI, viewer
-blood build pblood.main -o build/pblood      # ~7 s, 2.4 MB binary
+blood test                                   # 40 tests
+blood build pblood.main -o build/pblood      # binary in build/
 
 # Interactive Metal window (all 6 generators, live hot-reload on shaders/pblood.metal, film JSON, .cube LUT)
-./build/pblood --film films/specimen_02_all6.json
+./build/pblood --film films/launch_01.json
+
+# The showcase film with its synthesised soundtrack (H.264 + AAC, or ProRes + PCM)
+./build/pblood render --film films/launch_01.json --format h264 --out out/launch_01.mp4
+./build/pblood score  --film films/launch_01.json                                 # soundtrack only, WAV
 
 # Direct pipelined FFmpeg exports (double-buffered GPU readback, zero temp PNGs)
 ./build/pblood render --film films/specimen_02_all6.json --format prores --strict  # ProRes 4444 12-bit HW
-./build/pblood render --film films/specimen_02_all6.json --format hevc --strict    # HEVC 10-bit HW (~85 fps @ 1080p)
+./build/pblood render --film films/specimen_02_all6.json --format hevc --strict    # HEVC 10-bit HW
 ./build/pblood render --film films/specimen_02_all6.json --format h264 --strict    # H.264 CRF 14
 ./build/pblood render --preset master --film films/specimen_02_all6.json           # 4K60 ProRes 4444 --strict --verify
 ./build/pblood render --preset proxy  --film films/specimen_02_all6.json           # 720p H.264 --fast
@@ -26,10 +30,35 @@ blood build pblood.main -o build/pblood      # ~7 s, 2.4 MB binary
 # Benchmarks & asset generation
 ./build/pblood bench --film films/specimen_01.json --size 1920x1080 --strict     # --strict (Safe) or --fast
 ./build/pblood bench --film films/specimen_01.json --size 3840x2160 --strict
-./build/pblood header                                                            # writes shaders/generated/contract.h
+./build/pblood header                                                            # writes shaders/ and native/generated/contract.h
 ./build/pblood lut                                                               # writes looks/petrol_emerald.cube
+./build/pblood lut --look amber                                                  # writes looks/amber_sepia.cube
 ./build/pblood film                                                              # writes films/specimen_01.json
 ```
+
+### Writing a film
+
+Everything in a shot is optional except what you want to change; unknown keys are refused by name.
+
+```json
+{ "generator": "vogel", "mode": "phase", "seconds": 4.0, "lut": "looks/amber_sepia.cube",
+  "transition": { "kind": "transfer", "seconds": 1.4, "ease": "linear" },
+  "fields": [{ "kind": "wave", "target": "size", "freq": 1.4, "speed": 0.5, "amount": 0.25 }],
+  "tracks": [{ "param": "exposure", "keys": [{ "t": 0.0, "v": 0.8 }, { "t": 2.0, "v": 1.1, "ease": "bezier(0.2,0,0.4,1)" }] }],
+  "audio":  [{ "param": "hal_gain", "band": "onset", "amount": 0.25 }],
+  "titles": [{ "text": "PROCEDURAL BLOOD", "at": 1.0, "hold": 2.0, "size": 84 }],
+  "caption": "FIG. 2", "scale_bar": 20, "reticle": true }
+```
+
+| Key | Values |
+|---|---|
+| `transition.kind` | `cut`, `dissolve`, `depth`, `noise`, `focus_whip`, `transfer`; it starts on the cut, so cuts never move |
+| `fields[].kind` / `target` | `radial`, `linear`, `wave`, `noise` / `size`, `opacity`, `reveal` (up to 4 fields) |
+| `audio[].band` | `sub`, `bass`, `mid`, `high`, `onset` |
+| `speed` | playback-rate keys, e.g. `[{"at": 0, "rate": 1.6}, {"at": 2, "rate": 0.35}]` (not on `laminar` / `venation`) |
+| film-level `audio` | a sound file, `"synth"` (scored from the edit), or `""` |
+
+`density`, `scale` and `wobble` cannot be animated on `laminar` and `venation`: they define the simulation.
 
 ### Viewer controls
 
@@ -50,22 +79,21 @@ blood build pblood.main -o build/pblood      # ~7 s, 2.4 MB binary
 ## Architecture
 
 ```
-Blood (decides everything, deterministic)                    Metal (1 CommandBuffer + MTLCounterSampleBuffer)
------------------------------------------                    ------------------------------------------------
-clock   t = frame / fps  (pkg/timeline, ns)                  Pass 0: gen_cells (16x16 tiled) | voro_field + gen_voronoi
-shots   films/*.json -> Film, rack focus (pkg/motion)        -> G-buffer g0..g3 (HDR, rgba16f + rg16f velocity)
-camera  push-in + noise.wiggle (pkg/noise)         FrameU    Pass 1: opd_down + opd_blur (1/4) -> optics (Bright/Phase/Dark/DIC)
-cells   hero cells + mitosis (motion spring)      ---------> Pass 2: dof_pre -> dof_blur (1/2 near/far + cat-eye) -> dof_comp (+ g3 motion blur)
-optics  Look per mode (resolution-invariant)      CellInst[] Pass 3: hal_down (1/4) + hal_down8 (1/8) 2-octave film halation
-lut     33^3 .cube (pkg/color) ---- 3D texture ------------> Pass 4: chrom_ab, halation, ACES, LUT, vignette, blue-noise, debug views
-blue    void-and-cluster 64^2  ---- r16f ------------------>   -> display rgba16f (x3 ring) -> pkg/ui external slot (zero copy)
-export  async double-buffered FFmpeg pipe / PNG16 <--- blit -- -> export rgba16unorm -> readback[2] -> rgb48le
-viewer  ui.app.Runner, HUD, scrub, live hot-reload
+Blood (decides everything, deterministic)              Metal (one command buffer per frame)
+-----------------------------------------              ------------------------------------
+clock     t = frame / fps (ns)                         SIM     checkpointed replay (laminar, venation)
+film      shots, tracks, speed ramps, transitions      GEN     shot A -> G-buffer g0..g3 (HDR)
+fields    falloffs -> size / opacity / reveal   ---->  BLEND   shot B -> second G-buffer, merged into A
+sound     FFT per frame, or a score of the edit        OPTICS  bright / phase / dark / DIC, mixed by the mask
+overlay   titles, captions, scale bar, reticle         DOF     near / far bokeh + motion blur
+gen       hero cells, fern, vein skeletons             HAL     two-octave film halation
+export    FFmpeg pipe or PNG16, WAV mux         <----  FINISH  ACES, LUT A/B, graphics, vignette, grain
 ```
 
-- **One GPU contract.** `FrameU` (176 B) and `CellInst` (32 B) are Blood structs with `@derive(abi.Metal)`. The MSL header is generated, never hand-written.
-- **Explicit precision tiers.** `--strict` (`MTLMathModeSafe`, default) guarantees IEEE-stable bit-exact determinism verified by `--verify`; `--fast` (`MTLMathModeFast`) is opt-in for maximum preview throughput (113 fps @ 1080p on M4).
-- **Single command buffer + GPU counters.** One `MTLCommandBuffer` per frame with `MTLCounterSampleBuffer` stage timestamps and double-buffered async export readback (`ProRes 4444` 12-bit at 71 fps, `HEVC 10-bit` at 80 fps on M4).
+- **One GPU contract.** `FrameU` (256 B) and the instance structs are declared in Blood. The headers of the shader *and* of the Objective-C engine are generated, and a stale one is refused at startup.
+- **Explicit precision tiers.** `--strict` (`MTLMathModeSafe`, default) guarantees IEEE-stable bit-exact determinism verified by `--verify`; `--fast` (`MTLMathModeFast`) is opt-in for previews.
+- **Single command buffer + GPU counters.** Per-pass times are raw GPU timestamps, and exports read back asynchronously through two buffers.
+- **Failures are loud.** A frame the GPU could not finish stops the export with its number and Metal's reason.
 - **Live hot-reload.** Saving `shaders/pblood.metal`, `films/*.json`, or `looks/*.cube` reloads live inside the viewer; shader compile errors stay in the HUD while keeping the previous valid pipeline running.
 
 ## Layout
@@ -73,11 +101,14 @@ viewer  ui.app.Runner, HUD, scrub, live hot-reload
 | Path | Role |
 |---|---|
 | `core/contract.blood` | `FrameU` / `CellInst` / `Mode` / `DebugView` / G-buffer planes, MSL header generation |
+| `core/fields.blood` | spatial falloffs, mirrored in the shader |
 | `core/clock.blood`, `core/rng.blood` | deterministic clock, integer hashes (identical to the shader's `pcg`) |
 | `optics/look.blood`, `optics/lut.blood`, `optics/bluenoise.blood` | optical parameters, petrol/emerald 3D LUT, void-and-cluster blue noise |
 | `gen/cells.blood`, `gen/fern.blood`, `gen/venation.blood` | Blood morphogenesis: hero mitosis cells, clothoid/L-system fern + trichomes, Runions Space Colonization + Murray's Law veins |
 | `shots/film.blood`, `shots/spec.blood`, `shots/compose.blood` | film, JSON spec, cuts, rack focus, pure frame composition |
-| `films/specimen_01.json`, `films/specimen_02_all6.json` | declarative reference films (3-shot baseline + 6-generator 18 s showcase) |
+| `shots/tracks.blood`, `shots/transfer.blood`, `shots/overlay.blood` | animated parameters, particle transfer between shots, titles and scale bars |
+| `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit |
+| `films/*.json` | `launch_01` (25.5 s showcase), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/stats.blood` | pipelined FFmpeg ProRes/HEVC/H.264 export, PNG16, BLAKE3 `--verify`, p50/p95 |
 | `app/viewer.blood` | `pkg/ui` window, HUD, scrub, G-buffer debug views, live hot-reload |
@@ -86,4 +117,4 @@ viewer  ui.app.Runner, HUD, scrub, live hot-reload
 
 ![viewer](docs/viewer.jpg)
 
-Roadmap and M4 measurements: [`ROADMAP.md`](ROADMAP.md).
+Roadmap, audit and measurements: [`ROADMAP.md`](ROADMAP.md).

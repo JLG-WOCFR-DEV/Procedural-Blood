@@ -1,4 +1,4 @@
-/// Composition: (film, global frame, overrides) -> the exact GPU inputs of that frame.
+/// Composition: (film, assets, global frame, overrides) -> the exact GPU inputs of that frame.
 /// Pure and order-independent: rendering frame N never depends on having rendered N - 1.
 namespace pblood.shots
 
@@ -11,12 +11,36 @@ pub struct Overrides {
     pub debug_view: pblood.contract.DebugView = .Final
 }
 
+/// Everything derived once from the film before its first frame.
+pub struct Assets {
+    /// Pixel size of each `Film.texts` entry, as rasterised by the engine.
+    pub texts: Vec<TextBox> = []
+    pub sound: pblood.sound.Features = pblood.sound.Features {}
+    /// Vein skeletons by shot (empty for the other generators): they do not depend on time.
+    pub skeletons: Vec<Vec<pblood.contract.SegInst>> = []
+}
+
+/// Skeletons of every `Venation` shot of `f`.
+pub fn Film.skeletons(f: Film) -> Vec<Vec<pblood.contract.SegInst>> {
+    let out: Vec<Vec<pblood.contract.SegInst>> = Vec.with_capacity(f.shots.len())
+    for s in f.shots {
+        out.push(if s.generator == .Venation { pblood.gen.venation.build_skeleton(f.seed * 7919 + s.seed, s.density, s.scale) } else { [] })
+    }
+    out
+}
+
+/// One frame for the engine. `u` drives shot A's generator and the whole optical chain; `ub`
+/// drives shot B's generator and is read only while `u.trans_kind != 0`. `cells`, `segs` and
+/// `fields` hold A's instances then B's.
 pub struct FrameInputs {
     pub u: pblood.contract.FrameU
+    pub ub: pblood.contract.FrameU
     pub cells: Vec<pblood.contract.CellInst>
     pub segs: Vec<pblood.contract.SegInst>
+    pub parts: Vec<pblood.contract.CellInst>
+    pub fields: Vec<pblood.contract.FieldInst>
+    pub overlays: Vec<pblood.contract.OverlayInst>
     pub cursor: Cursor
-    pub look: pblood.optics.Look
 }
 
 pub fn blank_frame() -> pblood.contract.FrameU {
@@ -27,62 +51,185 @@ pub fn blank_frame() -> pblood.contract.FrameU {
         focus: 0.5, aperture: 0.0, bokeh: 0.0, max_coc: 1.0,
         phase_gain: 0.0, halo_radius: 0.0, dark_gain: 0.0, absorb: 0.0,
         hal_threshold: 1.0, hal_gain: 0.0, hal_radius: 0.0, hal_warmth: 0.0,
-        exposure: 0.0, contrast: 1.0, grain: 0.0, vignette: 0.0, lut_mix: 0.0, lut_size: 33.0,
+        exposure: 0.0, contrast: 1.0, grain: 0.0, vignette: 0.0, lut_mix: 0.0, lut_size: 0.0,
         noise_size: 64.0, grain_size: 1.0, density: 0.8, scale: 1.0, wobble: 1.0, flow: 0.0,
         debug_view: 0, dic_angle: 0.785398, chrom_ab: 0.0, motion_blur: 0.0,
         local_frame: 0, seg_count: 0, sim_width: 0.0, sim_height: 0.0,
+        trans_kind: 0, trans_p: 0.0, trans_soft: 0.16, trans_seed: 0,
+        mode_b: 1, lut_a: 0, lut_b: 0, lut_b_mix: 0.0,
+        cell_first: 0, seg_first: 0, field_first: 0, field_count: 0,
+        part_count: 0, overlay_count: 0, focus_whip: 0.0, ink: 1.0,
     }
 }
 
-pub fn compose(f: Film, frame: u64, w: u64, h: u64, lut_size: u64, noise_size: u64, ov: Overrides) -> FrameInputs {
-    let cur = f.cursor(frame)
-    let s = f.shots[cur.shot]
-    let t = cur.local_t
-    let mode = ov.mode ?? s.mode
-    let generator = ov.generator ?? s.generator
-    let look = pblood.optics.Look.for_mode(mode)
+/// One shot evaluated at one local frame.
+priv struct Layer {
+    u: pblood.contract.FrameU
+    cells: Vec<pblood.contract.CellInst>
+    segs: Vec<pblood.contract.SegInst>
+}
+
+/// `local` may run past the shot's nominal end: that is shot A's tail during a transition.
+/// `clean` leaves out audio, for evaluations that must not depend on the global frame.
+priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a: Assets, ov: Overrides, clean: bool) -> Layer {
+    let t = local.to_f64() / f.fps.to_f64()
+    let tf = t.to_f32()
+    let secs = f.shots[shot].seconds.to_f32()
+    let mode = ov.mode ?? f.shots[shot].mode
+    let generator = ov.generator ?? f.shots[shot].generator
     let u = blank_frame()
     u.width = w.to_f32()
     u.height = h.to_f32()
     u.inv_width = 1.0 / w.to_f32()
     u.inv_height = 1.0 / h.to_f32()
-    u.t = t.to_f32()
+    u.t = tf
     u.dt = 1.0 / f.fps.to_f32()
+    if f.shots[shot].speed.len() > 0 {
+        let ramp = try compile_speed(f.shots[shot].speed)
+        if ramp is .Ok(r) {
+            u.t = r.at(t).to_f32()
+            // velocities follow the playback rate, so motion blur stays right in slow motion
+            u.dt = (r.at(t + 0.5 / f.fps.to_f64()) - r.at(t - 0.5 / f.fps.to_f64())).to_f32()
+        }
+    }
     u.frame = frame.to_u32()
     u.fps = f.fps
-    u.seed = f.seed * 7919 + s.seed
+    u.seed = f.seed * 7919 + f.shots[shot].seed
     u.gen_kind = generator.id()
-    u.local_frame = cur.local_frame.to_u32()
+    u.local_frame = local.to_u32()
     // camera: push-in plus a slow noise drift (pkg/noise wiggle, deterministic in t)
     let nz = noise.Noise { seed: u.seed }
-    u.cam_zoom = s.zoom_at(t)
-    u.cam_x = s.pan_x * t.to_f32() / s.seconds.to_f32() + nz.wiggle(0.2, 0.012, 2, 0.5, t)
-    u.cam_y = s.pan_y * t.to_f32() / s.seconds.to_f32() + noise.Noise { seed: u.seed + 1 }.wiggle(0.2, 0.012, 2, 0.5, t)
-    u.cam_roll = s.roll * t.to_f32() / s.seconds.to_f32()
-    u.focus = ov.focus ?? s.focus_at(t)
-    look.write(mut u)
+    u.cam_zoom = f.shots[shot].zoom_at(t)
+    u.cam_x = f.shots[shot].pan_x * tf / secs
+    u.cam_y = f.shots[shot].pan_y * tf / secs
+    u.cam_roll = f.shots[shot].roll * tf / secs
+    u.focus = f.shots[shot].focus_at(t)
+    pblood.optics.Look.for_mode(mode).write(mut u)
+    u.density = f.shots[shot].density
+    u.scale = f.shots[shot].scale
+    u.wobble = f.shots[shot].wobble
+    u.flow = f.shots[shot].flow
+    let simulated = generator is .Laminar | .Venation
+    for tr in f.shots[shot].tracks {
+        // a generator override in the viewer can bring a simulated generator onto these tracks
+        if simulated && tr.param.shapes_simulation() { continue }
+        tr.param.set(mut u, tr.at(t))
+    }
+    if !clean {
+        for m in f.shots[shot].audio {
+            if simulated && m.param.shapes_simulation() { continue }
+            m.param.set(mut u, m.param.get(u) + m.amount * a.sound.at(m.band, frame))
+        }
+    }
+    u.cam_x += nz.wiggle(0.2, 0.012, 2, 0.5, t)
+    u.cam_y += noise.Noise { seed: u.seed + 1 }.wiggle(0.2, 0.012, 2, 0.5, t)
+    if ov.focus is .Some(fo) { u.focus = fo }
     // keep blur, aberration, and grain resolution independent (tuned at 1080p)
     let k = h.to_f32() / 1080.0
     u.aperture = u.aperture * k
     u.max_coc = u.max_coc * k
     u.chrom_ab = u.chrom_ab * k
-    u.lut_size = lut_size.to_f32()
-    u.noise_size = noise_size.to_f32()
+    u.noise_size = pblood.assets.NOISE_SIZE.to_f32()
     u.grain_size = u.grain_size * std.num.max(k, 0.5)
-    u.density = s.density
-    u.scale = s.scale
-    u.wobble = s.wobble
-    u.flow = s.flow
     u.debug_view = ov.debug_view.id()
-    let cells: Vec<pblood.contract.CellInst> = if generator == .Cells {
-        pblood.gen.cells.at(u.seed, t, pblood.gen.cells.Params {})
-    } else { [] }
+    u.mode_b = u.mode
+    u.lut_a = f.lut_slot(shot)
+    u.lut_b = u.lut_a
+    u.ink = if mode == .DarkField { 0.0 } else { 1.0 }
+
+    let cells: Vec<pblood.contract.CellInst> = []
+    if generator == .Cells {
+        for c in pblood.gen.cells.at(u.seed, u.t.to_f64(), pblood.gen.cells.Params {}) {
+            let g = pblood.fields.scale_at(f.shots[shot].fields, c.x, c.y, u.t)
+            if g > 0.02 { cells.push(pblood.contract.CellInst { radius: c.radius * g, ..c }) }
+        }
+    }
     let segs: Vec<pblood.contract.SegInst> = match generator {
-        .Fern => pblood.gen.fern.at(u.seed, t, u.scale, u.wobble, u.flow),
-        .Venation => pblood.gen.venation.build_skeleton(u.seed, u.density, u.scale),
+        .Fern => pblood.gen.fern.at(u.seed, u.t.to_f64(), u.scale, u.wobble, u.flow),
+        .Venation => if shot < a.skeletons.len() && a.skeletons[shot].len() > 0 { a.skeletons[shot].clone() } else { pblood.gen.venation.build_skeleton(u.seed, u.density, u.scale) },
         _ => [],
     }
     u.cell_count = cells.len().to_u32()
     u.seg_count = segs.len().to_u32()
-    FrameInputs { u, cells, segs, cursor: cur, look }
+    u.field_count = f.shots[shot].fields.len().to_u32()
+    Layer { u, cells, segs }
+}
+
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// Crossfades the frame-wide optics and grade of `u` towards `b`. The microscope mode itself is
+/// not a number: the `optics` kernel evaluates both and mixes them with the transition's mask.
+priv fn blend_optics(mut u: pblood.contract.FrameU, b: pblood.contract.FrameU, p: f32) {
+    for q in Param.all() {
+        if q is .Focus | .Zoom | .PanX | .PanY | .Roll | .Density | .Scale | .Wobble { continue }
+        q.set(mut u, mix(q.get(u), q.get(b), p))
+    }
+    u.halo_radius = mix(u.halo_radius, b.halo_radius, p)
+    u.max_coc = mix(u.max_coc, b.max_coc, p)
+    u.hal_warmth = mix(u.hal_warmth, b.hal_warmth, p)
+    u.grain_size = mix(u.grain_size, b.grain_size, p)
+    u.ink = mix(u.ink, b.ink, p)
+    u.mode_b = b.mode
+    u.lut_b = b.lut_a
+    u.lut_b_mix = p
+}
+
+pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) -> FrameInputs {
+    let cur = f.cursor(frame)
+    let live = f.transition_at(cur)
+    let hf = h.to_f32()
+    let wf = w.to_f32()
+    let parts: Vec<pblood.contract.CellInst> = []
+    let fields: Vec<pblood.contract.FieldInst> = []
+    let overlays: Vec<pblood.contract.OverlayInst> = []
+    let b = f.layer(cur.shot, cur.local_frame, frame, w, h, a, ov, false)
+    let .Some(raw) = live else {
+        let u = b.u
+        for x in f.shots[cur.shot].fields { fields.push(x.inst()) }
+        f.overlays(cur.shot, cur.local_t, 1.0, u.cam_zoom, wf, hf, a.texts, mut overlays)
+        u.overlay_count = overlays.len().to_u32()
+        return FrameInputs { u, ub: u, cells: move b.cells, segs: move b.segs, parts, fields, overlays, cursor: cur }
+    }
+
+    // transition: shot A keeps running past its end while B starts
+    let tr = f.shots[cur.shot].transition
+    let len_a = f.clock().frames_for(f.shots[cur.shot - 1].seconds)
+    let la = f.layer(cur.shot - 1, len_a + cur.local_frame, frame, w, h, a, ov, false)
+    let p = motion.ease_at(tr.ease, raw)
+    let u = la.u
+    let ub = b.u
+    blend_optics(mut u, ub, p)
+    u.trans_kind = tr.kind.id()
+    u.trans_p = p
+    u.trans_soft = std.num.max(tr.soft, 0.005)
+    u.trans_seed = ub.seed ^ 0x7a3d
+    if tr.kind == .FocusWhip {
+        // everything racks far out of focus, the swap hides under the widest bokeh
+        let bell = (raw * 3.1415927).sin()
+        u.focus_whip = bell * bell * 62.0 * hf / 1080.0
+        u.max_coc = std.num.max(u.max_coc, u.focus_whip)
+    }
+    if tr.kind == .Transfer {
+        // both site sets are frozen inside the cross-fades, so matches never flicker
+        let n = f.clock().frames_for(tr.seconds)
+        let sa = f.layer(cur.shot - 1, len_a + n / 8, 0, w, h, a, ov, true)
+        let sb = f.layer(cur.shot, n - n / 8, 0, w, h, a, ov, true)
+        parts = transfer(sites(sa.u, sa.cells, sa.segs), sites(sb.u, sb.cells, sb.segs), p, u.trans_seed, mix(u.focus, ub.focus, p))
+        u.part_count = parts.len().to_u32()
+    }
+    let cells = move la.cells
+    let segs = move la.segs
+    ub.cell_first = cells.len().to_u32()
+    ub.seg_first = segs.len().to_u32()
+    for c in b.cells { cells.push(c) }
+    for s in b.segs { segs.push(s) }
+    for x in f.shots[cur.shot - 1].fields { fields.push(x.inst()) }
+    ub.field_first = fields.len().to_u32()
+    for x in f.shots[cur.shot].fields { fields.push(x.inst()) }
+    let out_a = std.num.clamp(1.0 - 2.5 * raw, 0.0, 1.0)
+    f.overlays(cur.shot - 1, f.shots[cur.shot - 1].seconds + cur.local_t, out_a, u.cam_zoom, wf, hf, a.texts, mut overlays)
+    f.overlays(cur.shot, cur.local_t, std.num.clamp(2.5 * raw - 1.5, 0.0, 1.0), ub.cam_zoom, wf, hf, a.texts, mut overlays)
+    if overlays.len() > pblood.contract.MAX_OVERLAYS { overlays.truncate(pblood.contract.MAX_OVERLAYS) }
+    u.overlay_count = overlays.len().to_u32()
+    FrameInputs { u, ub, cells, segs, parts, fields, overlays, cursor: cur }
 }
