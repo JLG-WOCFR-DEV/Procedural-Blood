@@ -111,11 +111,12 @@ pub fn Film.lived(f: Film, shot: u64, local: u64, simulated: bool) -> f64 {
 
 /// Camera and focal plane of `s` at local time `t`, before its keyframes.
 priv fn Shot.frame_up(s: Shot, mut u: pblood.contract.FrameU, t: f64) {
-    let k = t.to_f32() / s.seconds.to_f32()
+    let tf = t.to_f32()
+    let secs = s.seconds.to_f32()
     u.cam_zoom = s.zoom_at(t)
-    u.cam_x = s.pan_x * k
-    u.cam_y = s.pan_y * k
-    u.cam_roll = s.roll * k
+    u.cam_x = s.pan_x * tf / secs
+    u.cam_y = s.pan_y * tf / secs
+    u.cam_roll = s.roll * tf / secs
     u.focus = s.focus_at(t)
 }
 
