@@ -279,8 +279,9 @@ déjà le paramètre `density` et n'a pas besoin de modèle.
 ### Conditions d'entrée
 
 - [ ] Réserves de M5 levées, et `pblood mcp` essayé par un véritable agent (§ 5).
-- [ ] **Grille de variations** : N variantes d'un plan, à graines et réglages tirés dans des bornes, chacune avec ses tags et son
-  JSON. Le dépôt n'a encore ni presets de plan ni variations. C'est l'approche classique à battre, et elle est utile même sans M7.
+- [x] **Grille de variations** : N variantes d'un plan, à graines et réglages tirés dans des bornes, chacune avec ses tags et son
+  JSON (`pblood vary`, outil MCP `vary_shot`). C'est l'approche classique à battre, et elle est utile même sans M7. Les tags viennent
+  des réglages, pas de l'image ; chaque grille part d'un plan, il n'y a pas encore de bibliothèque de presets.
 - [ ] **Descripteurs classiques** : densité moyenne, taille des formes, orientation, spectre et couleur, tirés du G-buffer et de
   l'image finale.
 

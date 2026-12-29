@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 121 tests
+blood test                                   # 130 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -34,6 +34,11 @@ blood build pblood.main -o build/pblood      # binary in build/
 
 # After any change to the shaders or the engine: does it still draw the recorded pictures?
 ./build/pblood golden                                                            # `--bless` records what this build draws
+
+# Variations of one shot, side by side: choose by eye, then keep one
+./build/pblood vary --film films/launch_01.json --shot 0 --count 24               # out/vary_launch_01_0/sheet.jpg + variants.json
+./build/pblood vary --film films/launch_01.json --shot 0 --tags dense,fine         # only those; --spread 0.3 stays close, --seed 2 draws others
+./build/pblood vary --film films/launch_01.json --shot 0 --pick 7 --out films/mine.json
 
 # Benchmarks & asset generation
 ./build/pblood suite --out bench/mine.json --baseline bench/launch_01_1080p.json  # every generator and transition
@@ -157,10 +162,22 @@ the film, and comes back as two nodes. Two shots in a row on the same clock are 
 | `create_film`, `set_shot`, `remove_shot`, `add_transition`, `set_keyframes` | edit a film; the whole film is validated before anything is saved. The answer gives the timeline, the edited shot, and what jumps at the cut of a continued shot |
 | `inspect_graph`, `edit_graph`, `create_from_graph` | the same film as a typed graph: read it, rewire it (`add`, `remove`, `set`, `connect`, `disconnect`), or write it whole |
 | `inspect_film`, `render_frame`, `contact_sheet` | timeline, one frame (or a G-buffer view), evenly spaced frames, as images |
+| `vary_shot` | the shot with other seeds and settings on one sheet, with tags and the `set_shot` fields of each |
 | `verify` | renders frames forwards then backwards and compares them bit for bit |
 | `export_film`, `export_status` | exports in a separate process; long exports are picked up, or stopped, with `export_status` |
 
 Films are read and written inside the project folder only, exports land in `out/`.
+
+### Variations of a shot
+
+`pblood vary` draws a shot again with other seeds and settings (`density`, `scale`, `wobble`, `flow`), within the bounds where its generator
+looks good, and puts the frame at the middle of the shot on one sheet, each with its number. Number 0 is the shot as it is. Light, camera, LUT, extra layers,
+keyframes and the age of the specimen stay the same, so only the shapes are compared; titles, sound and transition are left out. What a
+generator ignores, or what barely shows in its picture, does not vary, nor does a setting the shot animates.
+
+A variation depends only on the shot, `--seed`, `--spread` and its number: `--count 48` goes on where `--count 24` stopped, and `--pick 7`
+writes the film with number 7 in place, keeping the rest of its text. `variants.json` gives, for each, the fields to change (as `set_shot` takes them) and
+tags such as `dense`, `fine` or `irregular`. A tag is a setting in the lower or upper third of its bounds, not something measured in the picture.
 
 ### Reference hashes
 
@@ -281,6 +298,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
 | `export/golden.blood`, `golden/` | reference film and its recorded hashes, per macOS build and GPU |
+| `vary/vary.blood`, `export/sheet.blood` | variations of a shot: bounds, drawing, tags; contact sheets |
 | `export/bench.blood`, `export/stats.blood` | benchmark suite with baselines, p50/p95 |
 | `agent/server.blood`, `agent/edit.blood` | `pblood mcp`: film tools for agents, validated JSON edits |
 | `app/viewer.blood`, `app/panel.blood` | `pkg/ui` window and its loop; knobs, timeline strip, histogram |

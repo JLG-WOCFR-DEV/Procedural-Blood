@@ -49,7 +49,7 @@ test "paths stay inside the project" {
 
 test "every tool has a valid schema and the guide names every generator" {
     let c = mcp.Catalog.new(mcp.Catalog.Spec { tools: tools()? })?
-    assert c.tools().len() == 15
+    assert c.tools().len() == 16
     // Claude Code keeps the first 2,048 characters of a server's instructions
     assert instructions().len() < 2000
     let s = guide()

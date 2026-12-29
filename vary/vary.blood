@@ -1,0 +1,212 @@
+/// Variations of a shot: the same picture with other seeds and settings, drawn within the bounds
+/// where its generator looks good, to choose by eye instead of turning knobs.
+///
+/// The variations of a shot form one endless sequence, a pure function of the shot, `seed` and
+/// `spread`. Asking for more never changes the first ones, so a number is enough to find one again.
+/// Number 0 is the shot as it is.
+namespace pblood.vary
+
+@derive(Show)
+pub struct Bad { pub msg: str }
+
+@derive(Copy, Eq, Show)
+pub enum Setting { Density, Scale, Wobble, Flow }
+
+pub fn Setting.label(s: Setting) -> str { match s { .Density => "density", .Scale => "scale", .Wobble => "wobble", .Flow => "flow" } }
+
+priv fn Setting.get(s: Setting, x: pblood.shots.Shot) -> f32 { match s { .Density => x.density, .Scale => x.scale, .Wobble => x.wobble, .Flow => x.flow } }
+
+priv fn Setting.param(s: Setting) -> Option<pblood.shots.Param> { match s { .Density => .Some(.Density), .Scale => .Some(.Scale), .Wobble => .Some(.Wobble), .Flow => .None } }
+
+/// The useful bounds of a setting, and the words for the lower and upper third of them.
+pub struct Bound { pub setting: Setting, pub lo: f32, pub hi: f32, pub low: str, pub high: str }
+
+/// What varies in each generator. A setting that it ignores, or that barely shows in its picture, is
+/// absent: the density of a laminar flow or a Vogel spiral, the wobble and flow of a venation.
+pub fn bounds(g: pblood.contract.Generator) -> Vec<Bound> {
+    let density = Bound { setting: .Density, lo: 0.3, hi: 1.0, low: "sparse", high: "dense" }
+    // a texture gets finer as its scale grows, a plant gets bigger
+    let grain = Bound { setting: .Scale, lo: 0.5, hi: 1.8, low: "coarse", high: "fine" }
+    let size = Bound { setting: .Scale, lo: 0.6, hi: 1.4, low: "small", high: "large" }
+    let shape = Bound { setting: .Wobble, lo: 0.0, hi: 2.0, low: "regular", high: "irregular" }
+    let flow = Bound { setting: .Flow, lo: 0.05, hi: 1.0, low: "slow", high: "fast" }
+    match g {
+        .Cells | .Physarum => [density, grain, shape, flow],
+        .Laminar => [grain, shape, flow],
+        .Voronoi => [grain, Bound { low: "thin", high: "thick", ..shape }, flow],
+        .Vogel => [grain, Bound { low: "straight", high: "twisted", ..shape }, flow],
+        // the flow of a fern is how tightly it is coiled, its wobble how far it sways
+        .Fern => [size, Bound { low: "still", high: "swaying", ..shape }, Bound { low: "loose", high: "tight", ..flow }],
+        .Venation => [density, size],
+    }
+}
+
+@derive(Copy)
+pub struct Value { pub setting: Setting, pub v: f32 }
+
+pub struct Variation { pub id: u64, pub seed: u32, pub values: Vec<Value>, pub tags: Vec<str> }
+
+/// The fields it changes, as `set_shot` takes them.
+pub fn Variation.patch(x: Variation) -> str {
+    let keys: Vec<str> = ["seed"]
+    let vals: Vec<str> = ["${x.seed}"]
+    for v in x.values { keys.push(v.setting.label()); vals.push(std.json.encode(v.v)) }
+    pblood.json.object(keys, vals)
+}
+
+/// `7: dense, coarse {"seed": ...}`
+pub fn Variation.line(x: Variation) -> str {
+    let s = "${x.id}:"
+    for i in 0..x.tags.len() { s.push(if i == 0 { " " } else { ", " }); s.push(x.tags[i]) }
+    s.push(if x.id == 0 { " (the shot as it is) " } else { " " })
+    s.push(x.patch())
+    s
+}
+
+pub fn Variation.has(x: Variation, tag: str) -> bool {
+    for t in x.tags { if t == tag { return true } }
+    false
+}
+
+/// Steps of the additive recurrence that spreads points evenly in four dimensions: powers of
+/// 1 / 1.1673, the root of x^5 = x + 1.
+priv const STEPS: [f64; 4] = [0.8566748838545029, 0.7338918566271260, 0.6287067210378087, 0.5385972572236101]
+
+priv fn Setting.at(s: Setting, seed: u32, id: u64) -> f32 {
+    let i: u32 = match s { .Density => 0, .Scale => 1, .Wobble => 2, .Flow => 3 }
+    let x = pblood.rng.hash01(seed, i, 0x7a51).to_f64() + id.to_f64() * STEPS[i.to_u64()]
+    (x - x.floor()).to_f32()
+}
+
+/// How many variations a shot has: how far one looks for the wanted tags.
+const REACH: u64 = 5000
+
+priv fn hundredths(v: f32) -> f32 { (v * 100.0).round() / 100.0 }
+
+/// Settings of `s` that can vary: an animated one is left to its keyframes.
+priv fn free(s: pblood.shots.Shot) -> Vec<Bound> {
+    let out: Vec<Bound> = []
+    for b in bounds(s.generator) {
+        let animated = false
+        if b.setting.param() is .Some(p) { for t in s.tracks { if t.param == p { animated = true } } }
+        if !animated { out.push(b.clone()) }
+    }
+    out
+}
+
+/// Variation `id` of `s`. `spread` goes from 0 (only the seed changes) to 1 (anywhere within bounds).
+pub fn at(s: pblood.shots.Shot, seed: u32, spread: f32, id: u64) -> Variation fails { Bad } {
+    if !(spread >= 0.0 && spread <= 1.0) { fail Bad { msg: "spread must be in 0..1" } }
+    if id >= REACH { fail Bad { msg: "variations are numbered from 0 to ${REACH - 1}" } }
+    let out = Variation { id, seed: if id == 0 { s.seed } else { (pblood.rng.hash01(seed, id.to_u32(), 0x5eed) * 1000.0).to_u32() }, values: [], tags: [] }
+    for b in free(s) {
+        let base = b.setting.get(s)
+        let drawn = b.lo + (b.hi - b.lo) * b.setting.at(seed, id)
+        let v = if id == 0 { base } else { hundredths(base + (drawn - base) * spread) }
+        out.values.push(Value { setting: b.setting, v })
+        let place = (v - b.lo) / (b.hi - b.lo)
+        if place < 1.0 / 3.0 { out.tags.push(b.low.clone()) } else if place > 2.0 / 3.0 { out.tags.push(b.high.clone()) }
+    }
+    out
+}
+
+/// Largest grid.
+pub const MAX_COUNT: u64 = 60
+
+/// The first `count` variations that carry every tag of `tags`.
+pub fn draw(s: pblood.shots.Shot, seed: u32, spread: f32, count: u64, tags: [str]) -> Vec<Variation> fails { Bad } {
+    if count == 0 || count > MAX_COUNT { fail Bad { msg: "count must be 1 to $MAX_COUNT" } }
+    let known: Vec<str> = []
+    for b in free(s) { known.push(b.low.clone()); known.push(b.high.clone()) }
+    for t in tags {
+        let ok = false
+        for k in known { if k == t { ok = true } }
+        if !ok {
+            let list = ""
+            for k in known { list.push(" $k") }
+            fail Bad { msg: "no tag '$t' for ${s.generator.label()}; it has:$list" }
+        }
+    }
+    let out: Vec<Variation> = []
+    for id in 0..REACH {
+        if out.len() == count { break }
+        let x = at(s, seed, spread, id)?
+        let all = true
+        for t in tags { if !x.has(t) { all = false } }
+        if all { out.push(x) }
+    }
+    if out.len() == 0 { fail Bad { msg: "no variation has all these tags at once; try a larger spread" } }
+    out
+}
+
+/// Shot `i` of `f` alone, as variation `x`, without its transition, graphics or sound. It keeps the
+/// age of its specimen, its layers and its light, and shows `x`'s number.
+pub fn alone(f: pblood.shots.Film, i: u64, x: Variation) -> pblood.shots.Film {
+    let s = f.shots[i].clone()
+    s.start = f.lived(i, 0, s.generator.simulated())
+    s.continues = false
+    s.transition = pblood.shots.Transition {}
+    s.caption = ""
+    s.scale_bar = 0
+    s.reticle = false
+    s.seed = x.seed
+    for v in x.values {
+        match v.setting { .Density => { s.density = v.v }, .Scale => { s.scale = v.v }, .Wobble => { s.wobble = v.v }, .Flow => { s.flow = v.v } }
+    }
+    s.titles = [pblood.shots.Title { text: "${x.id}", at: 0.0, hold: s.seconds, x: 0.03, y: 0.08, size: 96.0, align: 0 }]
+    pblood.shots.Film { name: f.name.clone(), fps: f.fps, seed: f.seed, lut: f.lut.clone(), audio: "", um_per_unit: f.um_per_unit, shots: [s] }
+}
+
+/// The frame of `alone` that stands for the variation: the middle of the shot.
+pub fn moment(f: pblood.shots.Film) -> u64 { f.total_frames() / 2 }
+
+/// The contact sheet of variations of a shot, filled one variation at a time.
+pub struct Grid {
+    engine: pblood.engine.Engine
+    film: pblood.shots.Film
+    shot: u64
+    sheet: pblood.sheet.Sheet
+    placed: u64 = 0
+    last: Option<(pblood.shots.Film, pblood.assets.Prepared)> = .None
+}
+
+/// A sheet for `count` variations of shot `shot` of `f`, each half the size `e` renders at.
+pub fn Grid.new(e: pblood.engine.Engine, f: pblood.shots.Film, shot: u64, count: u64, columns: u64) -> Grid {
+    Grid { engine: e, film: f.clone(), shot, sheet: pblood.sheet.Sheet.new(count, columns, e.width / 2, e.height / 2) }
+}
+
+/// What `f` needs on the engine, redoing only what differs from the last variation.
+priv fn made_ready(e: pblood.engine.Engine, last: Option<(pblood.shots.Film, pblood.assets.Prepared)>, f: pblood.shots.Film) -> pblood.assets.Prepared needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError, color.CurveError, audio.Error } {
+    let .Some((old, p)) = last else { return pblood.assets.prepare(e, f)? }
+    let ready = p.clone()
+    let _ = pblood.assets.refresh(e, old, f, mut ready)?
+    ready
+}
+
+/// Renders `x` and puts it in the next place.
+pub fn Grid.add(mut g: Grid, x: Variation) needs { pblood.engine.Native, std.sys.Fs } fails { Bad } {
+    let f = alone(g.film, g.shot, x)
+    let p = made_ready(g.engine, g.last, f) catch {
+        pblood.engine.EngineError { msg } => fail Bad { msg },
+        std.sys.IoError { path, kind } => fail Bad { msg: "cannot read $path ($kind)" },
+        std.Malformed { .. } => fail Bad { msg: "a LUT is not UTF-8" },
+        color.CubeError { line, kind } => fail Bad { msg: "bad LUT, line $line: $kind" },
+        color.CurveError { .. } => fail Bad { msg: "built-in LUT" },
+        audio.Error { detail } => fail Bad { msg: "soundtrack: $detail" },
+    }
+    let e = g.engine
+    if !e.render(pblood.shots.compose(f, p.assets, moment(f), e.width, e.height, pblood.shots.Overrides {})) { fail Bad { msg: "variation ${x.id}: ${e.last_error()}" } }
+    g.sheet.put(g.placed, pblood.sheet.shown(e)) catch { _ => fail Bad { msg: "cannot resize" } }
+    g.placed += 1
+    g.last = .Some((f, p))
+}
+
+pub fn Grid.image(g: Grid) -> image.Image { g.sheet.image() }
+
+/// `variants.json`: how the grid was drawn, and each variation with its tags and its fields.
+pub fn to_json(film: str, shot: u64, seed: u32, spread: f32, xs: [Variation]) -> str {
+    let items: Vec<str> = []
+    for x in xs { items.push(pblood.json.object(["id", "tags", "shot"], ["${x.id}", std.json.encode(x.tags), x.patch()])) }
+    let raw = pblood.json.object(["film", "shot", "seed", "spread", "variants"], [std.json.encode(film), "$shot", "$seed", pblood.stats.f2(spread), pblood.json.list(items)])
+    std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
+}

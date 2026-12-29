@@ -38,3 +38,16 @@ test "sequence options are refused where they mean nothing" {
     let png = try parse_args(["render", "--passes"])
     assert png.is_err()
 }
+
+test "variations take their own options" {
+    let a = parse_args(["vary", "--film", "f.json", "--shot", "2", "--count", "8", "--spread", "0.3", "--tags", "dense, fine"])?
+    assert a.shot == 2 && a.count == 8 && a.spread == 0.3 && a.tags.len() == 2 && a.tags[1] == "fine"
+    assert parse_args(["vary", "--film", "f.json", "--pick", "5", "--out", "g.json"])?.pick == .Some(5)
+    for bad in [["vary", "--shot", "1"], ["render", "--spread", "1"], ["vary", "--film=f", "x"]] {
+        let r = try parse_args(bad)
+        assert r.is_err()
+    }
+    // never over the film by accident
+    let nowhere = try parse_args(["vary", "--film", "f.json", "--pick", "5"])
+    assert nowhere.is_err()
+}
