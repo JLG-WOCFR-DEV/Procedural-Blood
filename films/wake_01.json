@@ -1,0 +1,438 @@
+{
+  "name": "wake_01",
+  "fps": 60,
+  "seed": 2028,
+  "lut": "looks/petrol_emerald.cube",
+  "audio": "synth",
+  "um_per_unit": 120.0,
+  "shots": [
+    {
+      "generator": "vogel",
+      "mode": "darkfield",
+      "seconds": 5.0,
+      "seed": 12,
+      "start": 2.0,
+      "density": 0.45,
+      "scale": 0.8,
+      "flow": 0.9,
+      "focus_from": 0.5,
+      "focus_to": 0.5,
+      "zoom_from": 1.25,
+      "zoom_to": 1.0,
+      "caption": "FIG. 1   A TRAIL THAT TURNS BACK",
+      "scale_bar": 20,
+      "titles": [
+        {
+          "text": "WAKE",
+          "at": 0.7,
+          "hold": 2.6,
+          "size": 64
+        }
+      ],
+      "fields": [
+        {
+          "kind": "radial",
+          "target": "size",
+          "invert": true,
+          "radius": 0.17,
+          "soft": 0.12
+        }
+      ],
+      "trail": {
+        "seconds": 1.8
+      },
+      "tracks": [
+        {
+          "param": "exposure",
+          "keys": [
+            {
+              "t": 0,
+              "v": -4
+            },
+            {
+              "t": 0.9,
+              "v": 0
+            }
+          ]
+        },
+        {
+          "param": "trail",
+          "keys": [
+            {
+              "t": 0.2,
+              "v": 0
+            },
+            {
+              "t": 1.6,
+              "v": 1
+            }
+          ]
+        },
+        {
+          "param": "trail_spin",
+          "keys": [
+            {
+              "t": 1.6,
+              "v": 0
+            },
+            {
+              "t": 2.8,
+              "v": 0.7
+            },
+            {
+              "t": 3.4,
+              "v": 0.7
+            },
+            {
+              "t": 4.8,
+              "v": -0.6
+            }
+          ]
+        },
+        {
+          "param": "trail_grow",
+          "keys": [
+            {
+              "t": 3.2,
+              "v": 0
+            },
+            {
+              "t": 4.8,
+              "v": 0.35
+            }
+          ]
+        }
+      ],
+      "names": {
+        "memory": "star trails"
+      }
+    },
+    {
+      "generator": "cells",
+      "mode": "phase",
+      "seconds": 5.5,
+      "seed": 41,
+      "density": 0.6,
+      "flow": 1.2,
+      "lut": "looks/amber_sepia.cube",
+      "focus_from": 0.5,
+      "focus_to": 0.5,
+      "zoom_from": 1.0,
+      "zoom_to": 1.1,
+      "caption": "FIG. 2   THE WAKE OF A FERN, BEFORE THE FERN",
+      "scale_bar": 20,
+      "transition": {
+        "kind": "noise",
+        "seconds": 1.2,
+        "soft": 0.14,
+        "open_pull": 1.0
+      },
+      "trail": {
+        "seconds": 1.6,
+        "of": "layer0"
+      },
+      "tracks": [
+        {
+          "param": "trail_grow",
+          "keys": [
+            {
+              "t": 0.5,
+              "v": 0.12
+            },
+            {
+              "t": 4,
+              "v": 0.12
+            },
+            {
+              "t": 5.5,
+              "v": 0
+            }
+          ]
+        },
+        {
+          "param": "trail_spin",
+          "keys": [
+            {
+              "t": 0.5,
+              "v": 0.35
+            },
+            {
+              "t": 4,
+              "v": 0.35
+            },
+            {
+              "t": 5.5,
+              "v": 0.1
+            }
+          ]
+        }
+      ],
+      "names": {
+        "memory": "wake of the fern"
+      },
+      "layers": [
+        {
+          "seed": 13,
+          "density": 0.7,
+          "flow": 0.6,
+          "generator": "fern",
+          "plane": 0.05,
+          "amount": 0,
+          "tracks": [
+            {
+              "param": "amount",
+              "keys": [
+                {
+                  "t": 3,
+                  "v": 0
+                },
+                {
+                  "t": 4.2,
+                  "v": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 13,
+      "density": 0.7,
+      "flow": 0.6,
+      "generator": "fern",
+      "mode": "darkfield",
+      "seconds": 5.0,
+      "start": 5.5,
+      "focus_from": 0.5,
+      "focus_to": 0.45,
+      "zoom_from": 1.1,
+      "zoom_to": 1.0,
+      "caption": "FIG. 3   TWO TRAILS, ONE HEARS THE BASS",
+      "transition": {
+        "kind": "dissolve",
+        "seconds": 1.2
+      },
+      "trail": {
+        "seconds": 2.0
+      },
+      "tracks": [
+        {
+          "param": "trail_spin",
+          "keys": [
+            {
+              "t": 0.6,
+              "v": 0.1
+            },
+            {
+              "t": 2.4,
+              "v": 0.45
+            },
+            {
+              "t": 4.6,
+              "v": -0.35
+            }
+          ]
+        }
+      ],
+      "layers": [
+        {
+          "generator": "cells",
+          "seed": 23,
+          "density": 0.35,
+          "flow": 1.4,
+          "glow": 0.22,
+          "plane": 0.15,
+          "trail": {
+            "seconds": 1.4,
+            "amount": 0.15,
+            "drift_y": -0.12,
+            "grow": 0.1
+          },
+          "tracks": [
+            {
+              "param": "trail_drift_x",
+              "keys": [
+                {
+                  "t": 0,
+                  "v": 0.3
+                },
+                {
+                  "t": 1.2,
+                  "v": -0.3
+                },
+                {
+                  "t": 2.4,
+                  "v": 0.3
+                },
+                {
+                  "t": 3.6,
+                  "v": -0.3
+                },
+                {
+                  "t": 4.8,
+                  "v": 0.3
+                }
+              ]
+            }
+          ],
+          "audio": [
+            {
+              "param": "trail",
+              "band": "bass",
+              "amount": 0.6
+            },
+            {
+              "param": "glow",
+              "band": "bass",
+              "amount": 0.2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "generator": "fern",
+      "mode": "darkfield",
+      "seconds": 6.0,
+      "seed": 71,
+      "start": 0.6,
+      "flow": 0.6,
+      "focus_from": 0.5,
+      "focus_to": 0.47,
+      "zoom_from": 1.15,
+      "zoom_to": 1.0,
+      "caption": "FIG. 4   THREE TRAILS, ONE OF THEM BORROWED",
+      "transition": {
+        "kind": "depth",
+        "seconds": 1.2,
+        "soft": 0.18
+      },
+      "trail": {
+        "seconds": 1.2,
+        "amount": 0.6
+      },
+      "tracks": [
+        {
+          "param": "trail_spin",
+          "keys": [
+            {
+              "t": 0,
+              "v": -0.2
+            },
+            {
+              "t": 3,
+              "v": -0.2
+            },
+            {
+              "t": 5,
+              "v": 0.4
+            }
+          ]
+        },
+        {
+          "param": "exposure",
+          "keys": [
+            {
+              "t": 5.0,
+              "v": 0
+            },
+            {
+              "t": 6,
+              "v": -6,
+              "ease": "cubic_in"
+            }
+          ]
+        }
+      ],
+      "layers": [
+        {
+          "generator": "cells",
+          "seed": 23,
+          "density": 0.35,
+          "flow": 1.2,
+          "stain": 0,
+          "relief": 0.6,
+          "glow": 0.12,
+          "plane": 0.1,
+          "trail": {
+            "seconds": 1.8,
+            "amount": 0.8,
+            "of": "shot"
+          },
+          "tracks": [
+            {
+              "param": "trail_spin",
+              "keys": [
+                {
+                  "t": 0,
+                  "v": 0.9
+                },
+                {
+                  "t": 2.5,
+                  "v": 0.9
+                },
+                {
+                  "t": 5,
+                  "v": -0.7
+                }
+              ]
+            },
+            {
+              "param": "trail_grow",
+              "keys": [
+                {
+                  "t": 0,
+                  "v": 0.15
+                },
+                {
+                  "t": 5,
+                  "v": 0.5
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "generator": "vogel",
+          "seed": 5,
+          "density": 0.35,
+          "stain": 0.2,
+          "relief": 0.4,
+          "plane": 0.35,
+          "flow": 0.6,
+          "trail": {
+            "seconds": 0.9,
+            "amount": 0.6
+          },
+          "tracks": [
+            {
+              "param": "trail_spin",
+              "keys": [
+                {
+                  "t": 0,
+                  "v": 0.4
+                },
+                {
+                  "t": 3,
+                  "v": 0.4
+                },
+                {
+                  "t": 5.5,
+                  "v": -0.8
+                }
+              ]
+            }
+          ],
+          "audio": [
+            {
+              "param": "trail_grow",
+              "band": "mid",
+              "amount": 0.4
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

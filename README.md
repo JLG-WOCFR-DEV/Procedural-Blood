@@ -187,6 +187,11 @@ same, a bright one in dark field can miss a few faint strands. Snapshots, export
 
 ![films/trail_01.json: a growing trail, a turning one, the trail of a layer](docs/trail.jpg)
 
+[`films/wake_01.json`](films/wake_01.json) puts them together in 21.5 s, with sound: a trail that turns back, the wake of a fern shown before
+the fern itself (its layer waits at `amount` 0, the cells wear its trail), one that opens on the bass, then three at once.
+
+![films/wake_01.json: four shots, up to three trails each](docs/wake.jpg)
+
 ### The film as a typed graph
 
 `pblood graph` shows a film as nodes and wires, and turns such a graph back into a film. It is a view of the same `film.json`, not a second
@@ -410,7 +415,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `graph/kinds.blood`, `graph/graph.blood` | node kinds, ports and types; the graph and its JSON |
 | `graph/check.blood`, `graph/film.blood`, `graph/edit.blood`, `graph/build.blood`, `graph/names.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations, whole pieces added to a shot, names of the nodes |
 | `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit |
-| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `trail_01` (15 s, trails), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
+| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `trail_01` (15 s, trails), `wake_01` (21.5 s, several trails, animated, borrowed, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
 | `export/golden.blood`, `golden/` | reference film and its recorded hashes, per macOS build and GPU |
