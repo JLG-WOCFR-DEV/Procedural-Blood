@@ -164,8 +164,8 @@ Films are read and written inside the project folder only, exports land in `out/
 
 ### Reference hashes
 
-`--verify` compares a render with itself; `pblood golden` compares it with the past. It renders 36 frames of
-[`golden/reference.json`](golden/reference.json) (every generator, microscope mode, transition, merge and field) at 1080p `--strict`, forwards
+`--verify` compares a render with itself; `pblood golden` compares it with the past. It renders 50 frames of
+[`golden/reference.json`](golden/reference.json) (every generator, microscope mode, transition, merge and field, animated merges, specimens that go on over two shots) at 1080p `--strict`, forwards
 then backwards, and compares them with [`golden/hashes.json`](golden/hashes.json). It exits with 1 when a frame moved, and says whether the
 scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
 

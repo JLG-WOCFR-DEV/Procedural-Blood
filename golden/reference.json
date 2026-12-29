@@ -55,6 +55,42 @@
       "layers": [
         { "generator": "cells", "seed": 23, "merge": "depth", "plane": 0.15, "fields": [{ "kind": "linear", "target": "size", "radius": 0.3, "soft": 0.4 }] }
       ]
+    },
+    {
+      "generator": "physarum", "mode": "darkfield", "seconds": 1.5, "seed": 9, "start": 3.0, "density": 0.9, "flow": 0.5,
+      "focus_from": 0.6, "focus_to": 0.5, "rack_at": 0.2, "rack_for": 1.0, "zoom_from": 1.0, "zoom_to": 1.1
+    },
+    {
+      "generator": "physarum", "mode": "phase", "seconds": 1.5, "seed": 9, "continues": true, "density": 0.9, "flow": 0.5,
+      "focus_from": 0.5, "focus_to": 0.5, "zoom_from": 1.1, "zoom_to": 1.2, "pan_x": 0.05, "pan_y": -0.03, "roll": 0.05,
+      "transition": { "kind": "dissolve", "seconds": 0.8 },
+      "layers": [
+        { "generator": "cells", "seed": 23, "merge": "noise", "tracks": [
+          { "param": "amount", "keys": [{ "t": 0.0, "v": 0.0 }, { "t": 1.4, "v": 0.7, "ease": "linear" }] },
+          { "param": "soft", "keys": [{ "t": 0.0, "v": 0.05 }, { "t": 1.4, "v": 0.3 }] }
+        ] }
+      ]
+    },
+    {
+      "generator": "cells", "mode": "phase", "seconds": 1.5, "seed": 31, "start": 2.0,
+      "focus_from": 0.5, "focus_to": 0.5, "zoom_from": 1.0, "zoom_to": 1.1,
+      "speed": [{ "at": 0.0, "rate": 0.5 }, { "at": 0.8, "rate": 2.0 }],
+      "layers": [
+        { "generator": "venation", "seed": 41, "density": 0.9, "merge": "depth", "tracks": [
+          { "param": "plane", "keys": [{ "t": 0.0, "v": 0.3 }, { "t": 1.4, "v": -0.3 }] }
+        ] }
+      ]
+    },
+    {
+      "generator": "cells", "mode": "dic", "seconds": 1.5, "seed": 31, "continues": true,
+      "focus_from": 0.5, "focus_to": 0.4, "zoom_from": 1.1, "zoom_to": 1.1,
+      "transition": { "kind": "noise", "seconds": 0.8 },
+      "speed": [{ "at": 0.0, "rate": 2.0 }, { "at": 0.8, "rate": 0.5 }],
+      "layers": [
+        { "generator": "venation", "seed": 41, "density": 0.9, "merge": "stack", "tracks": [
+          { "param": "amount", "keys": [{ "t": 0.0, "v": 1.0 }, { "t": 1.4, "v": 0.3, "ease": "linear" }] }
+        ] }
+      ]
     }
   ]
 }

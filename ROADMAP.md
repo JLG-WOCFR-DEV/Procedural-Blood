@@ -189,8 +189,9 @@ le studio en M6.
     avec des couches, 826 Mio avec le physarum.
 - [x] **Empreintes de référence** (`pblood golden`). `--verify` compare un rendu à lui-même ; ceci le compare au passé, donc
   détecte aussi un changement venu du shader, du moteur, de macOS ou du GPU.
-  - 36 images d'un film dédié (sept générateurs, quatre modes, cinq transitions, trois fusions, quatre champs) en 1080p `--strict`,
-    rendues dans les deux sens. Un test refuse un film de référence qui ne couvrirait plus tout.
+  - 50 images d'un film dédié (sept générateurs, quatre modes, cinq transitions, trois fusions et leurs réglages animés, quatre
+    champs, spécimens qui se poursuivent d'un plan à l'autre) en 1080p `--strict`, rendues dans les deux sens. Un test refuse un
+    film de référence qui ne couvrirait plus tout.
   - Deux empreintes par image : la scène (G-buffer) et l'image finale, pour savoir d'où vient l'écart. Elles sont rangées par
     version de macOS et par GPU ; une seule est enregistrée à ce jour (macOS 27.0.1, M4).
   - Contrôlé par trois erreurs volontaires, toutes trouvées : grain modifié de 0,04 %, dérive du Voronoi modifiée de 0,01 %,
