@@ -1,6 +1,7 @@
 /// The native Metal engine (`native/pb_engine.m`) as a Blood service. Blood decides everything a
 /// frame contains; the engine owns GPU resources, compiles shaders with the Blood-generated
-/// contract header, executes the single-command-buffer pass graph, and streams readbacks.
+/// contract header, executes the single-command-buffer pass graph (including deterministic
+/// checkpointed Class B ping-pong simulations), and streams readbacks.
 namespace pblood.engine
 
 pub extern service Native {
@@ -9,8 +10,8 @@ pub extern service Native {
     fn destroy(h: u64) = "pb_engine_destroy"
     fn set_lut(h: u64, rgb: [f32], n: u64) -> u64 = "pb_engine_set_lut"
     fn set_blue_noise(h: u64, v: [f32], n: u64) -> u64 = "pb_engine_set_blue_noise"
-    fn render(h: u64, u: pblood.contract.FrameU, cells: [pblood.contract.CellInst]) -> u64 = "pb_engine_render"
-    fn render_async(h: u64, u: pblood.contract.FrameU, cells: [pblood.contract.CellInst], slot: u64) -> u64 = "pb_engine_render_async"
+    fn render(h: u64, u: pblood.contract.FrameU, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst]) -> u64 = "pb_engine_render"
+    fn render_async(h: u64, u: pblood.contract.FrameU, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], slot: u64) -> u64 = "pb_engine_render_async"
     fn readback_rgb48_wait(h: u64, slot: u64, mut dst: [u8]) -> u64 = "pb_engine_readback_rgb48_wait"
     fn stats(h: u64, mut out: [f32]) -> u64 = "pb_engine_stats"
     fn present(h: u64, host: u64, slot: u64) -> u64 = "pb_engine_present"
@@ -43,8 +44,6 @@ pub struct Timings {
 @derive(Copy)
 pub struct Engine { pub handle: u64, pub width: u64, pub height: u64, pub strict: bool }
 
-/// Starts an engine at `w` x `h`. `source` overrides the embedded shader library when non-empty.
-/// `strict = true` uses `MTLMathModeSafe` (IEEE-stable, default for master exports).
 pub fn Engine.open(w: u64, h: u64, source: str, strict: bool) -> Engine needs { Native } fails { EngineError } {
     let header = pblood.contract.metal_header()
     let err: Vec<u8> = Vec.filled(4096, 0)
@@ -60,8 +59,6 @@ pub fn Engine.open(w: u64, h: u64, source: str, strict: bool) -> Engine needs { 
     Engine { handle, width: w, height: h, strict }
 }
 
-/// Atomically recompiles all Metal compute pipelines from `source`. On error, the previous
-/// pipelines stay active and `EngineError` carries the Metal compiler diagnostic.
 pub fn Engine.reload(e: Engine, source: str) needs { Native } fails { EngineError } {
     let header = pblood.contract.metal_header()
     let err: Vec<u8> = Vec.filled(4096, 0)
@@ -83,7 +80,6 @@ pub fn Engine.timings(e: Engine) -> Timings needs { Native } {
     Timings { gen: v[0], optics: v[1], dof: v[2], halation: v[3], finish: v[4], gpu_total: v[5], cpu_encode: v[6] }
 }
 
-/// Packed RGB u16 pixels of the last rendered frame (sRGB-encoded, ready for PNG 16-bit).
 pub fn Engine.readback(e: Engine) -> Vec<u16> needs { Native } {
     let n = e.width * e.height * 3
     let v: Vec<u16> = Vec.filled(n, 0)
@@ -91,12 +87,10 @@ pub fn Engine.readback(e: Engine) -> Vec<u16> needs { Native } {
     v
 }
 
-/// Submits a frame asynchronously with GPU->shared blit into readback `slot` (0 or 1).
-pub fn Engine.render_async(e: Engine, u: pblood.contract.FrameU, cells: [pblood.contract.CellInst], slot: u64) -> bool needs { Native } {
-    Native.render_async(e.handle, u, cells, slot) != 0
+pub fn Engine.render_async(e: Engine, u: pblood.contract.FrameU, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], slot: u64) -> bool needs { Native } {
+    Native.render_async(e.handle, u, cells, segs, slot) != 0
 }
 
-/// Waits for readback `slot` (0 or 1) and packs it into `dst` as `rgb48le` bytes (`w * h * 6`).
 pub fn Engine.readback_rgb48_wait(e: Engine, slot: u64, mut dst: [u8]) -> u64 needs { Native } {
     Native.readback_rgb48_wait(e.handle, slot, mut dst)
 }

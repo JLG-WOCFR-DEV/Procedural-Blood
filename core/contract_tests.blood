@@ -1,23 +1,27 @@
 namespace pblood.contract
 
-test "uniform and cell layouts are flat and 16-byte multiples" {
-    assert std.mem.size_of<FrameU>() == 176
+test "uniform, cell, and segment layouts are flat and 16-byte multiples" {
+    assert std.mem.size_of<FrameU>() == 192
     assert std.mem.size_of<CellInst>() == 32
+    assert std.mem.size_of<SegInst>() == 32
 }
 
-test "metal header declares both structs" {
+test "metal header declares all three structs" {
     let h = metal_header()
     assert h.contains("struct FrameU")
     assert h.contains("struct CellInst")
-    assert h.contains("static_assert(sizeof(FrameU) == 176")
+    assert h.contains("struct SegInst")
+    assert h.contains("static_assert(sizeof(FrameU) == 192")
 }
 
-test "ids and labels round-trip" {
+test "ids and labels round-trip for all 6 generators and 4 modes" {
     assert Mode.from_id(Mode.DarkField.id()) == .DarkField
     assert Mode.from_id(Mode.Dic.id()) == .Dic
     assert Mode.parse("dic") == .Some(.Dic)
-    assert Generator.from_id(Generator.Voronoi.id()) == .Voronoi
-    assert Generator.parse("voronoi") == .Some(.Voronoi)
+    for g in [Generator.Cells, .Laminar, .Voronoi, .Vogel, .Fern, .Venation] {
+        assert Generator.from_id(g.id()) == g
+        assert Generator.parse(g.label()) == .Some(g)
+    }
     assert DebugView.from_id(DebugView.FalseColor.id()) == .FalseColor
     assert Plane.all().len() == 4
 }

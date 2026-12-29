@@ -106,7 +106,7 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.Mode { m } => { s.mode_ov = m; s.dirty = true },
         Msg.Debug { d } => { s.debug_ov = d % 6; s.dirty = true },
         Msg.DebugNext => { s.debug_ov = (s.debug_ov + 1) % 6; s.dirty = true },
-        Msg.Gen => { s.gen_ov = (s.gen_ov + 1) % 3; s.dirty = true },
+        Msg.Gen => { s.gen_ov = (s.gen_ov + 1) % 7; s.dirty = true },
         Msg.Focus { d } => {
             let base = if s.focus_ov < 0.0 { s.focus } else { s.focus_ov }
             s.focus_ov = std.num.clamp(base + d, 0.0, 1.0)
@@ -208,7 +208,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, mut s: State, host: u64) -> bool needs { pblood.engine.Native } {
     let inp = pblood.shots.compose(film, s.frame, e.width, e.height, s.lut_size, pblood.assets.NOISE_SIZE, overrides(s))
-    if pblood.engine.Native.render(e.handle, inp.u, inp.cells) == 0 { return false }
+    if pblood.engine.Native.render(e.handle, inp.u, inp.cells, inp.segs) == 0 { return false }
     let _ = pblood.engine.Native.present(e.handle, host, SLOT.to_u64())
     s.timings = e.timings()
     s.shot = inp.cursor.shot

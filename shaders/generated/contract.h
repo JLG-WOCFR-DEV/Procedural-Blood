@@ -46,8 +46,12 @@ struct FrameU {
     float dic_angle;
     float chrom_ab;
     float motion_blur;
+    uint local_frame;
+    uint seg_count;
+    float sim_width;
+    float sim_height;
 };
-static_assert(sizeof(FrameU) == 176, "FrameU: size");
+static_assert(sizeof(FrameU) == 192, "FrameU: size");
 static_assert(alignof(FrameU) == 4, "FrameU: align");
 static_assert(__builtin_offsetof(FrameU, width) == 0, "FrameU.width: offset");
 static_assert(__builtin_offsetof(FrameU, height) == 4, "FrameU.height: offset");
@@ -93,6 +97,10 @@ static_assert(__builtin_offsetof(FrameU, debug_view) == 160, "FrameU.debug_view:
 static_assert(__builtin_offsetof(FrameU, dic_angle) == 164, "FrameU.dic_angle: offset");
 static_assert(__builtin_offsetof(FrameU, chrom_ab) == 168, "FrameU.chrom_ab: offset");
 static_assert(__builtin_offsetof(FrameU, motion_blur) == 172, "FrameU.motion_blur: offset");
+static_assert(__builtin_offsetof(FrameU, local_frame) == 176, "FrameU.local_frame: offset");
+static_assert(__builtin_offsetof(FrameU, seg_count) == 180, "FrameU.seg_count: offset");
+static_assert(__builtin_offsetof(FrameU, sim_width) == 184, "FrameU.sim_width: offset");
+static_assert(__builtin_offsetof(FrameU, sim_height) == 188, "FrameU.sim_height: offset");
 
 struct CellInst {
     float x;
@@ -114,4 +122,25 @@ static_assert(__builtin_offsetof(CellInst, phase) == 16, "CellInst.phase: offset
 static_assert(__builtin_offsetof(CellInst, nucleus) == 20, "CellInst.nucleus: offset");
 static_assert(__builtin_offsetof(CellInst, split) == 24, "CellInst.split: offset");
 static_assert(__builtin_offsetof(CellInst, axis) == 28, "CellInst.axis: offset");
+
+struct SegInst {
+    float ax;
+    float ay;
+    float bx;
+    float by;
+    float r0;
+    float r1;
+    float depth;
+    float kind;
+};
+static_assert(sizeof(SegInst) == 32, "SegInst: size");
+static_assert(alignof(SegInst) == 4, "SegInst: align");
+static_assert(__builtin_offsetof(SegInst, ax) == 0, "SegInst.ax: offset");
+static_assert(__builtin_offsetof(SegInst, ay) == 4, "SegInst.ay: offset");
+static_assert(__builtin_offsetof(SegInst, bx) == 8, "SegInst.bx: offset");
+static_assert(__builtin_offsetof(SegInst, by) == 12, "SegInst.by: offset");
+static_assert(__builtin_offsetof(SegInst, r0) == 16, "SegInst.r0: offset");
+static_assert(__builtin_offsetof(SegInst, r1) == 20, "SegInst.r1: offset");
+static_assert(__builtin_offsetof(SegInst, depth) == 24, "SegInst.depth: offset");
+static_assert(__builtin_offsetof(SegInst, kind) == 28, "SegInst.kind: offset");
 

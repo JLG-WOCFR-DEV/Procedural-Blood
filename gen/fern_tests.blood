@@ -1,0 +1,13 @@
+namespace pblood.gen.fern
+
+test "fern morphogenesis is deterministic and unrolls with t" {
+    let a = at(42, 0.5, 1.0, 1.0, 0.3)
+    let b = at(42, 0.5, 1.0, 1.0, 0.3)
+    assert a.len() == b.len() && a.len() > 120 && a.len() <= pblood.contract.MAX_SEGS
+    assert a[0].bx == b[0].bx && a[50].by == b[50].by
+    let later = at(42, 3.0, 1.0, 1.0, 0.3)
+    // Tip moves significantly as the clothoid unrolls from t=0.5 to t=3.0
+    let dx = (later[53].bx - a[53].bx).abs()
+    let dy = (later[53].by - a[53].by).abs()
+    assert dx + dy > 0.05
+}

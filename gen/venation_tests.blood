@@ -1,0 +1,10 @@
+namespace pblood.gen.venation
+
+test "space colonization builds a deterministic Murray-law vascular tree" {
+    let a = build_skeleton(77, 0.85, 1.0)
+    let b = build_skeleton(77, 0.85, 1.0)
+    assert a.len() == b.len() && a.len() > 80 && a.len() <= pblood.contract.MAX_SEGS
+    assert a[0].r0 >= a[a.len() - 1].r1
+    assert a[0].kind <= a[a.len() - 1].kind
+    assert a[10].bx == b[10].bx && a[10].r0 == b[10].r0
+}

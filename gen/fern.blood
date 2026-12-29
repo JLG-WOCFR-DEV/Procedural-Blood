@@ -1,0 +1,126 @@
+/// Generator 5 morphogenesis (Class A, pure in seed + t):
+/// Fractal fern crozier (Euler spiral / clothoid unrolling + L-system pinnae + backlit trichomes).
+/// Produces up to `MAX_SEGS` (512) capsule segments (`SegInst`) consumed by the 16x16 tiled GPU
+/// kernel `gen_fern`.
+namespace pblood.gen.fern
+
+/// Computes the fern crozier capsule segments at time `t` (seconds) for shot parameters.
+/// `kind` encodes: 0.0 = main rachis, 1.0 = L-system pinna, 2.0 = backlit trichome hair.
+pub fn at(seed: u32, t: f64, scale: f32, wobble: f32, flow: f32) -> Vec<pblood.contract.SegInst> {
+    let out: Vec<pblood.contract.SegInst> = Vec.with_capacity(384)
+    let tf = t.to_f32()
+    // Smooth unrolling progress over ~5 seconds (oscillates subtly if shot is longer)
+    let unfurl = motion.curve_window(timeline.sec(t), timeline.sec(0.1), timeline.sec(4.2), .CubicInOut)
+    let nz = noise.Noise { seed: seed ^ 0x51a7 }
+    let sway = nz.wiggle(0.28, 0.08 * wobble, 2, 0.5, t)
+
+    // 1) Main rachis (Euler spiral / clothoid backbone): 54 segments, framed cleanly across unfurl
+    let steps: u64 = 54
+    let ds = 0.020 * std.num.max(scale, 0.4)
+    let x: f32 = -0.36
+    let y: f32 = 0.38
+    // Starts pointing up-right and coils clockwise into a tight fiddlehead
+    let theta: f32 = -1.12 + sway * 0.5
+
+    // Keep rachis points + tangents to anchor L-system pinnae & trichomes
+    let rx: Vec<f32> = Vec.with_capacity(steps + 1)
+    let ry: Vec<f32> = Vec.with_capacity(steps + 1)
+    let rth: Vec<f32> = Vec.with_capacity(steps + 1)
+    let ru: Vec<f32> = Vec.with_capacity(steps + 1)
+    let rd: Vec<f32> = Vec.with_capacity(steps + 1)
+    let rr: Vec<f32> = Vec.with_capacity(steps + 1)
+
+    rx.push(x); ry.push(y); rth.push(theta); ru.push(0.0); rd.push(0.72); rr.push(0.022 * scale)
+
+    for i in 0..steps {
+        let u0 = i.to_f32() / steps.to_f32()
+        let u1 = (i + 1).to_f32() / steps.to_f32()
+        // Clothoid curvature kappa(s): straightens from base (u=0) toward tip (u=1) as unfurl rises
+        let coil_start = unfurl * 0.68
+        let coil = std.num.clamp((u1 - coil_start) / std.num.max(1.0 - coil_start, 0.12), 0.0, 1.0)
+        let kappa = 0.65 + (14.5 + 4.0 * flow) * coil * coil
+        let dth = ds * kappa + 0.012 * wobble * (tf * 0.7 + u1 * 6.0).sin()
+        theta = theta + dth
+        let nx = x + theta.cos() * ds
+        let ny = y + theta.sin() * ds
+
+        let r0 = (0.017 * (1.0 - 0.65 * u0) + 0.0028) * scale
+        let r1 = (0.017 * (1.0 - 0.65 * u1) + 0.0028) * scale
+        // Coiled fiddlehead sits closer to the focal plane than the stem base
+        let d0 = 0.72 - 0.44 * u0
+        let d1 = 0.72 - 0.44 * u1
+
+        out.push(pblood.contract.SegInst {
+            ax: x, ay: y, bx: nx, by: ny,
+            r0, r1, depth: 0.5 * (d0 + d1), kind: 0.0,
+        })
+        x = nx; y = ny
+        rx.push(x); ry.push(y); rth.push(theta); ru.push(u1); rd.push(d1); rr.push(r1)
+    }
+
+    // 2) L-system alternating pinnae (curling sub-fronds along both sides of the rachis)
+    let idx: u64 = 5
+    while idx < steps - 4 && out.len() + 12 < pblood.contract.MAX_SEGS {
+        let u = ru[idx]
+        let side: f32 = if (idx % 2) == 0 { 1.0 } else { -1.0 }
+        let jitter = (pblood.rng.hash01(seed, idx.to_u32(), 11) - 0.5) * 0.22
+        // Pinnae lengthen in the mid-frond and taper toward both base and crozier tip
+        let env = (u * 3.14159).sin()
+        let pin_len = (0.018 + 0.032 * env) * scale
+        // Staggered unfurling: lower pinnae open earlier than upper ones
+        let open = std.num.clamp((unfurl * 1.35 - u * 0.85) * 1.6, 0.0, 1.0)
+        let px = rx[idx]
+        let py = ry[idx]
+        let pth = rth[idx] + side * (1.05 - 0.35 * (1.0 - open)) + jitter
+        let pdepth = rd[idx] + side * 0.035
+
+        let psteps: u64 = 6
+        for k in 0..psteps {
+            if out.len() >= pblood.contract.MAX_SEGS { break }
+            let ku0 = k.to_f32() / psteps.to_f32()
+            let ku1 = (k + 1).to_f32() / psteps.to_f32()
+            // Secondary clothoid curl on each pinna tip
+            let pcurl = (1.0 - open * 0.72) * (0.45 + 1.8 * ku1 * ku1)
+            pth = pth + side * pcurl * 0.58 + 0.02 * wobble * (tf * 1.1 + idx.to_f32() + ku1 * 3.0).sin()
+            let seg_l = pin_len * (1.0 - 0.35 * ku0)
+            let qx = px + pth.cos() * seg_l
+            let qy = py + pth.sin() * seg_l
+            let pr0 = rr[idx] * (0.62 - 0.45 * ku0)
+            let pr1 = rr[idx] * (0.62 - 0.45 * ku1)
+            out.push(pblood.contract.SegInst {
+                ax: px, ay: py, bx: qx, by: qy,
+                r0: pr0, r1: pr1, depth: std.num.clamp(pdepth - 0.04 * ku1, 0.05, 0.95), kind: 1.0,
+            })
+            px = qx; py = qy
+        }
+        idx += 2
+    }
+
+    // 3) Backlit trichomes (fine translucent botanical hairs along the outer crozier & rachis)
+    let ti: u64 = 2
+    while ti < steps && out.len() + 2 < pblood.contract.MAX_SEGS {
+        for s_idx in 0..2u32 {
+            if out.len() >= pblood.contract.MAX_SEGS { break }
+            let side: f32 = if s_idx == 0 { 1.0 } else { -1.0 }
+            let h1 = pblood.rng.hash01(seed ^ 0x7711, ti.to_u32(), s_idx + 1)
+            let h2 = pblood.rng.hash01(seed ^ 0x7711, ti.to_u32(), s_idx + 5)
+            // Keep denser trichomes along the outer rim of the coiled crozier head
+            if h1 > 0.78 && ru[ti] < 0.55 { continue }
+            let ang = rth[ti] + side * (1.35 + (h2 - 0.5) * 0.7) + 0.05 * wobble * (tf * 1.5 + h1 * 6.28).sin()
+            let base_off = rr[ti] * 0.85
+            let ax = rx[ti] + (rth[ti] + side * 1.5708).cos() * base_off
+            let ay = ry[ti] + (rth[ti] + side * 1.5708).sin() * base_off
+            let hlen = (0.022 + 0.028 * h2) * scale * (0.65 + 0.55 * ru[ti])
+            let bx = ax + ang.cos() * hlen
+            let by = ay + ang.sin() * hlen
+            out.push(pblood.contract.SegInst {
+                ax, ay, bx, by,
+                r0: 0.0024 * scale, r1: 0.0007 * scale,
+                depth: std.num.clamp(rd[ti] - 0.02, 0.05, 0.95), kind: 2.0,
+            })
+        }
+        ti += 1
+    }
+
+    out
+}

@@ -185,7 +185,7 @@ priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Std
     for i in 0..a.frames {
         let f = a.first + (i * span) / a.frames
         let inp = pblood.shots.compose(film, f, e.width, e.height, lut_size, pblood.assets.NOISE_SIZE, pblood.shots.Overrides { debug_view: pblood.contract.DebugView.from_id(a.debug_view) })
-        let _ = pblood.engine.Native.render(e.handle, inp.u, inp.cells)
+        let _ = pblood.engine.Native.render(e.handle, inp.u, inp.cells, inp.segs)
         let tm = e.timings()
         rep.gpu_ms.push(tm.gpu_total)
         rep.gen_ms.push(tm.gen)

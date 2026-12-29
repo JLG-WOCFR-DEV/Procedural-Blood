@@ -68,13 +68,13 @@ avec 18 tests verts et 0 avertissement `blood lint`. L'audit du code et des rend
   - `g3` (`rg16f`) : vélocité écran (px/frame)
 - [x] Fenêtre native Metal `pkg/ui` zero-copy (`blood_mac_set_external_texture`), scrub frame par frame, HUD temps GPU/RAM.
 - [x] Vérification de déterminisme (`render --verify` en ordre inverse + cross-process BLAKE3).
-- [x] **Durcissement Phase 0 (M2)** :
+- [x] **Durcissement Phase 0 (M2/M3)** :
   - [x] Exécution unifiée sur **1 `MTLCommandBuffer`** + `MTLCounterSampleBuffer` (suppression du stall synchrone inter-passes).
   - [x] Double-buffering / ring asynchrone pour l'export (`render_async` + `readback_rgb48_wait`).
   - [x] Modes de précision explicites : `--strict` (`MTLMathModeSafe`, défaut partout) vs `--fast` (`MTLMathModeFast`).
-  - [x] Fichier de film déclaratif (`films/specimen_01.json`, `@derive(std.Json)`) + **hot-reload automatique** (shaders `.metal`, film `.json`, LUT `.cube`) sans fermer la fenêtre, avec swap atomique des pipelines.
+  - [x] Fichier de film déclaratif (`films/specimen_01.json`, `films/specimen_02_all6.json`, `@derive(std.Json)`) + **hot-reload automatique** (shaders `.metal`, film `.json`, LUT `.cube`) sans fermer la fenêtre, avec swap atomique des pipelines.
   - [x] Vues d'inspection G-Buffer dans le viewer (`F1` final, `F2` `g0` densité, `F3` `g1` normales/OPD, `F4` `g2` depth/CoC, `F5` `g3` vélocité, `F6` false-color / clipping).
-  - [ ] Registre dynamique multi-générateurs + allocation paresseuse du G-Buffer B et des textures ping-pong (M3/M4).
+  - [x] Registre multi-générateurs (6 générateurs + buffers `CellInst`/`SegInst`) + allocation paresseuse des textures ping-pong et du cache LRU 8 slots pour la Classe B ; G-Buffer B pour transitions à venir en M4.
 
 **Critères de sortie Phase 0** :
 - Hot-reload shader/film < 150 ms sans fermer la fenêtre.
@@ -111,22 +111,18 @@ Architecture en deux classes claires (ADN Houdini) pour garantir un scrub exact 
 - **Classe B — Morphogenèse itérative déterministe** : pas fixe `dt`, **checkpoints déterministes tous les $K$ frames** stockés dans un cache LRU borné (`pkg/cache`, GPU textures ou états Blood), rejoués depuis le dernier checkpoint ≤ `frame` pour un scrub exact et un `--verify` bit-exact (`Laminar Curl`, `Venation / Physarum`).
 
 1. [x] **Cellules / membranes translucides** (Classe A)
-   - *Livré (v2)* : binning spatial 16×16 en mémoire *threadgroup*, profondeur continue par cellule (fin des 4 tranches rigides), membranes double paroi (bicouche lipidique), noyaux + stippling, cellules héros avec mitose ressort en Blood (`gen/cells.blood`). **3,70 ms** en 1080p (`--fast`) / **6,17 ms** (`--strict`).
-2. [ ] **Flux laminaires et rubans** (Classe B)
-   - Advection *curl noise* 2D/3D (champ à divergence nulle) + feedback ping-pong HDR (`rgba16f` double buffer) + traînées de particules / rubans filamenteux.
-   - Checkpoints GPU toutes les 30 frames dans un cache LRU borné → scrub aléatoire exact et ré-exécution déterministe.
-3. [~] **Maillage cellulaire 3D** (Classe A)
-   - *Livré (v1 2.5D)* : Voronoi `F2 - F1` deux octaves, passe hauteur + normales + éclairage rasant GGX sur plan incliné.
-   - *À compléter (v2 3D)* : véritable **Voronoi 3D** (tranches volumétriques / raymarch court 8–16 pas ou empilement de travées trabéculaires) avec parallaxe réelle au *push-in*, épaisseur optique intégrée (OPD) et diffusion sous-surfacique (*subsurface approximation*).
-4. [ ] **Phyllotaxie de Vogel → tourbillon double spirale** (Classe A)
-   - Primordia placés en Blood/GPU selon l'angle d'or ($137{,}507764^\circ$, $\theta_n = n \cdot \varphi$, $r_n = c\sqrt{n}$), morphing continu vers spirales logarithmiques contra-rotatives (nombres de Fibonacci 13/21/34), modulation de taille/profondeur/OPD par ondes radiales.
-   - Rendu via tuiles 16×16 ou instancing GPU (jusqu'à 8 000–32 000 primordia à 60 fps).
-5. [ ] **Crosse de fougère fractale** (Classe A)
-   - Colonne vertébrale en **spirale d'Euler / clothoïde** (intégrales de Fresnel) déroulée en fonction de `t`, ramifications récursives (L-system paramétrique calculé en Blood), folioles et **trichomes** (poils translucides rétro-éclairés magnifiques en Dark Field / Phase Contrast).
-   - Évaluation GPU par segments SDF / capsules binnés par tuiles 16×16.
-6. [ ] **Nervation de feuille (*Space Colonization*, Runions 2005) → croissance ramifiée lumineuse (*Physarum* / DLA)** (Classe B)
-   - Phase de croissance vasculaire en Blood sur `pkg/graph` (attracteurs auxine, bifurcation, loi de Murray $r_p^3 = r_1^3 + r_2^3$ pour l'épaisseur des veines) avec checkpoints de graphe tous les $K$ pas.
-   - Couplage / morphing vers un réseau **Physarum** (agents + carte de phéromone `r16f` diffusion/décroissance en compute Metal) ou **DLA** lumineux, injecté dans `g0..g3` (OPD + émission bioluminescente + vélocité de flux dans les vaisseaux).
+   - *Livré (v2)* : binning spatial 16×16 en mémoire *threadgroup*, profondeur continue par cellule, membranes double paroi (bicouche lipidique), noyaux + stippling, cellules héros avec mitose ressort en Blood (`gen/cells.blood`). **5,69 ms `gen` / 9,01 ms total** (106,3 fps strict 1080p).
+2. [x] **Flux laminaires et rubans** (Classe B)
+   - *Livré* : advection *curl noise* 2D à divergence nulle + backtrace semi-Lagrangien RK2 + feedback ping-pong HDR (`rgba16f`) + micro-filaments analytiques 4K.
+   - Checkpoints GPU tous les 30 frames dans un cache LRU 8 slots (alloué paresseusement, plafonné à 1080p) → **3,82 ms `gen` / 9,81 ms total** (98,2 fps séquentiel) et `--verify` ordre inverse **bit-exact** !
+3. [x] **Maillage cellulaire 3D** (Classe A)
+   - *Livré (v2 3D)* : véritable **Voronoi 3D volumétrique** (`F2 - F1` + normale bissectrice analytique `normalize(r2 - r1)` en une seule passe) sur 3 tranches trabéculaires avec parallaxe réelle, transmittance Beer-Lambert et éclairage rasant **GGX** → **11,85 ms `gen` / 15,22 ms total** (64,1 fps strict 1080p).
+4. [x] **Phyllotaxie de Vogel → tourbillon double spirale** (Classe A)
+   - *Livré* : angle d'or ($137{,}507764^\circ$) évalué en **$O(1)$ sans couture** par inversion de Jacobien 2×2 sur base de Fibonacci `(fa, fb)` + morphing continu vers spirales logarithmiques contra-rotatives (13/21) et dôme de profondeur méristématique → **1,20 ms `gen` / 4,53 ms total** (**204,0 fps** strict 1080p !).
+5. [x] **Crosse de fougère fractale** (Classe A)
+   - *Livré* : morphogenèse Blood (`gen/fern.blood`) en **spirale d'Euler / clothoïde** déroulée + pennes L-system secondaires + **trichomes** rétro-éclairés, rendus en GPU par capsules binnées en tuiles 16×16 → **2,02 ms `gen` / 5,40 ms total** (**173,1 fps** strict 1080p !).
+6. [x] **Nervation de feuille (*Space Colonization*, Runions 2005) → croissance ramifiée lumineuse (*Physarum* / DLA)** (Classe B)
+   - *Livré* : croissance vasculaire déterministe en Blood (`gen/venation.blood`, attracteurs auxine + **loi de Murray** $r_p^3 = \sum r_c^3$) couplée à un champ de phéromone/bioluminescence **Physarum / DLA** en compute Metal tuilé 16×16 avec checkpoints LRU 30 frames → **4,37 ms `gen` / 9,31 ms total** (83,7 fps strict 1080p) et `--verify` ordre inverse **bit-exact** !
 
 **Critères de sortie Phase 2** :
 - Chacun des 6 générateurs passe `render --verify` (y compris les générateurs Classe B avec sauts arrière/aléatoires).
@@ -212,7 +208,7 @@ Plutôt que d'exécuter les phases strictement en cascade (ce qui retarderait le
 |---|---|---|
 | **M1 (fait)** | Socle déterministe, optique v1, Cellules v1 + Voronoi 2.5D, viewer, PNG16 | Preuve end-to-end sur M4 |
 | **M2 (fait)** | 1 CB + `MTLCounterSampleBuffer`, `--strict`/`--fast`, pyramide OPD/halation + DoF near/far + cat-eye + DIC + `g3` motion blur + chrom_ab, tile-culling `gen_cells`, pipe FFmpeg ProRes 4444 / HEVC 10-bit / H.264 double-bufférisé, `film.json` + hot-reload live + vues debug G-Buffer | **113,7 fps** GPU 1080p (`--fast`), **87,0 fps** (`--strict`), ProRes 4444 720 frames en **10,1 s** (6× plus rapide, 0 temp PNG) |
-| **M3 — Simulations & 6 générateurs** | Flux laminaires (*curl noise* + ping-pong + cache checkpoints LRU), Voronoi 3D volumétrique, Vogel phyllotaxie, Fougère clothoïde + trichomes, Nervation *Space Colonization* + *Physarum* | Palette organique complète (6/6 générateurs), tous testés `--verify` |
+| **M3 (fait)** | Les 6 générateurs organiques complets : Flux laminaires (*curl* RK2 + ping-pong + LRU 8 checkpoints), Voronoi 3D volumétrique GGX, Vogel $O(1)$ Jacobien Fibonacci, Fougère clothoïde + L-system + trichomes, Nervation *Space Colonization* (Murray) + *Physarum* ; vitrine 1 080 frames (`specimen_02_all6.json`) | 6/6 générateurs > 64 fps en 1080p `--strict` (jusqu'à 204 fps sur Vogel), 1 080 f exportées en 12,8 s, `--verify` bit-exact sur Classe A & Classe B |
 | **M4 — Langage filmique & Audio** | Transitions G-Buffer A/B (4 types), champs façon Cavalry, flou de mouvement `g3`, audio FFT déterministe, incrustations scientifiques `pkg/svg` + LUT par plan | Permet de monter de vrais films de lancement complets |
 | **M5 — Agent-Native (MCP) & Mastering** | Serveur `pblood mcp` (`pkg/mcp.stdio`), export EXR/FFV1/AOV, presets `proxy`/`review`/`master`, film vitrine 4K60 complet (`launch_01`) | Pilotage complet par agent + qualité studio |
 | **M6 — Éditeur nodal** | DAG d'opérateurs sérialisable (`pkg/graph`) + éditeur nodal léger dans `pkg/ui` | Extensibilité libre façon TouchDesigner/TiXL |
@@ -220,6 +216,17 @@ Plutôt que d'exécuter les phases strictement en cascade (ce qui retarderait le
 ---
 
 ## 5. Budgets de performance & mesures (Mac mini M4, macOS, Metal)
+
+### Mesures réelles — Jalon M3 (6 générateurs organiques, 1080p `--strict` / `MTLMathModeSafe` sur M4)
+| Générateur | Classe | `gen` (p50) | GPU total (p50) | Débit 1080p strict | Déterminisme `--verify` |
+|---|---|---|---|---|---|
+| 0 · `cells` (tuilé 16×16 + mitose) | A | 5,69 ms | **9,01 ms** | **106,3 fps** | bit-exact |
+| 1 · `laminar` (*curl* RK2 + ping-pong) | B | 3,82 ms | **9,81 ms** | **98,2 fps** | **bit-exact** (checkpoints 0/30/60) |
+| 2 · `voronoi` (3D volumétrique + GGX) | A | 11,85 ms | **15,22 ms** | **64,1 fps** | bit-exact |
+| 3 · `vogel` ($O(1)$ Jacobien Fibonacci) | A | 1,20 ms | **4,53 ms** | **204,0 fps** | bit-exact |
+| 4 · `fern` (clothoïde + L-system + trichomes) | A | 2,02 ms | **5,40 ms** | **173,1 fps** | bit-exact |
+| 5 · `venation` (Space Colonization + Physarum) | B | 4,37 ms | **9,31 ms** | **83,7 fps** | **bit-exact** (checkpoints 0/30/60) |
+| **Vitrine 1 080 f (`specimen_02_all6.json`, HEVC 10-bit HW)** | A+B | 4,48 ms | **10,86 ms** | **84,7 fps** (12,75 s total, RSS 69 MiB, GPU 360 MiB) | **100 % bit-exact** |
 
 ### Mesures réelles — Jalon M2 (Mac mini M4, macOS, Blood 0.0.26, Metal)
 | Mesure | 1080p (`--strict` / `Safe`) | 1080p (`--fast`) | 4K UHD (`--strict`) |

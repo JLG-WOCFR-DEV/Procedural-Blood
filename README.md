@@ -3,25 +3,25 @@
 Native engine for procedural animation and organic launch films, in the style of microscopy and scientific film stock.
 It is written in [Blood](https://github.com/anomalyco/blood) and renders through Metal on Apple Silicon.
 
-![contact sheet](docs/contact_sheet.jpg)
+![all 6 organic generators](docs/contact_sheet_all6.jpg)
 
 ## Quick start
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 21 tests: contract, clock, LUT, blue noise, cells, shots, JSON, CLI, viewer
+blood test                                   # 23 tests: contract, clock, LUT, blue noise, cells, fern, venation, shots, JSON, CLI, viewer
 blood build pblood.main -o build/pblood      # ~7 s, 2.4 MB binary
 
-# Interactive Metal window (live hot-reload on shaders/pblood.metal, film JSON, and .cube LUT)
-./build/pblood --film films/specimen_01.json
+# Interactive Metal window (all 6 generators, live hot-reload on shaders/pblood.metal, film JSON, .cube LUT)
+./build/pblood --film films/specimen_02_all6.json
 
 # Direct pipelined FFmpeg exports (double-buffered GPU readback, zero temp PNGs)
-./build/pblood render --film films/specimen_01.json --format prores --strict     # ProRes 4444 12-bit HW (~71 fps @ 1080p)
-./build/pblood render --film films/specimen_01.json --format hevc --strict       # HEVC 10-bit HW (~80 fps @ 1080p)
-./build/pblood render --film films/specimen_01.json --format h264 --strict       # H.264 CRF 14 (~25 fps @ 1080p)
-./build/pblood render --preset master --film films/specimen_01.json              # 4K60 ProRes 4444 --strict --verify
-./build/pblood render --preset proxy  --film films/specimen_01.json              # 720p H.264 --fast
-./build/pblood render --to 59 --format prores --strict --verify                  # reverse-order determinism check
+./build/pblood render --film films/specimen_02_all6.json --format prores --strict  # ProRes 4444 12-bit HW
+./build/pblood render --film films/specimen_02_all6.json --format hevc --strict    # HEVC 10-bit HW (~85 fps @ 1080p)
+./build/pblood render --film films/specimen_02_all6.json --format h264 --strict    # H.264 CRF 14
+./build/pblood render --preset master --film films/specimen_02_all6.json           # 4K60 ProRes 4444 --strict --verify
+./build/pblood render --preset proxy  --film films/specimen_02_all6.json           # 720p H.264 --fast
+./build/pblood render --film films/specimen_02_all6.json --from 180 --to 245 --format hevc --strict --verify
 
 # Benchmarks & asset generation
 ./build/pblood bench --film films/specimen_01.json --size 1920x1080 --strict     # --strict (Safe) or --fast
@@ -75,9 +75,9 @@ viewer  ui.app.Runner, HUD, scrub, live hot-reload
 | `core/contract.blood` | `FrameU` / `CellInst` / `Mode` / `DebugView` / G-buffer planes, MSL header generation |
 | `core/clock.blood`, `core/rng.blood` | deterministic clock, integer hashes (identical to the shader's `pcg`) |
 | `optics/look.blood`, `optics/lut.blood`, `optics/bluenoise.blood` | optical parameters, petrol/emerald 3D LUT, void-and-cluster blue noise |
-| `gen/cells.blood` | morphogenesis of hero cells (noise drift, mitosis spring) |
+| `gen/cells.blood`, `gen/fern.blood`, `gen/venation.blood` | Blood morphogenesis: hero mitosis cells, clothoid/L-system fern + trichomes, Runions Space Colonization + Murray's Law veins |
 | `shots/film.blood`, `shots/spec.blood`, `shots/compose.blood` | film, JSON spec, cuts, rack focus, pure frame composition |
-| `films/specimen_01.json` | declarative 3-shot reference film (Phase cells, DarkField cells, DIC Voronoi) |
+| `films/specimen_01.json`, `films/specimen_02_all6.json` | declarative reference films (3-shot baseline + 6-generator 18 s showcase) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/stats.blood` | pipelined FFmpeg ProRes/HEVC/H.264 export, PNG16, BLAKE3 `--verify`, p50/p95 |
 | `app/viewer.blood` | `pkg/ui` window, HUD, scrub, G-buffer debug views, live hot-reload |

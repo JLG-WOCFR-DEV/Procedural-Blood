@@ -77,7 +77,7 @@ priv fn push_timings(e: pblood.engine.Engine, mut rep: Report) needs { pblood.en
 /// Renders `frame` and returns its PNG bytes.
 pub fn render_png(e: pblood.engine.Engine, film: pblood.shots.Film, frame: u64, lut_size: u64, mut rep: Report) -> Vec<u8> needs { pblood.engine.Native } fails { image.Error } {
     let inp = pblood.shots.compose(film, frame, e.width, e.height, lut_size, pblood.assets.NOISE_SIZE, pblood.shots.Overrides {})
-    let _ = pblood.engine.Native.render(e.handle, inp.u, inp.cells)
+    let _ = pblood.engine.Native.render(e.handle, inp.u, inp.cells, inp.segs)
     push_timings(e, mut rep)
     let t0 = std.perf.now_ns()
     let px = e.readback()
@@ -178,7 +178,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) 
 
     // Prime slot 0 with the first frame
     let first_inp = pblood.shots.compose(film, o.first, e.width, e.height, o.lut_size, pblood.assets.NOISE_SIZE, pblood.shots.Overrides {})
-    if !e.render_async(first_inp.u, first_inp.cells, 0) {
+    if !e.render_async(first_inp.u, first_inp.cells, first_inp.segs, 0) {
         child.abort()
         fail ExportError { msg: "GPU render_async failed on frame ${o.first}" }
     }
@@ -189,7 +189,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) 
         let prev = (i - 1) % 2
         // Submit frame f on GPU while we read back and pipe frame f-1 on CPU
         let inp = pblood.shots.compose(film, f, e.width, e.height, o.lut_size, pblood.assets.NOISE_SIZE, pblood.shots.Overrides {})
-        if !e.render_async(inp.u, inp.cells, cur) {
+        if !e.render_async(inp.u, inp.cells, inp.segs, cur) {
             child.abort()
             fail ExportError { msg: "GPU render_async failed on frame $f" }
         }
@@ -238,7 +238,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, o: Options) 
         while f > o.first {
             f -= 1
             let inp = pblood.shots.compose(film, f, e.width, e.height, o.lut_size, pblood.assets.NOISE_SIZE, pblood.shots.Overrides {})
-            if !e.render_async(inp.u, inp.cells, 0) { fail ExportError { msg: "verify render failed at $f" } }
+            if !e.render_async(inp.u, inp.cells, inp.segs, 0) { fail ExportError { msg: "verify render failed at $f" } }
             let _ = e.readback_rgb48_wait(0, mut raw.items.slice_mut(0, frame_bytes))
             let hx = std.text.to_hex(std.hash.blake3(raw).to_vec())
             if hx != hashes[f - o.first] { rep.mismatches += 1 }

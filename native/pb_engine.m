@@ -1,19 +1,18 @@
-// Procedural-Blood native Metal engine v2 (macOS / Apple Silicon).
+// Procedural-Blood native Metal engine v3 (macOS / Apple Silicon).
 //
-// Blood owns every decision (clock, shots, optics, LUT, blue noise, hero cells, export);
-// this file owns GPU resources, compiles shaders with the Blood-generated contract header,
-// and executes the single-command-buffer pass graph with MTLCounterSampleBuffer GPU timings:
+// Supports all 6 organic generators:
+//   0: gen_cells    (Class A, 16x16 tiled translucent cells + hero mitosis)
+//   1: gen_laminar  (Class B, curl-noise advection + ping-pong HDR feedback + LRU checkpoints)
+//   2: gen_voronoi  (Class A, 3D volumetric trabecular Voronoi F2-F1 + GGX grazing light)
+//   3: gen_vogel    (Class A, O(1) Fibonacci-lattice Vogel phyllotaxis -> double-spiral vortex)
+//   4: gen_fern     (Class A, 16x16 tiled clothoid/L-system fern crozier + backlit trichomes)
+//   5: gen_venation (Class B, Space Colonization vascular skeleton + Physarum/DLA feedback + LRU checkpoints)
 //
-//   Pass 0 (gen):      gen_cells (16x16 tiled) | voro_field + gen_voronoi -> G-buffer (g0..g3)
-//   Pass 1 (optics):   opd_down + opd_blur (1/4) -> optics (bright/phase/dark/DIC) -> scene
-//   Pass 2 (dof):      dof_pre (1/2) -> dof_blur (1/2 near/far) -> dof_comp (+ g3 motion blur)
-//   Pass 3 (halation): hal_down (1/4) + hal_blur + hal_down8 (1/8) + hal_blur
-//   Pass 4 (finish):   chrom_ab, halation, ACES, 3D LUT, vignette, grain, debug views -> disp/export
-//
-// Supports:
-//   - Explicit strict (MTLMathModeSafe) vs fast (MTLMathModeFast) shader compilation
-//   - Atomic shader hot-reload (keeps previous valid pipelines on compile error)
-//   - Double-buffered async export readback (GPU renders slot N+1 while CPU pipes slot N to FFmpeg)
+// Class B deterministic scrubbing:
+//   Maintains a lazy-allocated ping-pong simulation pair (sim_a/sim_b, capped at 1920x1080) and
+//   an 8-slot LRU checkpoint cache saved every PB_CKPT_STRIDE (30) frames. Any random or reverse
+//   frame request restores the nearest checkpoint <= local_frame and deterministically replays
+//   the remaining <= 29 steps inside the same single MTLCommandBuffer.
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -21,7 +20,6 @@
 #include <string.h>
 #include <mach/mach.h>
 
-// pkg/ui (shell_mac.m): binds an id<MTLTexture> to external image slot `slot` of window `host`.
 extern uint64_t blood_mac_set_external_texture(uint64_t host, uint64_t slot, uint64_t kind, uint64_t object, uint64_t flags);
 
 static const char kShaderSource[] = {
@@ -31,22 +29,41 @@ static const char kShaderSource[] = {
 
 enum { PB_PASS_GEN, PB_PASS_OPTICS, PB_PASS_DOF, PB_PASS_HAL, PB_PASS_FINISH, PB_PASS_COUNT };
 enum {
+    PB_GEN_CELLS = 0,
+    PB_GEN_LAMINAR = 1,
+    PB_GEN_VORONOI = 2,
+    PB_GEN_VOGEL = 3,
+    PB_GEN_FERN = 4,
+    PB_GEN_VENATION = 5,
+    PB_GEN_COUNT = 6,
     PB_DISPLAY_RING = 3,
     PB_READBACK_SLOTS = 2,
     PB_MAX_ENGINES = 4,
     PB_MAX_CELLS = 64,
-    PB_UNIFORM_BYTES = 176,
-    PB_CELL_BYTES = 32
+    PB_MAX_SEGS = 512,
+    PB_UNIFORM_BYTES = 192,
+    PB_CELL_BYTES = 32,
+    PB_SEG_BYTES = 32,
+    PB_CKPT_SLOTS = 8,
+    PB_CKPT_STRIDE = 30
 };
 
 typedef struct {
-    id<MTLComputePipelineState> gen[2];
-    id<MTLComputePipelineState> voro_field;
+    id<MTLComputePipelineState> gen[PB_GEN_COUNT];
+    id<MTLComputePipelineState> sim_laminar_step;
+    id<MTLComputePipelineState> sim_venation_step;
     id<MTLComputePipelineState> opd_down, opd_blur, optics;
     id<MTLComputePipelineState> dof_pre, dof_blur, dof_comp;
     id<MTLComputePipelineState> hal_down, hal_down8, hal_blur;
     id<MTLComputePipelineState> finish;
 } PbPipelines;
+
+typedef struct {
+    uint64_t key;
+    uint32_t frame;
+    uint64_t lru_tick;
+    bool valid;
+} PbCkptMeta;
 
 @interface PbEngine : NSObject {
 @public
@@ -55,7 +72,6 @@ typedef struct {
     id<MTLCounterSampleBuffer> counters;
     PbPipelines p;
     id<MTLTexture> g[4];
-    id<MTLTexture> field;
     id<MTLTexture> opd_a, opd_b;
     id<MTLTexture> scene;
     id<MTLTexture> dof_in, dof_near, dof_far, dofc;
@@ -64,8 +80,19 @@ typedef struct {
     id<MTLTexture> disp[PB_DISPLAY_RING];
     id<MTLTexture> lut, blue;
     id<MTLBuffer> cells[PB_READBACK_SLOTS];
+    id<MTLBuffer> segs[PB_READBACK_SLOTS];
     id<MTLBuffer> readback[PB_READBACK_SLOTS];
     id<MTLCommandBuffer> pending_cb[PB_READBACK_SLOTS];
+    // Lazy-allocated Class B simulation state + deterministic LRU checkpoint cache
+    uint32_t sim_w, sim_h;
+    id<MTLTexture> sim_a, sim_b;
+    id<MTLTexture> ckpt_tex[PB_CKPT_SLOTS];
+    PbCkptMeta ckpt_meta[PB_CKPT_SLOTS];
+    uint64_t sim_cur_key;
+    uint32_t sim_cur_frame;
+    bool sim_cur_valid;
+    uint64_t sim_lru_clock;
+
     uint32_t width, height, ring;
     uint32_t last_disp;
     double pass_ms[PB_PASS_COUNT];
@@ -126,9 +153,14 @@ static bool build_pipelines(id<MTLDevice> dev, const uint8_t *header, size_t hea
     if (!lib) return false;
 
     PbPipelines tmp = {0};
-    if (!(tmp.gen[0] = make_pipe(dev, lib, @"gen_cells", err))) return false;
-    if (!(tmp.gen[1] = make_pipe(dev, lib, @"gen_voronoi", err))) return false;
-    if (!(tmp.voro_field = make_pipe(dev, lib, @"voro_field", err))) return false;
+    if (!(tmp.gen[PB_GEN_CELLS] = make_pipe(dev, lib, @"gen_cells", err))) return false;
+    if (!(tmp.gen[PB_GEN_LAMINAR] = make_pipe(dev, lib, @"gen_laminar", err))) return false;
+    if (!(tmp.gen[PB_GEN_VORONOI] = make_pipe(dev, lib, @"gen_voronoi", err))) return false;
+    if (!(tmp.gen[PB_GEN_VOGEL] = make_pipe(dev, lib, @"gen_vogel", err))) return false;
+    if (!(tmp.gen[PB_GEN_FERN] = make_pipe(dev, lib, @"gen_fern", err))) return false;
+    if (!(tmp.gen[PB_GEN_VENATION] = make_pipe(dev, lib, @"gen_venation", err))) return false;
+    if (!(tmp.sim_laminar_step = make_pipe(dev, lib, @"sim_laminar_step", err))) return false;
+    if (!(tmp.sim_venation_step = make_pipe(dev, lib, @"sim_venation_step", err))) return false;
     if (!(tmp.opd_down = make_pipe(dev, lib, @"opd_down", err))) return false;
     if (!(tmp.opd_blur = make_pipe(dev, lib, @"opd_blur", err))) return false;
     if (!(tmp.optics = make_pipe(dev, lib, @"optics", err))) return false;
@@ -171,7 +203,6 @@ static bool alloc_targets(PbEngine *e, uint32_t w, uint32_t h) {
     e->g[1] = make_tex(d, MTLPixelFormatRGBA16Float, w, h, rw, MTLStorageModePrivate);
     e->g[2] = make_tex(d, MTLPixelFormatRGBA16Float, w, h, rw, MTLStorageModePrivate);
     e->g[3] = make_tex(d, MTLPixelFormatRG16Float, w, h, rw, MTLStorageModePrivate);
-    e->field = make_tex(d, MTLPixelFormatRG32Float, w, h, rw, MTLStorageModePrivate);
 
     e->opd_a = make_tex(d, MTLPixelFormatRG16Float, qw, qh, rw, MTLStorageModePrivate);
     e->opd_b = make_tex(d, MTLPixelFormatRG16Float, qw, qh, rw, MTLStorageModePrivate);
@@ -193,17 +224,85 @@ static bool alloc_targets(PbEngine *e, uint32_t w, uint32_t h) {
     }
     for (int i = 0; i < PB_READBACK_SLOTS; i++) {
         e->cells[i] = [d newBufferWithLength:PB_MAX_CELLS * PB_CELL_BYTES options:MTLResourceStorageModeShared];
+        e->segs[i] = [d newBufferWithLength:PB_MAX_SEGS * PB_SEG_BYTES options:MTLResourceStorageModeShared];
         e->readback[i] = [d newBufferWithLength:(NSUInteger)w * h * 8u options:MTLResourceStorageModeShared];
     }
     e->width = w;
     e->height = h;
-    bool ok = e->field && e->g[0] && e->g[1] && e->g[2] && e->g[3]
+    bool ok = e->g[0] && e->g[1] && e->g[2] && e->g[3]
         && e->opd_a && e->opd_b && e->scene
         && e->dof_in && e->dof_near && e->dof_far && e->dofc
         && e->hal_a && e->hal_b && e->hal_8a && e->hal_8b && e->exportt;
     for (int i = 0; i < PB_DISPLAY_RING; i++) ok = ok && e->disp[i];
-    for (int i = 0; i < PB_READBACK_SLOTS; i++) ok = ok && e->cells[i] && e->readback[i];
+    for (int i = 0; i < PB_READBACK_SLOTS; i++) ok = ok && e->cells[i] && e->segs[i] && e->readback[i];
     return ok;
+}
+
+static bool ensure_sim_targets(PbEngine *e) {
+    if (e->sim_a) return true;
+    // Cap simulation ping-pong grid at 1920x1080 (native 1:1 at 1080p, 1/2-res at 4K -> bounded VRAM)
+    uint32_t sw = e->width, sh = e->height;
+    while (sw > 1920 || sh > 1080) { sw = (sw + 1) / 2; sh = (sh + 1) / 2; }
+    MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    e->sim_a = make_tex(e->device, MTLPixelFormatRGBA16Float, sw, sh, rw, MTLStorageModePrivate);
+    e->sim_b = make_tex(e->device, MTLPixelFormatRGBA16Float, sw, sh, rw, MTLStorageModePrivate);
+    for (int i = 0; i < PB_CKPT_SLOTS; i++) {
+        e->ckpt_tex[i] = make_tex(e->device, MTLPixelFormatRGBA16Float, sw, sh, rw, MTLStorageModePrivate);
+        e->ckpt_meta[i].valid = false;
+    }
+    e->sim_w = sw;
+    e->sim_h = sh;
+    e->sim_cur_valid = false;
+    bool ok = e->sim_a && e->sim_b;
+    for (int i = 0; i < PB_CKPT_SLOTS; i++) ok = ok && e->ckpt_tex[i];
+    return ok;
+}
+
+static void invalidate_sim_cache(PbEngine *e) {
+    e->sim_cur_valid = false;
+    for (int i = 0; i < PB_CKPT_SLOTS; i++) e->ckpt_meta[i].valid = false;
+}
+
+// Hash only the simulation-defining fields of FrameU (gen_kind, fps, seed, density, scale, wobble, flow, seg_count)
+static uint64_t sim_key_of(const uint8_t *u) {
+    uint64_t h = 14695981039346656037ULL;
+    // Offsets in FrameU (see core/contract.blood):
+    // fps@28, seed@32, gen_kind@36, density@144, scale@148, wobble@152, flow@156, seg_count@180
+    const size_t offs[8] = {28, 32, 36, 144, 148, 152, 156, 180};
+    for (int i = 0; i < 8; i++) {
+        uint32_t v = 0;
+        memcpy(&v, u + offs[i], 4);
+        h ^= (uint64_t)v;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static void blit_tex(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst) {
+    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+    [b copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+            sourceSize:MTLSizeMake(src.width, src.height, 1)
+             toTexture:dst destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [b endEncoding];
+}
+
+static void save_ckpt(PbEngine *e, id<MTLCommandBuffer> cb, uint64_t key, uint32_t frame) {
+    int victim = -1;
+    uint64_t best_tick = UINT64_MAX;
+    for (int i = 0; i < PB_CKPT_SLOTS; i++) {
+        if (e->ckpt_meta[i].valid && e->ckpt_meta[i].key == key && e->ckpt_meta[i].frame == frame) {
+            e->ckpt_meta[i].lru_tick = ++e->sim_lru_clock;
+            return;
+        }
+        if (!e->ckpt_meta[i].valid) { victim = i; break; }
+        if (e->ckpt_meta[i].lru_tick < best_tick) { best_tick = e->ckpt_meta[i].lru_tick; victim = i; }
+    }
+    if (victim < 0) victim = 0;
+    blit_tex(cb, e->sim_a, e->ckpt_tex[victim]);
+    e->ckpt_meta[victim].key = key;
+    e->ckpt_meta[victim].frame = frame;
+    e->ckpt_meta[victim].lru_tick = ++e->sim_lru_clock;
+    e->ckpt_meta[victim].valid = true;
 }
 
 uint64_t pb_engine_create(uint64_t w, uint64_t h, const uint8_t *header, size_t header_len,
@@ -245,6 +344,7 @@ uint64_t pb_engine_reload(uint64_t h, const uint8_t *header, size_t header_len,
             return 0;
         }
         e->p = next;
+        invalidate_sim_cache(e);
         return 1;
     }
 }
@@ -363,17 +463,113 @@ static void update_timings(PbEngine *e, id<MTLCommandBuffer> cb, uint32_t cslot)
     }
 }
 
-// Encodes the full 5-pass graph into one single MTLCommandBuffer.
-// When `blit_slot >= 0`, appends a GPU->shared blit of `exportt` into `readback[blit_slot]`.
-static id<MTLCommandBuffer> encode_frame(PbEngine *e, const uint8_t *u, const uint8_t *cells,
-                                         size_t cell_count, int blit_slot) {
-    uint32_t cslot = (blit_slot >= 0) ? (uint32_t)(blit_slot % PB_READBACK_SLOTS) : 0u;
-    size_t u_len = PB_UNIFORM_BYTES;
-    size_t cells_len = cell_count * PB_CELL_BYTES;
-    if (cells_len) memcpy(e->cells[cslot].contents, cells, cells_len);
+// Advances the deterministic Class B simulation (`Laminar` or `Venation`) so `e->sim_a` holds
+// the exact bit-identical state for `(key, target_frame)` using LRU checkpoints every 30 frames.
+static void advance_class_b(PbEngine *e, id<MTLCommandBuffer> cb, uint32_t gen_kind,
+                            const uint8_t *u_in, uint32_t cslot) {
+    uint64_t key = sim_key_of(u_in);
+    uint32_t target = 0, fps = 60;
+    memcpy(&target, u_in + 176, 4); // local_frame
+    memcpy(&fps, u_in + 28, 4);     // fps
+    if (fps == 0) fps = 60;
 
+    if (e->sim_cur_valid && e->sim_cur_key == key && e->sim_cur_frame == target) {
+        return;
+    }
+
+    uint32_t start_step = 0;
+    bool need_init = true;
+
+    if (e->sim_cur_valid && e->sim_cur_key == key && e->sim_cur_frame < target) {
+        // Can continue directly from current state unless a closer checkpoint exists
+        start_step = e->sim_cur_frame + 1;
+        need_init = false;
+    }
+
+    // Check if an LRU checkpoint is closer to `target` (or required when scrubbing backward)
+    int best_ckpt = -1;
+    uint32_t best_frame = 0;
+    for (int i = 0; i < PB_CKPT_SLOTS; i++) {
+        if (e->ckpt_meta[i].valid && e->ckpt_meta[i].key == key && e->ckpt_meta[i].frame <= target) {
+            if (best_ckpt < 0 || e->ckpt_meta[i].frame > best_frame) {
+                best_ckpt = i;
+                best_frame = e->ckpt_meta[i].frame;
+            }
+        }
+    }
+    if (best_ckpt >= 0 && (need_init || best_frame > e->sim_cur_frame)) {
+        blit_tex(cb, e->ckpt_tex[best_ckpt], e->sim_a);
+        e->ckpt_meta[best_ckpt].lru_tick = ++e->sim_lru_clock;
+        start_step = best_frame + 1;
+        need_init = false;
+    }
+
+    id<MTLComputePipelineState> step_ps = (gen_kind == PB_GEN_LAMINAR) ? e->p.sim_laminar_step : e->p.sim_venation_step;
+    uint8_t step_u[PB_UNIFORM_BYTES];
+    memcpy(step_u, u_in, PB_UNIFORM_BYTES);
+    float swf = (float)e->sim_w, shf = (float)e->sim_h;
+    memcpy(step_u + 184, &swf, 4); // sim_width
+    memcpy(step_u + 188, &shf, 4); // sim_height
+
+    uint32_t s_begin = need_init ? 0u : start_step;
+    for (uint32_t s = s_begin; s <= target; s++) {
+        float st = (float)s / (float)fps;
+        memcpy(step_u + 16, &st, 4);    // t
+        memcpy(step_u + 24, &s, 4);     // frame
+        memcpy(step_u + 176, &s, 4);    // local_frame
+        uint32_t is_init = (s == 0u) ? 1u : 0u;
+        {
+            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            [enc setComputePipelineState:step_ps];
+            [enc setBytes:step_u length:PB_UNIFORM_BYTES atIndex:0];
+            [enc setBuffer:e->segs[cslot] offset:0 atIndex:1];
+            [enc setBytes:&is_init length:4 atIndex:2];
+            [enc setTexture:e->sim_a atIndex:0];
+            [enc setTexture:e->sim_b atIndex:1];
+            if (gen_kind == PB_GEN_VENATION) {
+                dispatch_tiled16(enc, e->sim_w, e->sim_h);
+            } else {
+                dispatch2d(enc, step_ps, e->sim_w, e->sim_h);
+            }
+            [enc endEncoding];
+        }
+        // Swap sim_a <-> sim_b so sim_a always holds the freshly computed state for step s
+        id<MTLTexture> tmp = e->sim_a;
+        e->sim_a = e->sim_b;
+        e->sim_b = tmp;
+
+        if ((s % PB_CKPT_STRIDE) == 0u) {
+            save_ckpt(e, cb, key, s);
+        }
+    }
+    e->sim_cur_key = key;
+    e->sim_cur_frame = target;
+    e->sim_cur_valid = true;
+}
+
+static id<MTLCommandBuffer> encode_frame(PbEngine *e, const uint8_t *u_in, const uint8_t *cells,
+                                         size_t cell_count, const uint8_t *segs, size_t seg_count,
+                                         int blit_slot) {
+    uint32_t cslot = (blit_slot >= 0) ? (uint32_t)(blit_slot % PB_READBACK_SLOTS) : 0u;
+    size_t cells_len = cell_count * PB_CELL_BYTES;
+    size_t segs_len = seg_count * PB_SEG_BYTES;
+    if (cells_len) memcpy(e->cells[cslot].contents, cells, cells_len);
+    if (segs_len) memcpy(e->segs[cslot].contents, segs, segs_len);
+
+    uint8_t u_buf[PB_UNIFORM_BYTES];
+    memcpy(u_buf, u_in, PB_UNIFORM_BYTES);
     uint32_t gen_kind = 0;
-    memcpy(&gen_kind, u + 36, 4);
+    memcpy(&gen_kind, u_buf + 36, 4);
+    if (gen_kind >= PB_GEN_COUNT) gen_kind = 0;
+
+    bool is_class_b = (gen_kind == PB_GEN_LAMINAR || gen_kind == PB_GEN_VENATION);
+    if (is_class_b) {
+        if (!ensure_sim_targets(e)) return nil;
+        float swf = (float)e->sim_w, shf = (float)e->sim_h;
+        memcpy(u_buf + 184, &swf, 4);
+        memcpy(u_buf + 188, &shf, 4);
+    }
+
     uint32_t W = e->width, H = e->height;
     uint32_t hw = (uint32_t)e->dof_in.width, hh = (uint32_t)e->dof_in.height;
     uint32_t qw = (uint32_t)e->hal_a.width, qh = (uint32_t)e->hal_a.height;
@@ -381,27 +577,25 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const uint8_t *u, const ui
 
     id<MTLCommandBuffer> cb = [e->queue commandBuffer];
 
+    // Class B deterministic replay (before Pass 0 render)
+    if (is_class_b) {
+        advance_class_b(e, cb, gen_kind, u_buf, cslot);
+    }
+
     // Pass 0: Generator -> G-buffer (g0..g3)
     {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_GEN, cslot);
-        if (gen_kind == 1) {
-            [enc setComputePipelineState:e->p.voro_field];
-            [enc setBytes:u length:u_len atIndex:0];
-            [enc setTexture:e->field atIndex:0];
-            dispatch2d(enc, e->p.voro_field, W, H);
-
-            [enc setComputePipelineState:e->p.gen[1]];
-            [enc setBytes:u length:u_len atIndex:0];
-            [enc setBuffer:e->cells[cslot] offset:0 atIndex:1];
-            for (int i = 0; i < 4; i++) [enc setTexture:e->g[i] atIndex:i];
-            [enc setTexture:e->field atIndex:4];
-            dispatch2d(enc, e->p.gen[1], W, H);
-        } else {
-            [enc setComputePipelineState:e->p.gen[0]];
-            [enc setBytes:u length:u_len atIndex:0];
-            [enc setBuffer:e->cells[cslot] offset:0 atIndex:1];
-            for (int i = 0; i < 4; i++) [enc setTexture:e->g[i] atIndex:i];
+        id<MTLComputePipelineState> gps = e->p.gen[gen_kind];
+        [enc setComputePipelineState:gps];
+        [enc setBytes:u_buf length:PB_UNIFORM_BYTES atIndex:0];
+        [enc setBuffer:e->cells[cslot] offset:0 atIndex:1];
+        [enc setBuffer:e->segs[cslot] offset:0 atIndex:2];
+        for (int i = 0; i < 4; i++) [enc setTexture:e->g[i] atIndex:i];
+        if (is_class_b) [enc setTexture:e->sim_a atIndex:4];
+        if (gen_kind == PB_GEN_CELLS || gen_kind == PB_GEN_FERN || gen_kind == PB_GEN_VENATION) {
             dispatch_tiled16(enc, W, H);
+        } else {
+            dispatch2d(enc, gps, W, H);
         }
         [enc endEncoding];
     }
@@ -410,7 +604,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const uint8_t *u, const ui
     {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_OPTICS, cslot);
         [enc setComputePipelineState:e->p.opd_down];
-        [enc setBytes:u length:u_len atIndex:0];
+        [enc setBytes:u_buf length:PB_UNIFORM_BYTES atIndex:0];
         [enc setTexture:e->g[0] atIndex:0];
         [enc setTexture:e->g[1] atIndex:1];
         [enc setTexture:e->opd_a atIndex:2];
@@ -430,7 +624,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const uint8_t *u, const ui
         }
 
         [enc setComputePipelineState:e->p.optics];
-        [enc setBytes:u length:u_len atIndex:0];
+        [enc setBytes:u_buf length:PB_UNIFORM_BYTES atIndex:0];
         [enc setTexture:e->g[0] atIndex:0];
         [enc setTexture:e->g[1] atIndex:1];
         [enc setTexture:e->g[2] atIndex:2];
@@ -444,20 +638,20 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const uint8_t *u, const ui
     {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_DOF, cslot);
         [enc setComputePipelineState:e->p.dof_pre];
-        [enc setBytes:u length:u_len atIndex:0];
+        [enc setBytes:u_buf length:PB_UNIFORM_BYTES atIndex:0];
         [enc setTexture:e->scene atIndex:0];
         [enc setTexture:e->dof_in atIndex:1];
         dispatch2d(enc, e->p.dof_pre, hw, hh);
 
         [enc setComputePipelineState:e->p.dof_blur];
-        [enc setBytes:u length:u_len atIndex:0];
+        [enc setBytes:u_buf length:PB_UNIFORM_BYTES atIndex:0];
         [enc setTexture:e->dof_in atIndex:0];
         [enc setTexture:e->dof_near atIndex:1];
         [enc setTexture:e->dof_far atIndex:2];
         dispatch2d(enc, e->p.dof_blur, hw, hh);
 
         [enc setComputePipelineState:e->p.dof_comp];
-        [enc setBytes:u length:u_len atIndex:0];
+        [enc setBytes:u_buf length:PB_UNIFORM_BYTES atIndex:0];
         [enc setTexture:e->scene atIndex:0];
         [enc setTexture:e->dof_near atIndex:1];
         [enc setTexture:e->dof_far atIndex:2];
@@ -471,7 +665,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const uint8_t *u, const ui
     {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_HAL, cslot);
         [enc setComputePipelineState:e->p.hal_down];
-        [enc setBytes:u length:u_len atIndex:0];
+        [enc setBytes:u_buf length:PB_UNIFORM_BYTES atIndex:0];
         [enc setTexture:e->dofc atIndex:0];
         [enc setTexture:e->hal_a atIndex:1];
         dispatch2d(enc, e->p.hal_down, qw, qh);
@@ -488,7 +682,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const uint8_t *u, const ui
         dispatch2d(enc, e->p.hal_blur, qw, qh);
 
         [enc setComputePipelineState:e->p.hal_down8];
-        [enc setBytes:u length:u_len atIndex:0];
+        [enc setBytes:u_buf length:PB_UNIFORM_BYTES atIndex:0];
         [enc setTexture:e->hal_a atIndex:0];
         [enc setTexture:e->hal_8a atIndex:1];
         dispatch2d(enc, e->p.hal_down8, ew, eh);
@@ -512,7 +706,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const uint8_t *u, const ui
     {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_FINISH, cslot);
         [enc setComputePipelineState:e->p.finish];
-        [enc setBytes:u length:u_len atIndex:0];
+        [enc setBytes:u_buf length:PB_UNIFORM_BYTES atIndex:0];
         [enc setTexture:e->dofc atIndex:0];
         [enc setTexture:e->hal_a atIndex:1];
         [enc setTexture:e->hal_8a atIndex:2];
@@ -538,12 +732,14 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const uint8_t *u, const ui
     return cb;
 }
 
-uint64_t pb_engine_render(uint64_t h, const uint8_t *u, const uint8_t *cells, size_t cell_count) {
+uint64_t pb_engine_render(uint64_t h, const uint8_t *u, const uint8_t *cells, size_t cell_count,
+                          const uint8_t *segs, size_t seg_count) {
     PbEngine *e = engine_of(h);
-    if (!e || !u || !e->lut || !e->blue || cell_count > PB_MAX_CELLS) return 0;
+    if (!e || !u || !e->lut || !e->blue || cell_count > PB_MAX_CELLS || seg_count > PB_MAX_SEGS) return 0;
     @autoreleasepool {
         double t0 = now_ms();
-        id<MTLCommandBuffer> cb = encode_frame(e, u, cells, cell_count, -1);
+        id<MTLCommandBuffer> cb = encode_frame(e, u, cells, cell_count, segs, seg_count, -1);
+        if (!cb) return 0;
         [cb commit];
         e->cpu_encode_ms = now_ms() - t0;
         [cb waitUntilCompleted];
@@ -555,16 +751,18 @@ uint64_t pb_engine_render(uint64_t h, const uint8_t *u, const uint8_t *cells, si
     }
 }
 
-uint64_t pb_engine_render_async(uint64_t h, const uint8_t *u, const uint8_t *cells, size_t cell_count, uint64_t slot) {
+uint64_t pb_engine_render_async(uint64_t h, const uint8_t *u, const uint8_t *cells, size_t cell_count,
+                                const uint8_t *segs, size_t seg_count, uint64_t slot) {
     PbEngine *e = engine_of(h);
-    if (!e || !u || !e->lut || !e->blue || cell_count > PB_MAX_CELLS || slot >= PB_READBACK_SLOTS) return 0;
+    if (!e || !u || !e->lut || !e->blue || cell_count > PB_MAX_CELLS || seg_count > PB_MAX_SEGS || slot >= PB_READBACK_SLOTS) return 0;
     @autoreleasepool {
         if (e->pending_cb[slot]) {
             [e->pending_cb[slot] waitUntilCompleted];
             e->pending_cb[slot] = nil;
         }
         double t0 = now_ms();
-        id<MTLCommandBuffer> cb = encode_frame(e, u, cells, cell_count, (int)slot);
+        id<MTLCommandBuffer> cb = encode_frame(e, u, cells, cell_count, segs, seg_count, (int)slot);
+        if (!cb) return 0;
         [cb commit];
         e->cpu_encode_ms = now_ms() - t0;
         e->pending_cb[slot] = cb;
@@ -574,7 +772,6 @@ uint64_t pb_engine_render_async(uint64_t h, const uint8_t *u, const uint8_t *cel
     }
 }
 
-// Waits for async readback `slot` and packs RGBA16Unorm -> RGB48LE bytes (`w * h * 6`) for FFmpeg.
 uint64_t pb_engine_readback_rgb48_wait(uint64_t h, uint64_t slot, uint8_t *dst, size_t byte_count) {
     PbEngine *e = engine_of(h);
     if (!e || slot >= PB_READBACK_SLOTS) return 0;

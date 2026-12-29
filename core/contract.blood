@@ -1,18 +1,54 @@
-/// The GPU contract shared by Blood and Metal: per-frame uniforms, hero-cell instances and the
-/// unified HDR G-buffer layout. `@derive(abi.Metal)` emits the MSL structs from these exact
-/// definitions, so the shader header can never drift from the Blood side.
+/// The GPU contract shared by Blood and Metal: per-frame uniforms, hero-cell instances,
+/// morphogenesis capsule segments (Fern / Venation), and the unified HDR G-buffer layout.
+/// `@derive(abi.Metal)` emits the MSL structs from these exact definitions.
 namespace pblood.contract
 
-/// Generators known to the engine (`gen_kind` in `FrameU`).
+/// The 6 organic generators (`gen_kind` in `FrameU`).
+/// Class A (O(1) pure parametric): Cells, Voronoi, Vogel, Fern.
+/// Class B (deterministic checkpointed simulation): Laminar, Venation.
 @derive(Copy, Eq, Show)
-pub enum Generator { Cells, Voronoi }
+pub enum Generator { Cells, Laminar, Voronoi, Vogel, Fern, Venation }
 
-pub fn Generator.id(g: Generator) -> u32 { match g { .Cells => 0, .Voronoi => 1 } }
-pub fn Generator.label(g: Generator) -> str { match g { .Cells => "cells", .Voronoi => "voronoi" } }
-pub fn Generator.from_id(id: u32) -> Generator { if id == 1 { .Voronoi } else { .Cells } }
+pub fn Generator.id(g: Generator) -> u32 {
+    match g {
+        .Cells => 0,
+        .Laminar => 1,
+        .Voronoi => 2,
+        .Vogel => 3,
+        .Fern => 4,
+        .Venation => 5,
+    }
+}
+
+pub fn Generator.label(g: Generator) -> str {
+    match g {
+        .Cells => "cells",
+        .Laminar => "laminar",
+        .Voronoi => "voronoi",
+        .Vogel => "vogel",
+        .Fern => "fern",
+        .Venation => "venation",
+    }
+}
+
+pub fn Generator.from_id(id: u32) -> Generator {
+    match id % 6 {
+        1 => .Laminar,
+        2 => .Voronoi,
+        3 => .Vogel,
+        4 => .Fern,
+        5 => .Venation,
+        _ => .Cells,
+    }
+}
+
 pub fn Generator.parse(s: str) -> Option<Generator> {
     if s == "cells" { .Some(.Cells) }
-    else if s == "voronoi" { .Some(.Voronoi) }
+    else if s == "laminar" || s == "flow" || s == "curl" { .Some(.Laminar) }
+    else if s == "voronoi" || s == "mesh" { .Some(.Voronoi) }
+    else if s == "vogel" || s == "phyllotaxis" || s == "spiral" { .Some(.Vogel) }
+    else if s == "fern" || s == "crozier" { .Some(.Fern) }
+    else if s == "venation" || s == "leaf" || s == "physarum" { .Some(.Venation) }
     else { .None }
 }
 
@@ -58,10 +94,11 @@ pub fn DebugView.from_id(id: u32) -> DebugView {
     match id { 1 => .Density, 2 => .NormalOpd, 3 => .DepthCoc, 4 => .Velocity, 5 => .FalseColor, _ => .Final }
 }
 
-/// Most hero cells a frame can carry (`cells` buffer capacity).
+/// Buffer capacities shared with Metal.
 pub const MAX_CELLS: u64 = 64
+pub const MAX_SEGS: u64 = 512
 
-/// Per-frame uniforms (176 bytes, 16-byte aligned), bound at `buffer(0)` of every kernel.
+/// Per-frame uniforms (192 bytes, 16-byte aligned), bound at `buffer(0)` of every kernel.
 @repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
 pub struct FrameU {
     // resolution
@@ -69,7 +106,7 @@ pub struct FrameU {
     pub height: f32
     pub inv_width: f32
     pub inv_height: f32
-    // deterministic clock: t = frame / fps
+    // deterministic clock: t = local_frame / fps
     pub t: f32
     pub dt: f32
     pub frame: u32
@@ -117,9 +154,14 @@ pub struct FrameU {
     pub dic_angle: f32
     pub chrom_ab: f32
     pub motion_blur: f32
+    // M3: stateful simulation frame index + capsule segment count
+    pub local_frame: u32
+    pub seg_count: u32
+    pub sim_width: f32
+    pub sim_height: f32
 }
 
-/// One hero cell produced by the Blood morphogenesis step (`buffer(1)`).
+/// One hero cell produced by Blood morphogenesis (`buffer(1)` for `Cells`).
 @repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
 pub struct CellInst {
     pub x: f32
@@ -132,6 +174,19 @@ pub struct CellInst {
     pub axis: f32
 }
 
+/// One organic capsule segment produced by Blood morphogenesis (`buffer(2)` for `Fern` / `Venation`).
+@repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
+pub struct SegInst {
+    pub ax: f32
+    pub ay: f32
+    pub bx: f32
+    pub by: f32
+    pub r0: f32
+    pub r1: f32
+    pub depth: f32
+    pub kind: f32
+}
+
 /// The unified HDR G-buffer every generator writes and the optical chain reads.
 @derive(Copy, Eq, Show)
 pub enum Plane {
@@ -139,7 +194,7 @@ pub enum Plane {
     Density
     /// rgba16f: surface normal (xyz, view space) + optical path difference (w, waves).
     Normal
-    /// rgba16f: linear depth in [0, 1] (x), signed CoC px (y), emission (z), layer id (w).
+    /// rgba16f: linear depth in [0, 1] (x), signed CoC px (y), emission (z), surface flag (w).
     Depth
     /// rg16f: screen-space velocity in px per frame.
     Velocity
@@ -154,5 +209,6 @@ pub fn Plane.label(p: Plane) -> str { match p { .Density => "density", .Normal =
 pub fn metal_header() -> str {
     let f: Option<FrameU> = .None
     let c: Option<CellInst> = .None
-    abi.metal_header([abi.Metal.metal_decl(f), abi.Metal.metal_decl(c)])
+    let s: Option<SegInst> = .None
+    abi.metal_header([abi.Metal.metal_decl(f), abi.Metal.metal_decl(c), abi.Metal.metal_decl(s)])
 }
