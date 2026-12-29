@@ -1493,7 +1493,7 @@ kernel void trail_step(constant FrameU &u [[buffer(0)]],
     float2 res = float2(u.width, u.height);
     float4 L0 = float4(g0.read(gid)), m = float4(g2.read(gid));
     float4 L1 = float4(float(g1.read(gid).w), m.z, m.x, m.w);
-    if (tr.step == 0u) { next.write(half4(L0), gid, 0); next.write(half4(L1), gid, 1); return; }
+    if (tr.step == tr.since) { next.write(half4(L0), gid, 0); next.write(half4(L1), gid, 1); return; }
 
     // where this point of the specimen was one frame ago, then where the camera saw it
     float2 c = float2(u.cam_x, u.cam_y);

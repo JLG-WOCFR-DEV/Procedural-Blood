@@ -126,3 +126,16 @@ test "a trail is driven only where there is one" {
         assert why("{ \"shots\": [{ $x, \"layers\": [{ \"trail\": {} }] }] }").contains("leaves none")
     }
 }
+
+test "only the one who asks gets a trail that skips its beginning" {
+    let f = film("")?
+    assert f.trail_window(0, Overrides {}) == 0
+    // twice its half second, at 60 images a second
+    assert f.trail_window(0, Overrides { trail_reach: 2.0 }) == 60
+    let x = compose(f, Assets {}, 250, 640, 360, Overrides { trail_reach: 2.0 })
+    assert !x.shortened() && x.trails[0].since == 0
+    x.trails[1].since = 4
+    assert x.shortened()
+    // it is the same trail: what was run for one serves the other
+    assert x.trails[0].key_lo == trails_at(f, 250)[0].key_lo
+}

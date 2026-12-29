@@ -9,6 +9,9 @@ pub struct Overrides {
     pub generator: Option<pblood.contract.Generator> = .None
     pub focus: Option<f32> = .None
     pub debug_view: pblood.contract.DebugView = .Final
+    /// After a jump, how far back a trail is run again, in times it takes to fade to a tenth; 0: to its
+    /// beginning, which alone gives the very picture of the film.
+    pub trail_reach: f32 = 0.0
 }
 
 /// Everything derived once from the film before its first frame.

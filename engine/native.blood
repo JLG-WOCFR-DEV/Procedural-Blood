@@ -14,8 +14,9 @@ pub extern service Native {
     fn render(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], trails: [pblood.contract.TrailU]) -> u64 = "pb_engine_render"
     fn trail_width(h: u64) -> u64 = "pb_engine_trail_width"
     fn trail_height(h: u64) -> u64 = "pb_engine_trail_height"
-    fn trail_from(h: u64, key: u64, target: u64) -> u64 = "pb_engine_trail_from"
+    fn trail_from(h: u64, key: u64, target: u64, window: u64) -> u64 = "pb_engine_trail_from"
     fn trail_steps(h: u64, us: [pblood.contract.FrameU], trails: [pblood.contract.TrailU], target: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], fields: [pblood.contract.FieldInst]) -> u64 = "pb_engine_trail_steps"
+    fn trail_wait(h: u64) -> u64 = "pb_engine_trail_wait"
     fn render_async(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], trails: [pblood.contract.TrailU], slot: u64) -> u64 = "pb_engine_render_async"
     fn readback_rgb48_wait(h: u64, slot: u64, mut dst: [u8]) -> u64 = "pb_engine_readback_rgb48_wait"
     fn last_error(h: u64, mut out: [u8]) -> u64 = "pb_engine_last_error"
@@ -136,35 +137,61 @@ pub fn Engine.render(e: Engine, x: pblood.shots.FrameInputs) -> bool needs { Nat
     Native.render(e.handle, x.u, x.ub, x.layers, x.layers_a, x.cells, x.segs, x.parts, x.fields, x.overlays, x.trails) != 0
 }
 
-/// Runs the steps the trails of `x` still miss: one each when the film plays, more after a jump.
-/// `film`, `a` and `ov` are those `x` was composed from.
-pub fn Engine.catch_up(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets, ov: pblood.shots.Overrides, x: pblood.shots.FrameInputs) -> bool needs { Native } {
+/// Runs up to `most` of the steps the trails of `x` still miss, and tells `x` which states it
+/// shows. True once they are all there, none when the engine failed.
+priv fn Engine.advance(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets, ov: pblood.shots.Overrides, mut x: pblood.shots.FrameInputs, most: u64) -> Option<bool> needs { Native } {
+    let left = most
     for i in 0..x.trails.len() {
         let t = x.trails[i]
         let target = t.step.to_u64()
-        let from = Native.trail_from(e.handle, (t.key_hi.to_u64() << 32) | t.key_lo.to_u64(), target)
+        let found = Native.trail_from(e.handle, (t.key_hi.to_u64() << 32) | t.key_lo.to_u64(), target, film.trail_window(x.trail_shots[i], ov))
+        let from = found & 0xffff_ffff
+        t.since = (found >> 32).to_u32()
+        x.trails[i].since = t.since
         while from <= target {
+            if left == 0 { return .Some(false) }
             // whole chunks last: the last one is the one a playing film waits for
-            let to = from + (target - from) % pblood.shots.TRAIL_CHUNK
+            let to = from + std.num.min((target - from) % pblood.shots.TRAIL_CHUNK, left - 1)
+            left -= to + 1 - from
             let s = film.trail_steps(a, ov, x.trail_shots[i], t, from, to, Native.trail_width(e.handle), Native.trail_height(e.handle))
-            if Native.trail_steps(e.handle, s.us, s.trails, target, s.cells, s.segs, s.fields) == 0 { return false }
+            if Native.trail_steps(e.handle, s.us, s.trails, target, s.cells, s.segs, s.fields) == 0 { return .None }
             from = to + 1
         }
     }
-    true
+    .Some(true)
+}
+
+/// Runs the steps the trails of `x` still miss: one each when the film plays, more after a jump.
+/// `film`, `a` and `ov` are those `x` was composed from.
+pub fn Engine.catch_up(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets, ov: pblood.shots.Overrides, mut x: pblood.shots.FrameInputs) -> bool needs { Native } {
+    e.advance(film, a, ov, mut x, std.u64.MAX) == .Some(true)
+}
+
+/// Steps of a trail `settle` runs at once: some hundredths of a second.
+const SETTLE_STEPS: u64 = 10
+
+/// Works for a moment on the whole trails of a frame that was shown with
+/// shortened ones (`trail_reach`). True once they are there, for the frame to be drawn again; none
+/// when the engine failed.
+pub fn Engine.settle(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, ov: pblood.shots.Overrides) -> Option<bool> needs { Native } {
+    let whole = pblood.shots.Overrides { trail_reach: 0.0, ..ov }
+    let x = pblood.shots.compose(film, a, frame, e.width, e.height, whole)
+    let done = e.advance(film, a, whole, mut x, SETTLE_STEPS) ?? return .None
+    if Native.trail_wait(e.handle) == 0 { return .None }
+    .Some(done)
 }
 
 /// Composes frame `frame` of `film`, renders it and waits for it.
 pub fn Engine.draw(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, ov: pblood.shots.Overrides) -> bool needs { Native } {
     let x = pblood.shots.compose(film, a, frame, e.width, e.height, ov)
-    e.catch_up(film, a, ov, x) && e.render(x)
+    e.catch_up(film, a, ov, mut x) && e.render(x)
 }
 
 /// The same into readback `slot`, without waiting.
 pub fn Engine.draw_async(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, slot: u64) -> bool needs { Native } {
     let ov = pblood.shots.Overrides {}
     let x = pblood.shots.compose(film, a, frame, e.width, e.height, ov)
-    e.catch_up(film, a, ov, x) && e.render_async(x, slot)
+    e.catch_up(film, a, ov, mut x) && e.render_async(x, slot)
 }
 
 /// Histogram of the frame last rendered for display: 128 bins of R, G, B, then luma. Empty when

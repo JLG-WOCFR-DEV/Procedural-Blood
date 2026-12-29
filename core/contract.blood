@@ -338,7 +338,9 @@ pub struct TrailU {
     pub was_roll: f32
     /// How much more than the picture the grid shows.
     pub margin: f32
-    pub spare: f32
+    /// The step this state was started at, from the picture alone: 0 for the whole trail, later for one
+    /// that skipped what has faded.
+    pub since: u32
 }
 
 /// The trail's grid shows this much more than the picture, so that what drifts in has a past.

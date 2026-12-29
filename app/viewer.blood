@@ -107,6 +107,8 @@ pub struct State {
     pub snap: bool = false
     pub want_reload: bool = false
     pub quit: bool = false
+    /// The picture shows a trail that skipped its beginning: the whole one is on its way.
+    pub rough: bool = false
     pub timings: pblood.engine.Timings = pblood.engine.Timings {}
     pub fps_ema: f32 = 0.0
     pub last_present: u64 = 0
@@ -149,6 +151,10 @@ pub struct State {
 
 /// Delay without a new edit before an expensive change is shown.
 const SETTLE_NS: u64 = 180_000_000
+
+/// After a jump, a trail is first shown from what is over a hundredth of it: the rest comes while
+/// nothing else happens.
+const TRAIL_REACH: f32 = 2.0
 
 /// A studio on `film`, whose text is `text`.
 pub fn open_state(film: pblood.shots.Film, text: str) -> State {
@@ -339,7 +345,7 @@ pub fn overrides(s: State) -> pblood.shots.Overrides {
     let generator: Option<pblood.contract.Generator> = if s.gen_ov == 0 { .None } else { .Some(pblood.contract.Generator.from_id(s.gen_ov - 1)) }
     let focus: Option<f32> = if s.focus_ov < 0.0 { .None } else { .Some(s.focus_ov) }
     let debug_view = pblood.contract.DebugView.from_id(s.debug_ov)
-    pblood.shots.Overrides { mode, generator, focus, debug_view }
+    pblood.shots.Overrides { mode, generator, focus, debug_view, trail_reach: TRAIL_REACH }
 }
 
 priv fn line(mut v: ui.View<Msg>, key: str, text: str, st: ui.StyleId) { v.text(key, text, st) }
@@ -451,7 +457,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     line(mut v, "sub", "${s.width}x${s.height}  Metal ($prec)", dim)
                     line(mut v, "shot", "shot ${s.shot + 1}/${s.shots}  ${s.gen_label}  ${s.mode_label}", mono)
                     line(mut v, "view", "view $dbg_label  focus ${pblood.stats.f2(s.focus)} ${if s.focus_ov < 0.0 { "(film)" } else { "(preview)" }}", mono)
-                    line(mut v, "play", if s.playing { "playing  ${pblood.stats.f2(s.fps_ema)} fps" } else { "paused" }, mono)
+                    line(mut v, "play", if s.playing { "playing  ${pblood.stats.f2(s.fps_ema)} fps" } else if s.rough { "paused  finishing the trail" } else { "paused" }, mono)
                     line(mut v, "g0", "sim+gen   ${pblood.stats.f2(s.timings.sim + s.timings.gen)}   B+blend ${pblood.stats.f2(s.timings.blend)}", mono)
                     line(mut v, "g1", "optics    ${pblood.stats.f2(s.timings.optics)}", mono)
                     line(mut v, "g2", "dof/mb    ${pblood.stats.f2(s.timings.dof)}", mono)
@@ -471,9 +477,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, mut s: State, host: u64) -> bool needs { pblood.engine.Native } {
     let inp = pblood.shots.compose(film, a, s.frame, e.width, e.height, overrides(s))
-    if !e.catch_up(film, a, overrides(s), inp) || !e.render(inp) { s.status = e.last_error(); return false }
+    if !e.catch_up(film, a, overrides(s), mut inp) || !e.render(inp) { s.status = e.last_error(); return false }
     let _ = pblood.engine.Native.present(e.handle, host, SLOT.to_u64())
     s.timings = e.timings()
+    s.rough = inp.shortened()
     s.shot = inp.cursor.shot
     s.mode_label = pblood.contract.Mode.from_id(inp.u.mode).label()
     s.gen_label = pblood.contract.Generator.from_id(inp.u.gen_kind).label()
@@ -745,7 +752,7 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
             if at_step < steps.len() { sh.at("replay", step_due, Msg.Tick) }
             if s.playing { sh.at("tick", s.next_due, Msg.Tick) }
             else if s.pending { sh.at("settle", s.settle_at, Msg.Tick) }
-            else if s.dirty || (o.quit_after > 0 && s.rendered >= o.quit_after) { sh.frame() }
+            else if s.dirty || s.rough || (o.quit_after > 0 && s.rendered >= o.quit_after) { sh.frame() }
             else { sh.at("watch", last_poll + 250_000_000, Msg.Tick) }
         } },
         { _w, s, mut v => { draw(s, mut v) } },
@@ -801,6 +808,11 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
                 s.gpu_mem = pblood.engine.Native.gpu_allocated(e.handle)
                 r.invalidate(ui.app.MAIN)
             }
+        } else if s.rough && !s.playing && !s.pending {
+            match e.settle(film, ready.assets, s.frame, overrides(s)) {
+                .Some(done) => { s.dirty = done },
+                .None => { s.rough = false; s.status = e.last_error(); r.invalidate(ui.app.MAIN) },
+            }
         }
         if at_step < steps.len() && now >= step_due && s.rendered > 0 {
             step_due = now + 30_000_000
@@ -845,7 +857,7 @@ priv fn State.report(s: State) -> str {
         for k in shown_knobs(s) { if k.target == want { t = "${k.label}=${dec(k.value.to_f64())} ${k.mark}" } }
         t
     } else { "-" }
-    "studio: ${if s.sound_len > 0.0 { "sound at most ${dec(s.sound_off)} ms off, ${s.sound_cues} starts, " } else { "" }}frame ${s.frame}/${s.total - 1} shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
+    "studio: ${if s.sound_len > 0.0 { "sound at most ${dec(s.sound_off)} ms off, ${s.sound_cues} starts, " } else { "" }}frame ${s.frame}/${s.total - 1} shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered}${if s.rough { " rough" } else { "" }} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
 }
 
 /// The window closed on unsaved edits: keep them in a file of their own.

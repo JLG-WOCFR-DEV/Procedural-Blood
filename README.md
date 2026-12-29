@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 170 tests
+blood test                                   # 171 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -162,6 +162,10 @@ for the length of the shot.
 
 The trail is drawn on a grid of 720 lines whatever the output size, one step per frame, with checkpoints as for the simulations: a frame
 reached by a jump or backwards is bit for bit the one the film plays. A jump far into a long shot replays the steps before it.
+
+The studio does not wait for them: it first shows the trail from what is still over a hundredth of it (twice its `seconds`), then runs the
+rest while nothing else happens and draws the picture again. Until then the `stats` tab says `finishing the trail`; most trails look the
+same, a bright one in dark field can miss a few faint strands. Snapshots, exports and the MCP server always use the whole trail.
 
 ![films/trail_01.json: a growing trail, a turning one, the trail of a layer](docs/trail.jpg)
 

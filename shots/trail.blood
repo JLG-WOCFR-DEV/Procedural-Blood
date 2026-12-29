@@ -19,6 +19,12 @@ priv fn Film.trail_past(f: Film, shot: u64, t: Trail) -> u64 {
     std.num.min(f.age(shot).frames, (t.seconds * 3.0 * f.fps.to_f32()).ceil().to_u64())
 }
 
+/// Steps behind a frame that `ov` asks to run again after a jump, 0 for all of them.
+pub fn Film.trail_window(f: Film, shot: u64, ov: Overrides) -> u64 {
+    let .Some((_, t)) = f.shots[shot].trail_on() else { return 0 }
+    (std.num.max(ov.trail_reach, 0.0) * t.seconds * f.fps.to_f32()).ceil().to_u64()
+}
+
 priv fn Film.first_frame(f: Film, shot: u64) -> u64 {
     let n: u64 = 0
     for i in 0..shot { n += f.clock().frames_for(f.shots[i].seconds) }
@@ -73,6 +79,12 @@ priv fn Film.trail_key(f: Film, shot: u64, on: u64, t: Trail, a: Assets, ov: Ove
     k
 }
 
+/// True when a frame shows a trail that skipped its beginning.
+pub fn FrameInputs.shortened(x: FrameInputs) -> bool {
+    for t in x.trails { if t.since > 0 { return true } }
+    false
+}
+
 /// Adds the trail of `shot`, `local` frames into it, to a frame where its own generator is `own` and
 /// its first layer `layers`.
 fn Film.leave_trail(f: Film, shot: u64, local: u64, a: Assets, ov: Overrides, own: u64, layers: u64, mut x: FrameInputs) {
@@ -89,7 +101,7 @@ fn Film.leave_trail(f: Film, shot: u64, local: u64, a: Assets, ov: Overrides, ow
         step: (f.trail_past(shot, t) + local).to_u32(),
         keep: 0.1f32.pow(dt / t.seconds), amount,
         grow: (1.0 + t.grow).pow(dt), spin: t.spin * dt, drift_x: t.drift_x * dt, drift_y: t.drift_y * dt,
-        was_x: 0.0, was_y: 0.0, was_zoom: 1.0, was_roll: 0.0, margin: pblood.contract.TRAIL_MARGIN, spare: 0.0,
+        was_x: 0.0, was_y: 0.0, was_zoom: 1.0, was_roll: 0.0, margin: pblood.contract.TRAIL_MARGIN, since: 0,
     })
 }
 

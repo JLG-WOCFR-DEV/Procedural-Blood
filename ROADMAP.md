@@ -237,8 +237,17 @@ le studio en M6.
   graphe, ces signaux entrent dans le nœud `feedback`. L'intensité ne sert qu'à l'affichage : l'état avance pareil, aucun pas n'est
   rejoué, et rien n'est affiché à 0. Les 61 images de référence étaient identiques avant l'ajout de deux traînées animées au film ;
   ensuite, seules les 7 images qui les montrent ont changé.
+- [x] **Saut lointain dans un plan à traînée, dans le studio.** L'image arrive d'abord avec une traînée raccourcie (deux fois `seconds`),
+  puis la traînée entière se calcule par lots de 10 pas pendant la pause et l'image est redessinée. L'état raccourci porte le numéro du
+  pas d'où il est parti (`TrailU.since`) : une image d'export ne peut pas s'en servir.
+  - **Saut à 24 s dans un plan de 26 s**, machine chargée, essais courts : 2,3 à 3 s avant ; 0,31 s (traînée d'une seconde) et 0,40 s (deux secondes) maintenant.
+  - **Écart avant la finition**, en niveaux sur 255 : 0,1 au plus sur `vogel`, 0,4 sur une couche `cells` ; sur la fougère en fond noir, 46 au
+    pire, 0,14 % des valeurs étant à plus d'un demi-niveau. Après : aucune valeur ne diffère de celles d'un moteur neuf, transition comprise.
+  - Une borne fixe pour tous les rendus a été écartée : à quatre fois `seconds` l'écart tombe à 0,1 niveau, mais une image n'aurait plus été
+    la même selon qu'on y arrive en lisant ou en sautant.
 - [ ] **Limites restantes du feedback et des couches.** Une seule traînée par plan, réglages fixes sur la durée du plan (sauf l'intensité), et un générateur ne
-  reprend que sa propre image, pas celle d'un autre. Un saut lointain dans un plan long rejoue tout ce qui précède (borne à étudier).
+  reprend que sa propre image, pas celle d'un autre. Hors du studio, un saut
+  lointain rejoue tout ce qui précède ; dans le studio, une traînée de 10 s ne gagne rien avant 20 s de plan.
   Le mode du microscope, l'exposition et l'étalonnage restent ceux du plan : l'optique ne passe qu'une fois, sur la scène fusionnée.
 - [x] **Noms de nœuds conservés.** Un nom donné dans l'éditeur, dans un graphe ou par un agent (`rename`) est écrit dans le film, à
   côté de ce qu'il désigne, et suit son nœud quand les plans bougent. Les nœuds sans nom gardent celui de leur rang, et un film

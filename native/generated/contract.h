@@ -253,7 +253,7 @@ typedef struct TrailU {
     float was_zoom;
     float was_roll;
     float margin;
-    float spare;
+    uint32_t since;
 } TrailU;
 _Static_assert(sizeof(TrailU) == 64, "TrailU: size");
 _Static_assert(_Alignof(TrailU) == 4, "TrailU: align");
@@ -272,6 +272,6 @@ _Static_assert(offsetof(TrailU, was_y) == 44, "TrailU.was_y: offset");
 _Static_assert(offsetof(TrailU, was_zoom) == 48, "TrailU.was_zoom: offset");
 _Static_assert(offsetof(TrailU, was_roll) == 52, "TrailU.was_roll: offset");
 _Static_assert(offsetof(TrailU, margin) == 56, "TrailU.margin: offset");
-_Static_assert(offsetof(TrailU, spare) == 60, "TrailU.spare: offset");
+_Static_assert(offsetof(TrailU, since) == 60, "TrailU.since: offset");
 
 #endif

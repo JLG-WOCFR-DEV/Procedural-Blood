@@ -121,6 +121,7 @@ typedef struct {
     uint32_t head, reach; // last and furthest frames asked of this simulation
     uint64_t asked;       // engine frame that asked for `head`
     bool valid;
+    uint32_t since; // trails, as in PbSimMeta
 } PbCkptMeta;
 
 // One frame as Blood hands it over: `u` for shot A and the optics, `ub` for shot B, `layers` for
@@ -142,6 +143,7 @@ typedef struct {
     uint64_t key, tick;
     uint32_t frame;
     uint64_t used; // last engine frame that read it
+    uint32_t since; // trails: the step it was started at (`TrailU.since`)
     bool valid;
 } PbSimMeta;
 
@@ -982,15 +984,23 @@ static int trail_slot(const PbEngine *e, uint64_t key) {
     return -1;
 }
 
-// The checkpoint from which step `target` of trail `key` is nearest, -1 if none. Never `target`
-// itself: showing a trail takes the step that led to it.
-static int trail_ckpt_before(const PbEngine *e, uint64_t key, uint32_t target) {
-    int best = -1;
+// The checkpoint of step `frame` of trail `key` started at `since`, -1 if none.
+static int trail_ckpt_at(const PbEngine *e, uint64_t key, uint32_t since, uint32_t frame) {
     for (int i = 0; i < PB_TRAIL_CKPTS; i++) {
         const PbCkptMeta *c = &e->trail_meta[i];
-        if (c->valid && c->key == key && c->frame < target && (best < 0 || c->frame > e->trail_meta[best].frame)) best = i;
+        if (c->valid && c->key == key && c->since == since && c->frame == frame) return i;
     }
-    return best;
+    return -1;
+}
+
+// Where to keep the checkpoint `mine`, -1 for nowhere. The whole trail takes the place of one that
+// skipped its beginning, never the reverse.
+static int trail_ckpt_place(const PbEngine *e, PbCkptMeta *mine) {
+    for (int i = 0; i < PB_TRAIL_CKPTS; i++) {
+        const PbCkptMeta *c = &e->trail_meta[i];
+        if (c->valid && c->key == mine->key && c->frame == mine->frame) return c->since == mine->since || !c->since ? -1 : i;
+    }
+    return ckpt_place(e->trail_meta, PB_TRAIL_CKPTS, mine);
 }
 
 // Lays the trail of generator `i` over its G-buffer. False if its steps were not run.
@@ -999,7 +1009,7 @@ static bool encode_trail(PbEngine *e, id<MTLComputeCommandEncoder> enc, const Pb
         const TrailU *t = &f->trails[k];
         if (t->layer != i) continue;
         int slot = trail_slot(e, trail_key(t));
-        if (slot < 0 || e->trail[slot].frame != t->step) return false;
+        if (slot < 0 || e->trail[slot].frame != t->step || e->trail[slot].since != t->since) return false;
         if (t->amount <= 0) continue;  // it goes on unseen
         [enc setComputePipelineState:e->p.trail_show];
         [enc setBytes:u length:sizeof *u atIndex:0];
@@ -1317,14 +1327,27 @@ uint64_t pb_engine_trail_width(uint64_t h) {
 }
 uint64_t pb_engine_trail_height(uint64_t h) { return engine_of(h) ? PB_TRAIL_HEIGHT : 0; }
 
-// First step to run before a frame can show step `target` of trail `key`: `target + 1` if none is.
-uint64_t pb_engine_trail_from(uint64_t h, uint64_t key, uint64_t target) {
+// First step to run before a frame can show step `target` of trail `key`, `target + 1` if none is,
+// and in the high half the step that state was started at (`TrailU.since`). With a `window`, a trail
+// further than that from anything kept starts over `window` steps back, or a little more so that the
+// frames just before `target` can use it too; without one, only the whole trail will do.
+uint64_t pb_engine_trail_from(uint64_t h, uint64_t key, uint64_t target, uint64_t window) {
     PbEngine *e = engine_of(h);
     if (!e) return 0;
-    int slot = trail_slot(e, key), best = trail_ckpt_before(e, key, (uint32_t)target);
-    uint64_t from = best >= 0 ? (uint64_t)e->trail_meta[best].frame + 1u : 0u;
-    if (slot >= 0 && e->trail[slot].frame <= target) from = MAX(from, (uint64_t)e->trail[slot].frame + 1u);
-    return from;
+    uint64_t from = 0, since = 0;
+    for (int i = 0; i < PB_TRAIL_SLOTS + PB_TRAIL_CKPTS; i++) {
+        const PbSimMeta *m = i < PB_TRAIL_SLOTS ? &e->trail[i] : NULL;
+        const PbCkptMeta *c = m ? NULL : &e->trail_meta[i - PB_TRAIL_SLOTS];
+        if (!(m ? m->valid && m->key == key : c->valid && c->key == key)) continue;
+        uint64_t frame = m ? m->frame : c->frame, start = m ? m->since : c->since;
+        // showing a trail takes the step that led to it: a checkpoint of `target` itself is no use
+        if (m ? frame > target : frame >= target) continue;
+        if (start && (!window || target - start < window)) continue;
+        if (frame + 1u > from || (frame + 1u == from && !start)) { from = frame + 1u; since = start; }
+    }
+    uint64_t reach = window + PB_CKPT_STRIDE;
+    if (window && target + 1u - from > reach && target > reach) from = since = target - reach;
+    return from | since << 32;
 }
 
 // Runs steps of one trail on the way to step `target`, in one command buffer of their own: the
@@ -1335,12 +1358,12 @@ uint64_t pb_engine_trail_steps(uint64_t h, const FrameU *us, size_t n, const Tra
     PbEngine *e = engine_of(h);
     if (!e || !n || n > PB_REPLAY_CHUNK || trail_n != n || field_n > PB_LAYER_FIELDS || !pb_engine_trail_width(h)) return 0;
     for (size_t i = 0; i < n; i++) {
-        if (us[i].gen_kind >= PB_GEN_COUNT || is_simulated(us[i].gen_kind) || trails[i].step != trails[0].step + i || trails[i].step > target) return 0;
+        if (us[i].gen_kind >= PB_GEN_COUNT || is_simulated(us[i].gen_kind) || trails[i].step != trails[0].step + i || trails[i].step > target || trails[i].since != trails[0].since || trails[i].since > trails[i].step) return 0;
         if ((size_t)us[i].cell_first + us[i].cell_count > cell_n || (size_t)us[i].seg_first + us[i].seg_count > seg_n || us[i].field_first) return 0;
     }
     @autoreleasepool {
         uint64_t key = trail_key(&trails[0]);
-        uint32_t first = trails[0].step;
+        uint32_t first = trails[0].step, since = trails[0].since;
         int slot = trail_slot(e, key);
         if (slot < 0) {
             slot = 0;
@@ -1351,9 +1374,9 @@ uint64_t pb_engine_trail_steps(uint64_t h, const FrameU *us, size_t n, const Tra
         e->trail_clock++;
         id<MTLCommandBuffer> cb = [e->queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        if (first && !(m->valid && m->key == key && m->frame + 1u == first)) {
-            int best = trail_ckpt_before(e, key, first);
-            if (best < 0 || e->trail_meta[best].frame + 1u != first) { [enc endEncoding]; return 0; }
+        if (first != since && !(m->valid && m->key == key && m->since == since && m->frame + 1u == first)) {
+            int best = first ? trail_ckpt_at(e, key, since, first - 1u) : -1;
+            if (best < 0) { [enc endEncoding]; return 0; }
             [enc setComputePipelineState:e->p.trail_copy];
             [enc setTexture:e->trail_ckpt[best] atIndex:0];
             [enc setTexture:e->trail_a[slot] atIndex:1];
@@ -1387,8 +1410,8 @@ uint64_t pb_engine_trail_steps(uint64_t h, const FrameU *us, size_t n, const Tra
             e->trail_b[slot] = t;
             uint32_t s = trails[i].step;
             if (s % PB_CKPT_STRIDE != 0u) continue;
-            PbCkptMeta mine = { .key = key, .frame = s, .head = (uint32_t)target, .reach = (uint32_t)target, .asked = e->trail_clock, .valid = true };
-            int place = ckpt_place(e->trail_meta, PB_TRAIL_CKPTS, &mine);
+            PbCkptMeta mine = { .key = key, .frame = s, .head = (uint32_t)target, .reach = (uint32_t)target, .asked = e->trail_clock, .since = since, .valid = true };
+            int place = trail_ckpt_place(e, &mine);
             if (place < 0) continue;
             if (!e->trail_ckpt[place] && !(e->trail_ckpt[place] = make_trail(e))) continue;
             [enc setComputePipelineState:e->p.trail_copy];
@@ -1406,12 +1429,30 @@ uint64_t pb_engine_trail_steps(uint64_t h, const FrameU *us, size_t n, const Tra
         }
         [enc endEncoding];
         [cb commit];
-        *m = (PbSimMeta){ .key = key, .tick = e->trail_clock, .frame = first + (uint32_t)n - 1u, .valid = true };
+        *m = (PbSimMeta){ .key = key, .tick = e->trail_clock, .frame = first + (uint32_t)n - 1u, .since = since, .valid = true };
         if (!e->trail_cbs) e->trail_cbs = [NSMutableArray array];
         [e->trail_cbs addObject:cb];
         e->trail_steps += (uint32_t)n;
         return 1;
     }
+}
+
+// Waits for the steps run since the last frame, so that no frame has to: for those run between
+// frames. False if one failed; every state is then forgotten.
+uint64_t pb_engine_trail_wait(uint64_t h) {
+    PbEngine *e = engine_of(h);
+    if (!e) return 0;
+    id<MTLCommandBuffer> bad = nil;
+    for (id<MTLCommandBuffer> cb in e->trail_cbs) {
+        [cb waitUntilCompleted];
+        if (cb.status != MTLCommandBufferStatusCompleted && !bad) bad = cb;
+    }
+    e->trail_cbs = nil;
+    e->trail_steps = 0;
+    if (!bad) return 1;
+    snprintf(e->last_error, sizeof e->last_error, "GPU command buffer failed: %s", bad.error.localizedDescription.UTF8String ?: "unknown error");
+    invalidate_sim_cache(e);
+    return 0;
 }
 
 uint64_t pb_engine_render(uint64_t h, const FrameU *u, const FrameU *ub, const FrameU *layers, size_t layer_n, uint64_t layers_a,
