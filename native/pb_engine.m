@@ -36,6 +36,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <mach/mach.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include "generated/contract.h"
@@ -1198,6 +1199,21 @@ uint64_t pb_engine_last_error(uint64_t h, uint8_t *dst, size_t cap) {
     if (!e) return 0;
     size_t n = MIN(strlen(e->last_error), cap);
     memcpy(dst, e->last_error, n);
+    return n;
+}
+
+// "macOS 27.0.1 (26A434), Apple M4": everything outside this repository that can change a pixel.
+uint64_t pb_engine_system(uint64_t h, uint8_t *dst, size_t cap) {
+    PbEngine *e = engine_of(h);
+    if (!e) return 0;
+    char version[64] = "?", build[64] = "?", s[256];
+    size_t n = sizeof version;
+    sysctlbyname("kern.osproductversion", version, &n, NULL, 0);
+    n = sizeof build;
+    sysctlbyname("kern.osversion", build, &n, NULL, 0);
+    snprintf(s, sizeof s, "macOS %s (%s), %s", version, build, e->device.name.UTF8String);
+    n = MIN(strlen(s), cap);
+    memcpy(dst, s, n);
     return n;
 }
 

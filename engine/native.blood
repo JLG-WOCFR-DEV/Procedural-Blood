@@ -15,6 +15,7 @@ pub extern service Native {
     fn render_async(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], slot: u64) -> u64 = "pb_engine_render_async"
     fn readback_rgb48_wait(h: u64, slot: u64, mut dst: [u8]) -> u64 = "pb_engine_readback_rgb48_wait"
     fn last_error(h: u64, mut out: [u8]) -> u64 = "pb_engine_last_error"
+    fn system(h: u64, mut out: [u8]) -> u64 = "pb_engine_system"
     fn stats(h: u64, mut out: [f32]) -> u64 = "pb_engine_stats"
     fn present(h: u64, host: u64, slot: u64) -> u64 = "pb_engine_present"
     fn histogram(h: u64, mut out: [u32]) -> u64 = "pb_engine_histogram"
@@ -96,6 +97,13 @@ pub fn Engine.last_error(e: Engine) -> str needs { Native } {
     let b: Vec<u8> = Vec.filled(512, 0)
     let n = Native.last_error(e.handle, mut b.items.slice_mut(0, 512))
     std.text.from_utf8_slice(b.view_of()[0..n]) ?? "unknown engine error"
+}
+
+/// The macOS build and the GPU this engine runs on.
+pub fn Engine.system(e: Engine) -> str needs { Native } {
+    let b: Vec<u8> = Vec.filled(256, 0)
+    let n = Native.system(e.handle, mut b.items.slice_mut(0, 256))
+    std.text.from_utf8_slice(b.view_of()[0..n]) ?? "unknown system"
 }
 
 /// What frames are rendered for. Only the selected output has memory.

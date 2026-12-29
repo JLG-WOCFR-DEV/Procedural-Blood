@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 70 tests
+blood test                                   # 89 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -31,6 +31,9 @@ blood build pblood.main -o build/pblood      # binary in build/
 ./build/pblood render --film films/launch_01.json --format ffv1 --verify           # FFV1 RGB48, decoded again and compared
 ./build/pblood render --film films/launch_01.json --format exr --passes --out out/launch_exr
 ./build/pblood render --film films/launch_01.json --format exr --passes --out out/launch_exr --resume   # after an interruption
+
+# After any change to the shaders or the engine: does it still draw the recorded pictures?
+./build/pblood golden                                                            # `--bless` records what this build draws
 
 # Benchmarks & asset generation
 ./build/pblood suite --out bench/mine.json --baseline bench/launch_01_1080p.json  # every generator and transition
@@ -143,6 +146,18 @@ the film, and comes back as two nodes.
 
 Films are read and written inside the project folder only, exports land in `out/`.
 
+### Reference hashes
+
+`--verify` compares a render with itself; `pblood golden` compares it with the past. It renders 36 frames of
+[`golden/reference.json`](golden/reference.json) (every generator, microscope mode, transition, merge and field) at 1080p `--strict`, forwards
+then backwards, and compares them with [`golden/hashes.json`](golden/hashes.json). It exits with 1 when a frame moved, and says whether the
+scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
+
+- **Hashes belong to a macOS build and a GPU.** On another one, the last recorded reference is used, and the answer says so. A difference there
+  can come from the system: check with the commit that recorded the hashes.
+- **`--bless`** after a change you want, then commit `hashes.json` with it. References of other systems are dropped if this one's pictures moved.
+- Editing the reference film or its LUTs makes the hashes void, so tune other films instead.
+
 ### Archival formats
 
 - **`ffv1`** (`.mkv`): 16-bit RGB without any YUV conversion. With `--verify`, the file is decoded and compared with the rendered frames.
@@ -224,6 +239,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
+| `export/golden.blood`, `golden/` | reference film and its recorded hashes, per macOS build and GPU |
 | `export/bench.blood`, `export/stats.blood` | benchmark suite with baselines, p50/p95 |
 | `agent/server.blood`, `agent/edit.blood` | `pblood mcp`: film tools for agents, validated JSON edits |
 | `app/viewer.blood`, `app/panel.blood` | `pkg/ui` window and its loop; knobs, timeline strip, histogram |

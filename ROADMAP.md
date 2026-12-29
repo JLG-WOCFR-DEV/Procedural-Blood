@@ -187,6 +187,15 @@ le studio en M6.
     Une couche coûte donc son générateur, plus environ 7,5 ms de fusion. Depuis, la fusion saute les pixels où la couche est vide : la
     passe baisse de 20 à 40 % en mesures alternées, machine chargée. Chiffres absolus à reprendre au calme. Mémoire GPU : 480 → 623 Mio
     avec des couches, 826 Mio avec le physarum.
+- [x] **Empreintes de référence** (`pblood golden`). `--verify` compare un rendu à lui-même ; ceci le compare au passé, donc
+  détecte aussi un changement venu du shader, du moteur, de macOS ou du GPU.
+  - 36 images d'un film dédié (sept générateurs, quatre modes, cinq transitions, trois fusions, quatre champs) en 1080p `--strict`,
+    rendues dans les deux sens. Un test refuse un film de référence qui ne couvrirait plus tout.
+  - Deux empreintes par image : la scène (G-buffer) et l'image finale, pour savoir d'où vient l'écart. Elles sont rangées par
+    version de macOS et par GPU ; une seule est enregistrée à ce jour (macOS 27.0.1, M4).
+  - Contrôlé par trois erreurs volontaires, toutes trouvées : grain modifié de 0,04 %, dérive du Voronoi modifiée de 0,01 %,
+    un pas sauté à la reprise d'un checkpoint.
+  - Non couvert : la 4K, `--fast`, la sortie EXR linéaire et l'encodage vidéo.
 - [ ] **Limites du graphe.** Un `feedback` libre (réinjecter n'importe quelle couche) est refusé : il lui faudrait ses propres
   checkpoints, sinon une image dépendrait de l'ordre de lecture. Une couche ne peut être ni animée ni pilotée par le son.
   Les noms de nœuds ne sont pas conservés dans le film. L'outil MCP n'a été essayé que par un client de test, pas par un
@@ -284,7 +293,7 @@ En cas de No-Go, les résultats sont notés ici et le satellite est supprimé ; 
 3. **On n'anime pas ce qui définit une simulation.** `density`, `scale` et `wobble` sont refusés sur `laminar`,
    `venation` et `physarum`, car chaque image rejouerait tout depuis zéro.
 4. **`--strict` par défaut** pour tout export.
-5. **Validation locale**, sans CI distante : `blood check`, `blood test`, `blood lint`, puis `render --verify`.
+5. **Validation locale**, sans CI distante : `blood check`, `blood test`, `blood lint`, `pblood golden`, puis `render --verify`.
 6. **Aucune dépendance neuronale dans le cœur.** Un modèle vit dans un satellite que l'on peut supprimer sans rien changer (§ 6).
 
 ## 8. Historique des mesures publiées

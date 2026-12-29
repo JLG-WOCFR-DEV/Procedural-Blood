@@ -12,6 +12,8 @@
 ///                 [--shader PATH]                try another shader source without rebuilding
 ///   pblood suite  [--film PATH] [--size WxH] [--out PATH] [--baseline PATH]
 ///                                                  every generator and transition, as JSON
+///   pblood golden [--bless]                        compare golden/reference.json with its recorded hashes,
+///                                                  or record what this build draws
 ///   pblood graph  --film PATH [--out PATH]         the film as a typed graph of nodes, as JSON
 ///   pblood graph  --graph PATH [--out PATH]        check a graph and write the film it describes
 ///   pblood graph                                   the node kinds, their inputs and settings
@@ -40,6 +42,7 @@ pub struct Args {
     pub shader: str = ""
     pub replay: str = ""
     pub headless: bool = false
+    pub bless: bool = false
     pub format: pblood.export.Format = .Png16
     pub strict: bool = true
     pub verify: bool = false
@@ -91,6 +94,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         if f == "--progress" { a.progress = true; i += 1; continue }
         if f == "--resume" { a.resume = true; i += 1; continue }
         if f == "--headless" { a.headless = true; i += 1; continue }
+        if f == "--bless" { a.bless = true; i += 1; continue }
         if f == "--strict" { a.strict = true; i += 1; continue }
         if f == "--fast" { a.strict = false; i += 1; continue }
         if v.is_empty() { fail Usage { msg: "$f needs a value" } }
@@ -117,6 +121,8 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         i += 2
     }
     if !a.shader.is_empty() && a.cmd != "bench" { fail Usage { msg: "--shader is for bench only" } }
+    if a.bless && a.cmd != "golden" { fail Usage { msg: "--bless is for golden only" } }
+    if a.cmd == "golden" && argv.len() > (if a.bless { 2 } else { 1 }) { fail Usage { msg: "golden takes no option but --bless: its film, size and precision are fixed" } }
     if !a.graph.is_empty() && a.cmd != "graph" { fail Usage { msg: "--graph is for the graph command: pblood graph --graph PATH --out film.json" } }
     if !a.graph.is_empty() && !a.film.is_empty() { fail Usage { msg: "give either --film or --graph" } }
     if a.passes && a.format != .Exr { fail Usage { msg: "--passes needs --format exr" } }
@@ -299,6 +305,26 @@ priv fn cmd_suite(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Std
     }
 }
 
+priv fn cmd_golden(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {
+    let film = pblood.shots.load_film_file(pblood.golden.FILM)?
+    let inputs = pblood.golden.inputs(film, std.sys.Fs.read_text(pblood.golden.FILM)?)?
+    let known = std.sys.Fs.exists(pblood.golden.HASHES)?
+    let rec = if known { pblood.golden.parse(std.sys.Fs.read_text(pblood.golden.HASHES)?)? } else { pblood.golden.Record {} }
+    let e = pblood.assets.open_engine(pblood.golden.WIDTH, pblood.golden.HEIGHT, true)?
+    defer e.close()
+    let ready = pblood.assets.prepare(e, film)?
+    let now = pblood.golden.System { system: e.system(), frames: pblood.golden.render(e, film, ready.assets)? }
+    let v = rec.check(inputs, now)
+    for l in v.lines { say("golden: $l") }
+    if a.bless {
+        rec.bless(inputs, now)
+        std.sys.write_text(pblood.golden.HASHES, rec.to_json())?
+        say("wrote ${pblood.golden.HASHES}")
+        return
+    }
+    if !v.ok { fail pblood.export.ExportError { msg: "the pictures are not the recorded ones" } }
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let argv = std.os.args()
     let a = parse_args(argv) catch {
@@ -314,6 +340,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             else if a.cmd == "render" { cmd_render(a)? }
             else if a.cmd == "bench" { cmd_bench(a)? }
             else if a.cmd == "suite" { cmd_suite(a)? }
+            else if a.cmd == "golden" { cmd_golden(a)? }
             else if a.cmd == "mcp" { pblood.agent.serve(VERSION)? }
             else if a.cmd == "view" { 
                 return pblood.app.run(pblood.app.ViewOptions {

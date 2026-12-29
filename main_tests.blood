@@ -22,6 +22,14 @@ test "default is strict viewer and bad flags are refused" {
     assert bad_fmt.is_err()
 }
 
+test "golden has one setting" {
+    assert parse_args(["golden", "--bless"])?.bless
+    let film = try parse_args(["golden", "--film", "films/launch_01.json"])
+    assert film.is_err()
+    let elsewhere = try parse_args(["render", "--bless"])
+    assert elsewhere.is_err()
+}
+
 test "sequence options are refused where they mean nothing" {
     let a = parse_args(["render", "--format", "exr", "--passes", "--resume", "--progress"])?
     assert a.format == .Exr && a.passes && a.resume && a.progress

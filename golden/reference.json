@@ -1,0 +1,60 @@
+{
+  "name": "reference",
+  "fps": 60,
+  "seed": 2026,
+  "lut": "looks/petrol_emerald.cube",
+  "audio": "synth",
+  "shots": [
+    {
+      "generator": "cells", "mode": "phase", "seconds": 1.5, "seed": 11,
+      "focus_from": 0.85, "focus_to": 0.32, "rack_at": 0.2, "rack_for": 1.0,
+      "caption": "FIG. 1   REFERENCE   137.5°", "scale_bar": 20,
+      "titles": [{ "text": "REFERENCE", "at": 0.3, "hold": 1.0, "size": 84 }],
+      "fields": [{ "kind": "radial", "target": "reveal", "radius": 0.05, "soft": 1.0, "amount": 1.4 }],
+      "audio": [{ "param": "exposure", "band": "bass", "amount": 0.08 }]
+    },
+    {
+      "generator": "vogel", "mode": "brightfield", "seconds": 2.0, "seed": 53, "density": 0.88, "flow": 0.45,
+      "lut": "looks/amber_sepia.cube", "reticle": true,
+      "transition": { "kind": "transfer", "seconds": 1.0, "ease": "linear" },
+      "fields": [{ "kind": "wave", "target": "size", "freq": 1.4, "speed": 0.5, "amount": 0.25 }]
+    },
+    {
+      "generator": "laminar", "mode": "darkfield", "seconds": 6.0, "seed": 19, "density": 0.85, "flow": 0.55, "pan_x": 0.04, "roll": 0.03,
+      "transition": { "kind": "noise", "seconds": 1.0, "soft": 0.14 },
+      "audio": [{ "param": "hal_gain", "band": "onset", "amount": 0.25 }]
+    },
+    {
+      "generator": "voronoi", "mode": "dic", "seconds": 2.0, "seed": 37, "roll": 0.06, "scale": 0.95, "flow": 0.4,
+      "transition": { "kind": "focus_whip", "seconds": 0.8 },
+      "speed": [{ "at": 0.0, "rate": 1.6 }, { "at": 1.0, "rate": 0.35 }],
+      "tracks": [{ "param": "dic_angle", "keys": [{ "t": 0.4, "v": 0.4 }, { "t": 1.8, "v": 1.6, "ease": "bezier(0.2,0,0.4,1)" }] }],
+      "fields": [{ "kind": "noise", "target": "opacity", "freq": 2.0, "amount": 0.5 }]
+    },
+    {
+      "generator": "fern", "mode": "darkfield", "seconds": 2.0, "seed": 71, "density": 0.85, "wobble": 0.9, "flow": 0.35, "zoom_from": 1.05, "zoom_to": 1.2,
+      "transition": { "kind": "dissolve", "seconds": 0.8 }
+    },
+    {
+      "generator": "venation", "mode": "darkfield", "seconds": 5.0, "seed": 97, "density": 0.9, "flow": 0.45, "lut": "looks/amber_sepia.cube",
+      "transition": { "kind": "depth", "seconds": 1.0, "soft": 0.18 }
+    },
+    {
+      "generator": "physarum", "mode": "phase", "seconds": 6.0, "seed": 5, "density": 0.9, "flow": 0.5
+    },
+    {
+      "generator": "cells", "mode": "phase", "seconds": 2.0, "seed": 11,
+      "transition": { "kind": "dissolve", "seconds": 0.8 },
+      "layers": [
+        { "generator": "venation", "seed": 97, "density": 0.9, "merge": "stack", "amount": 0.8, "plane": 0.2 },
+        { "generator": "physarum", "seed": 5, "density": 0.9, "merge": "noise", "amount": 0.5 }
+      ]
+    },
+    {
+      "generator": "fern", "mode": "dic", "seconds": 1.5, "seed": 71,
+      "layers": [
+        { "generator": "cells", "seed": 23, "merge": "depth", "plane": 0.15, "fields": [{ "kind": "linear", "target": "size", "radius": 0.3, "soft": 0.4 }] }
+      ]
+    }
+  ]
+}
