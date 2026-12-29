@@ -1,0 +1,96 @@
+{
+  "name": "layers_01",
+  "fps": 60,
+  "seed": 7,
+  "lut": "looks/petrol_emerald.cube",
+  "audio": "synth",
+  "um_per_unit": 120.0,
+  "shots": [
+    {
+      "generator": "cells",
+      "mode": "phase",
+      "seconds": 4.0,
+      "seed": 11,
+      "focus_from": 0.3,
+      "focus_to": 0.55,
+      "rack_at": 0.6,
+      "rack_for": 2.0,
+      "caption": "STACK   VEINS UNDER A CELL MONOLAYER",
+      "scale_bar": 20,
+      "layers": [
+        {
+          "generator": "venation",
+          "seed": 97,
+          "density": 0.9,
+          "merge": "stack",
+          "amount": 0.8,
+          "plane": 0.2
+        }
+      ]
+    },
+    {
+      "generator": "cells",
+      "mode": "phase",
+      "seconds": 5.0,
+      "seed": 11,
+      "focus_from": 0.5,
+      "focus_to": 0.5,
+      "zoom_to": 1.2,
+      "transition": {
+        "kind": "dissolve",
+        "seconds": 1.0
+      },
+      "caption": "NOISE   PHYSARUM BEHIND A MEMBRANE",
+      "scale_bar": 20,
+      "layers": [
+        {
+          "generator": "physarum",
+          "seed": 5,
+          "density": 0.9,
+          "merge": "noise",
+          "amount": 0.5
+        }
+      ]
+    },
+    {
+      "generator": "fern",
+      "mode": "darkfield",
+      "seconds": 4.0,
+      "seed": 71,
+      "focus_from": 0.5,
+      "focus_to": 0.4,
+      "transition": {
+        "kind": "depth",
+        "seconds": 1.2
+      },
+      "caption": "STACK + DEPTH   CROZIER IN A LAMINAR FLOW",
+      "scale_bar": 20,
+      "layers": [
+        {
+          "generator": "laminar",
+          "seed": 3,
+          "density": 0.85,
+          "flow": 0.5,
+          "merge": "stack",
+          "amount": 0.7,
+          "plane": 0.3
+        },
+        {
+          "generator": "cells",
+          "seed": 23,
+          "merge": "depth",
+          "plane": 0.15,
+          "fields": [
+            {
+              "kind": "radial",
+              "target": "size",
+              "invert": true,
+              "radius": 0.3,
+              "soft": 0.4
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

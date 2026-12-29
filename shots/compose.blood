@@ -16,25 +16,37 @@ pub struct Assets {
     /// Pixel size of each `Film.texts` entry, as rasterised by the engine.
     pub texts: Vec<TextBox> = []
     pub sound: pblood.sound.Features = pblood.sound.Features {}
-    /// Vein skeletons by shot (empty for the other generators): they do not depend on time.
+    /// Vein skeletons, in `Film.skeletons` order: they do not depend on time.
     pub skeletons: Vec<Vec<pblood.contract.SegInst>> = []
 }
 
-/// Skeletons of every `Venation` shot of `f`.
+/// Vein skeletons of every shot's generator then of its layers, shot after shot; empty for the
+/// other generators.
 pub fn Film.skeletons(f: Film) -> Vec<Vec<pblood.contract.SegInst>> {
     let out: Vec<Vec<pblood.contract.SegInst>> = Vec.with_capacity(f.shots.len())
     for s in f.shots {
         out.push(if s.generator == .Venation { pblood.gen.venation.build_skeleton(f.seed * 7919 + s.seed, s.density, s.scale) } else { [] })
+        for l in s.layers { out.push(if l.generator == .Venation { pblood.gen.venation.build_skeleton(f.seed * 7919 + l.seed, l.density, l.scale) } else { [] }) }
     }
     out
 }
 
+/// Where the skeletons of `shot` start in `Film.skeletons`.
+priv fn Film.skeleton_slot(f: Film, shot: u64) -> u64 {
+    let n = shot
+    for i in 0..shot { n += f.shots[i].layers.len() }
+    n
+}
+
 /// One frame for the engine. `u` drives shot A's generator and the whole optical chain; `ub`
-/// drives shot B's generator and is read only while `u.trans_kind != 0`. `cells`, `segs` and
-/// `fields` hold A's instances then B's.
+/// drives shot B's generator and is read only while `u.trans_kind != 0`. `layers` holds A's extra
+/// layers (`layers_a` of them) then B's. `cells`, `segs` and `fields` hold the instances of A, B,
+/// then of each layer.
 pub struct FrameInputs {
     pub u: pblood.contract.FrameU
     pub ub: pblood.contract.FrameU
+    pub layers: Vec<pblood.contract.FrameU>
+    pub layers_a: u64
     pub cells: Vec<pblood.contract.CellInst>
     pub segs: Vec<pblood.contract.SegInst>
     pub parts: Vec<pblood.contract.CellInst>
@@ -62,8 +74,31 @@ pub fn blank_frame() -> pblood.contract.FrameU {
     }
 }
 
-/// One shot evaluated at one local frame.
-priv struct Layer {
+/// What Blood builds for the generator `u` describes: hero cells, fern and vein segments.
+priv fn instances(mut u: pblood.contract.FrameU, fields: [pblood.fields.Field], skeletons: [Vec<pblood.contract.SegInst>], slot: u64, mut cells: Vec<pblood.contract.CellInst>, mut segs: Vec<pblood.contract.SegInst>) {
+    u.cell_first = cells.len().to_u32()
+    u.seg_first = segs.len().to_u32()
+    match pblood.contract.Generator.from_id(u.gen_kind) {
+        .Cells => {
+            for c in pblood.gen.cells.at(u.seed, u.t.to_f64(), pblood.gen.cells.Params {}) {
+                let g = pblood.fields.scale_at(fields, c.x, c.y, u.t)
+                if g > 0.02 { cells.push(pblood.contract.CellInst { radius: c.radius * g, ..c }) }
+            }
+        },
+        .Fern => { for s in pblood.gen.fern.at(u.seed, u.t.to_f64(), u.scale, u.wobble, u.flow) { segs.push(s) } },
+        .Venation => {
+            if slot < skeletons.len() && skeletons[slot].len() > 0 { for s in skeletons[slot] { segs.push(s) } }
+            else { for s in pblood.gen.venation.build_skeleton(u.seed, u.density, u.scale) { segs.push(s) } }
+        },
+        _ => {},
+    }
+    u.cell_count = cells.len().to_u32() - u.cell_first
+    u.seg_count = segs.len().to_u32() - u.seg_first
+    u.field_count = fields.len().to_u32()
+}
+
+/// One shot's own generator evaluated at one local frame.
+priv struct Base {
     u: pblood.contract.FrameU
     cells: Vec<pblood.contract.CellInst>
     segs: Vec<pblood.contract.SegInst>
@@ -71,7 +106,7 @@ priv struct Layer {
 
 /// `local` may run past the shot's nominal end: that is shot A's tail during a transition.
 /// `clean` leaves out audio, for evaluations that must not depend on the global frame.
-priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a: Assets, ov: Overrides, clean: bool) -> Layer {
+priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a: Assets, ov: Overrides, clean: bool) -> Base {
     let t = local.to_f64() / f.fps.to_f64()
     let tf = t.to_f32()
     let secs = f.shots[shot].seconds.to_f32()
@@ -138,21 +173,36 @@ priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a
     u.ink = if mode == .DarkField { 0.0 } else { 1.0 }
 
     let cells: Vec<pblood.contract.CellInst> = []
-    if generator == .Cells {
-        for c in pblood.gen.cells.at(u.seed, u.t.to_f64(), pblood.gen.cells.Params {}) {
-            let g = pblood.fields.scale_at(f.shots[shot].fields, c.x, c.y, u.t)
-            if g > 0.02 { cells.push(pblood.contract.CellInst { radius: c.radius * g, ..c }) }
-        }
+    let segs: Vec<pblood.contract.SegInst> = []
+    instances(mut u, f.shots[shot].fields, a.skeletons, f.skeleton_slot(shot), mut cells, mut segs)
+    Base { u, cells, segs }
+}
+
+/// Appends the extra layers of `shot`, seen through the camera and optics of `u`. A layer lies
+/// `plane` under the shot's specimen: its own focal plane is that much closer to it.
+priv fn Film.extras(f: Film, shot: u64, u: pblood.contract.FrameU, a: Assets, mut x: FrameInputs) {
+    let slot = f.skeleton_slot(shot) + 1
+    for i in 0..f.shots[shot].layers.len() {
+        let l = u
+        let g = f.shots[shot].layers[i].generator
+        l.gen_kind = g.id()
+        l.seed = f.seed * 7919 + f.shots[shot].layers[i].seed
+        l.density = f.shots[shot].layers[i].density
+        l.scale = f.shots[shot].layers[i].scale
+        l.wobble = f.shots[shot].layers[i].wobble
+        l.flow = f.shots[shot].layers[i].flow
+        l.focus = u.focus - f.shots[shot].layers[i].plane
+        l.focus_whip = 0.0
+        l.hidden = 0
+        l.trans_kind = f.shots[shot].layers[i].merge.id()
+        l.trans_p = f.shots[shot].layers[i].amount
+        l.trans_soft = std.num.max(f.shots[shot].layers[i].soft, 0.005)
+        l.trans_seed = l.seed ^ 0x51ab
+        l.field_first = x.fields.len().to_u32()
+        instances(mut l, f.shots[shot].layers[i].fields, a.skeletons, slot + i, mut x.cells, mut x.segs)
+        for q in f.shots[shot].layers[i].fields { x.fields.push(q.inst()) }
+        x.layers.push(l)
     }
-    let segs: Vec<pblood.contract.SegInst> = match generator {
-        .Fern => pblood.gen.fern.at(u.seed, u.t.to_f64(), u.scale, u.wobble, u.flow),
-        .Venation => if shot < a.skeletons.len() && a.skeletons[shot].len() > 0 { a.skeletons[shot].clone() } else { pblood.gen.venation.build_skeleton(u.seed, u.density, u.scale) },
-        _ => [],
-    }
-    u.cell_count = cells.len().to_u32()
-    u.seg_count = segs.len().to_u32()
-    u.field_count = f.shots[shot].fields.len().to_u32()
-    Layer { u, cells, segs }
 }
 
 priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
@@ -188,7 +238,10 @@ pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) ->
         for x in f.shots[cur.shot].fields { fields.push(x.inst()) }
         f.overlays(cur.shot, cur.local_t, 1.0, u.cam_zoom, wf, hf, a.texts, mut overlays)
         u.overlay_count = overlays.len().to_u32()
-        return FrameInputs { u, ub: u, cells: move b.cells, segs: move b.segs, parts, fields, overlays, cursor: cur }
+        let x = FrameInputs { u, ub: u, layers: [], layers_a: 0, cells: move b.cells, segs: move b.segs, parts, fields, overlays, cursor: cur }
+        f.extras(cur.shot, u, a, mut x)
+        x.layers_a = x.layers.len()
+        return x
     }
 
     // transition: shot A keeps running past its end while B starts
@@ -232,5 +285,9 @@ pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) ->
     f.overlays(cur.shot, cur.local_t, std.num.clamp(2.5 * raw - 1.5, 0.0, 1.0), ub.cam_zoom, wf, hf, a.texts, mut overlays)
     if overlays.len() > pblood.contract.MAX_OVERLAYS { overlays.truncate(pblood.contract.MAX_OVERLAYS) }
     u.overlay_count = overlays.len().to_u32()
-    FrameInputs { u, ub, cells, segs, parts, fields, overlays, cursor: cur }
+    let x = FrameInputs { u, ub, layers: [], layers_a: 0, cells, segs, parts, fields, overlays, cursor: cur }
+    f.extras(cur.shot - 1, u, a, mut x)
+    x.layers_a = x.layers.len()
+    f.extras(cur.shot, ub, a, mut x)
+    x
 }

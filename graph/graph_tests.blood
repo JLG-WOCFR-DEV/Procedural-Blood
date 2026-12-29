@@ -1,0 +1,143 @@
+namespace pblood.graph
+
+/// Two shots with everything a film can attach to them.
+priv fn rich() -> str {
+    "{ \"name\": \"t\", \"seed\": 9, \"audio\": \"synth\", \"um_per_unit\": 80.0, \"lut\": \"a.cube\", \"shots\": [
+      { \"generator\": \"physarum\", \"seconds\": 2.0, \"seed\": 11, \"caption\": \"FIG. 1\", \"scale_bar\": 20, \"reticle\": true,
+        \"titles\": [{ \"text\": \"TITLE\", \"at\": 0.5 }],
+        \"fields\": [{ \"kind\": \"radial\", \"target\": \"reveal\", \"amount\": 1.2 }, { \"kind\": \"noise\" }],
+        \"audio\": [{ \"param\": \"exposure\", \"band\": \"bass\", \"amount\": 0.1 }] },
+      { \"generator\": \"vogel\", \"mode\": \"darkfield\", \"seconds\": 2.5, \"seed\": 5, \"lut\": \"b.cube\", \"zoom_to\": 1.3,
+        \"transition\": { \"kind\": \"noise\", \"seconds\": 1.0, \"soft\": 0.2 },
+        \"layers\": [{ \"generator\": \"laminar\", \"seed\": 3, \"merge\": \"stack\", \"amount\": 0.5, \"plane\": 0.2, \"fields\": [{ \"kind\": \"wave\" }] },
+                     { \"generator\": \"cells\", \"merge\": \"depth\" }],
+        \"tracks\": [{ \"param\": \"dark_gain\", \"keys\": [{ \"t\": 0.0, \"v\": 1.0 }] }, { \"param\": \"density\", \"keys\": [{ \"t\": 0.0, \"v\": 0.5 }] }, { \"param\": \"focus\", \"keys\": [{ \"t\": 1.0, \"v\": 0.5 }] }] } ] }"
+}
+
+priv fn same_film(json: str) fails { Bad, pblood.shots.SpecError } {
+    let back = parse(from_film(json)?.encode())?.to_film()?
+    assert pblood.shots.encode_film(pblood.shots.decode_film(back)?) == pblood.shots.encode_film(pblood.shots.decode_film(json)?)
+}
+
+/// Why `g` is refused, "" when it is accepted.
+priv fn why(g: Graph) -> str {
+    let _ = g.to_film() catch { Bad { msg } => return msg }
+    ""
+}
+
+/// `rich` after some operations.
+priv fn edited(ops: [str]) -> Graph fails { Bad } {
+    let g = from_film(rich())?
+    for o in ops { g.apply(o)? }
+    g
+}
+
+test "films survive the trip through their graph" {
+    same_film(rich())?
+    same_film(pblood.shots.encode_film(pblood.shots.specimen_01()))?
+}
+
+test "the films of the project survive it too" {
+    provide { std.sys.SystemFs } {
+        for p in ["films/launch_01.json", "films/layers_01.json", "films/physarum_01.json", "films/specimen_01.json", "films/specimen_02_all6.json"] {
+            same_film(std.sys.Fs.read_text(p)?)?
+        }
+    }
+}
+
+test "every key of a shot belongs to a node" {
+    let v = json_of(std.json.encode(pblood.shots.ShotSpec {}))?
+    for k in pblood.json.keys_of(v) {
+        // these become nodes and wires of their own
+        if k is "transition" | "tracks" | "audio" | "fields" | "layers" { continue }
+        let owners: u64 = 0
+        for kind in [Kind.Clock, .Generator, .Optics, .Overlay] { for p in kind.params() { if p == k { owners += 1 } } }
+        assert owners == 1
+    }
+    for k in pblood.json.keys_of(json_of(std.json.encode(pblood.shots.LayerSpec {}))?) {
+        if k == "fields" { continue }
+        let owners: u64 = 0
+        for kind in [Kind.Generator, .Merge] { for p in kind.params() { if p == k { owners += 1 } } }
+        assert owners == 1
+    }
+}
+
+test "only what the author wrote appears, simulations get their feedback" {
+    let g = from_film(rich())?
+    let gen = g.nodes[g.find("s0.gen") ?? 0]
+    assert gen.params.len() == 2 && gen.get("density") is .None
+    assert gen.one("state") == .Some("s0.gen.memory")
+    assert g.nodes[g.find("s1.gen") ?? 0].one("state") is .None
+    // the density track drives matter, the two others drive light
+    assert g.nodes[g.find("s1.gen") ?? 0].into("signals") == ["s1.track1"]
+    assert g.nodes[g.find("s1.optics") ?? 0].into("signals") == ["s1.track0", "s1.track2"]
+    assert g.nodes[g.find("s1.optics") ?? 0].one("layer") == .Some("s1.merge2")
+}
+
+test "a wire of the wrong type is refused by name" {
+    let g = edited(["{\"op\":\"connect\",\"from\":\"s0.clock\",\"to\":\"s1.optics\",\"port\":\"layer\"}"])?
+    assert why(g) == "s1.optics.layer takes a Layer, but s0.clock (clock) gives a Time"
+    assert why(edited(["{\"op\":\"connect\",\"from\":\"s1.track1\",\"to\":\"s1.optics\",\"port\":\"signals\"}"])?).contains("belongs to the generator")
+    assert why(edited(["{\"op\":\"disconnect\",\"from\":\"s1.clock\",\"to\":\"s1.gen\",\"port\":\"time\"}"])?) == "s1.gen.time is not wired: it needs a Time"
+    assert why(edited(["{\"op\":\"set\",\"id\":\"s1.gen\",\"params\":{\"mode\":\"dic\"}}"])?).contains("a generator has no setting 'mode'")
+}
+
+test "cycles are refused unless a feedback node closes them" {
+    // merge1 -> merge2 -> merge1
+    let g = edited(["{\"op\":\"connect\",\"from\":\"s1.merge2\",\"to\":\"s1.merge1\",\"port\":\"under\"}"])?
+    let msg = why(g)
+    assert msg.starts_with("cycle: ") && msg.contains("s1.merge1 -> s1.merge2") && msg.ends_with("Only a feedback node may close a loop")
+    // a transition from the shot it leads to
+    assert why(edited(["{\"op\":\"connect\",\"from\":\"s1.transition\",\"to\":\"s1.transition\",\"port\":\"from\"}"])?).starts_with("cycle: s1.transition -> s1.transition")
+    assert why(from_film(rich())?) == ""
+}
+
+test "feedback is for simulations, and simulations need it" {
+    assert why(edited(["{\"op\":\"disconnect\",\"from\":\"s0.gen.memory\",\"to\":\"s0.gen\",\"port\":\"state\"}", "{\"op\":\"remove\",\"id\":\"s0.gen.memory\"}"])?).contains("physarum is a simulation")
+    assert why(edited(["{\"op\":\"set\",\"id\":\"s0.gen\",\"params\":{\"generator\":\"fern\"}}"])?).contains("remembers nothing")
+    // the memory of one simulation cannot feed another
+    assert why(edited(["{\"op\":\"connect\",\"from\":\"s0.gen.memory\",\"to\":\"s1.gen1\",\"port\":\"state\"}"])?).contains("does not take it back")
+}
+
+test "nothing is dropped silently" {
+    assert why(edited(["{\"op\":\"add\",\"node\":{\"id\":\"x\",\"kind\":\"field\",\"params\":{\"kind\":\"wave\"}}}"])?).contains("not connected to the output: x")
+    assert why(edited(["{\"op\":\"connect\",\"from\":\"s1.clock\",\"to\":\"s1.gen1\",\"port\":\"time\"}", "{\"op\":\"connect\",\"from\":\"s0.clock\",\"to\":\"s1.gen2\",\"port\":\"time\"}"])?).contains("must share s1.clock")
+    // a merge as the upper layer has no equivalent in the engine
+    let g = edited(["{\"op\":\"connect\",\"from\":\"s1.gen\",\"to\":\"s1.merge2\",\"port\":\"under\"}", "{\"op\":\"connect\",\"from\":\"s1.merge1\",\"to\":\"s1.merge2\",\"port\":\"over\"}", "{\"op\":\"remove\",\"id\":\"s1.gen2\"}"])?
+    assert why(g).contains("chain merges through 'under'")
+}
+
+test "rewiring reaches the film" {
+    let g = edited([
+        "{\"op\":\"add\",\"node\":{\"id\":\"veins\",\"kind\":\"generator\",\"params\":{\"generator\":\"fern\",\"seed\":7},\"in\":{\"time\":\"s0.clock\",\"fields\":[\"s0.field0\"]}}}",
+        "{\"op\":\"set\",\"id\":\"s0.optics\",\"params\":{\"mode\":\"dic\"}}",
+        "{\"op\":\"disconnect\",\"from\":\"s0.gen\",\"to\":\"s0.optics\",\"port\":\"layer\"}",
+        "{\"op\":\"add\",\"node\":{\"id\":\"m\",\"kind\":\"merge\",\"params\":{\"merge\":\"noise\",\"amount\":0.4},\"in\":{\"under\":\"s0.gen\",\"over\":\"veins\"}}}",
+        "{\"op\":\"connect\",\"from\":\"m\",\"to\":\"s0.optics\",\"port\":\"layer\"}",
+    ])?
+    let f = pblood.shots.decode_film(g.to_film()?)?
+    assert f.shots[0].mode == .Dic && f.shots[0].layers.len() == 1
+    assert f.shots[0].layers[0].generator == .Fern && f.shots[0].layers[0].merge == .Noise
+    // the shared field is written in both
+    assert f.shots[0].fields.len() == 2 && f.shots[0].layers[0].fields.len() == 1
+}
+
+test "shots are edited through the output" {
+    let cut = edited(["{\"op\":\"disconnect\",\"from\":\"s1.transition\",\"to\":\"output\",\"port\":\"shots\"}", "{\"op\":\"remove\",\"id\":\"s1.transition\"}", "{\"op\":\"connect\",\"from\":\"s1.optics\",\"to\":\"output\",\"port\":\"shots\",\"at\":0}"])?
+    let f = pblood.shots.decode_film(cut.to_film()?)?
+    assert f.shots[0].generator == .Vogel && f.shots[1].generator == .Physarum && f.shots[0].transition.kind == .Cut
+    let swapped = edited(["{\"op\":\"disconnect\",\"from\":\"s0.overlay\",\"to\":\"output\",\"port\":\"shots\"}"])?
+    assert why(swapped).contains("the first shot has nothing to transition from")
+}
+
+test "a malformed graph says where" {
+    for (text, part) in [
+        ("[]", "nodes"), ("{\"nodes\":[{\"kind\":\"clock\"}]}", "no id"), ("{\"nodes\":[{\"id\":\"a\",\"kind\":\"camera\"}]}", "unknown kind 'camera'"),
+        ("{\"nodes\":[{\"id\":\"a\",\"kind\":\"clock\",\"seconds\":4}]}", "settings go into params"), ("{\"nodes\":[{\"id\":\"a\",\"kind\":\"clock\",\"in\":{\"x\":3}}]}", "a.x"),
+    ] {
+        let msg = ""
+        let _ = parse(text) catch { Bad { msg: m } => { msg = m; Graph { nodes: [] } } }
+        assert msg.contains(part)
+    }
+    assert why(parse("{\"nodes\":[{\"id\":\"a\",\"kind\":\"clock\"}]}")?).contains("exactly one output")
+}

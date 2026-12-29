@@ -134,7 +134,29 @@ pub fn TransitionKind.hidden(k: TransitionKind, p: f32) -> u32 {
     }
 }
 
-/// Buffer capacities shared with Metal. Cells and segments hold two layers (shot A then shot B).
+/// How an extra layer of a shot joins the ones under it, in the G-buffer (`layer_merge`). The
+/// layer's own `FrameU` carries it in `trans_kind`, `trans_p` (amount), `trans_soft`, `trans_seed`.
+@derive(Copy, Eq, Show)
+pub enum MergeKind {
+    /// Two specimens on top of each other: absorbance and optical paths add up.
+    Stack
+    /// The nearest one hides the other.
+    Depth
+    /// The layer shows through a membrane that covers `amount` of the field.
+    Noise
+}
+
+pub fn MergeKind.id(k: MergeKind) -> u32 { match k { .Stack => 1, .Depth => 2, .Noise => 3 } }
+pub fn MergeKind.label(k: MergeKind) -> str { match k { .Stack => "stack", .Depth => "depth", .Noise => "noise" } }
+pub fn MergeKind.parse(s: str) -> Option<MergeKind> {
+    for k in [MergeKind.Stack, .Depth, .Noise] { if k.label() == s { return .Some(k) } }
+    .None
+}
+
+/// Layers one shot may add to its own generator.
+pub const MAX_LAYERS: u64 = 2
+
+/// Buffer capacities shared with Metal, per layer (a frame holds up to two shots of 1 + MAX_LAYERS).
 pub const MAX_CELLS: u64 = 64
 pub const MAX_SEGS: u64 = 512
 pub const MAX_PARTS: u64 = 160

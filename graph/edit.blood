@@ -1,0 +1,102 @@
+/// Rewiring: a list of small operations applied in order, then checked as a whole.
+namespace pblood.graph
+
+/// Applies one operation:
+/// `{"op": "add", "node": {…}}`, `{"op": "remove", "id"}`, `{"op": "set", "id", "params": {…}}`
+/// (null restores a default), `{"op": "connect", "from", "to", "port", "at"?}` (replaces the wire of
+/// a single port, inserts into a list at `at`, else at its end) or
+/// `{"op": "disconnect", "from", "to", "port"}`.
+pub fn Graph.apply(mut g: Graph, op: str) fails { Bad } {
+    let v = json_of(op)?
+    let name = pblood.json.text(v, "op") ?? fail Bad { msg: "an operation needs op: add, remove, set, connect or disconnect" }
+    let known: Vec<str> = if name == "add" { ["op", "node"] } else if name == "remove" { ["op", "id"] } else if name == "set" { ["op", "id", "params"] }
+        else if name == "connect" { ["op", "from", "to", "port", "at"] } else if name == "disconnect" { ["op", "from", "to", "port"] }
+        else { fail Bad { msg: "unknown op '$name' (add, remove, set, connect, disconnect)" } }
+    for k in pblood.json.keys_of(v) {
+        let ok = false
+        for x in known { if x == k { ok = true } }
+        if !ok { fail Bad { msg: "$name has no '$k' (${words(known)})" } }
+    }
+    if name == "add" {
+        let n = parse_node(pblood.json.value(v, "node") ?? fail Bad { msg: "add needs a node" })?
+        if g.find(n.id) is .Some(_) { fail Bad { msg: "there is already a node '${n.id}'" } }
+        g.nodes.push(n)
+        return
+    }
+    if name == "remove" {
+        let i = g.named(v, "id")?
+        let id = g.nodes[i].id.clone()
+        let _ = g.nodes.remove(i) catch { std.NotFound { .. } => return }
+        for j in 0..g.nodes.len() { g.nodes[j].unplug(id, "") }
+        return
+    }
+    if name == "set" {
+        let i = g.named(v, "id")?
+        let p = v.get_view("params") ?? fail Bad { msg: "set needs params" }
+        if !p.is_object() { fail Bad { msg: "params must be an object" } }
+        for k in pblood.json.keys_of(p) { g.nodes[i].put(k, pblood.json.value(p, k)) }
+        return
+    }
+    let from = g.named(v, "from")?
+    let to = g.named(v, "to")?
+    let id = g.nodes[from].id.clone()
+    let port = pblood.json.text(v, "port") ?? fail Bad { msg: "$name needs a port" }
+    let spec = g.nodes[to].kind.port(port) ?? fail Bad { msg: "${g.nodes[to].id}: a ${g.nodes[to].kind.label()} has no input '$port'" }
+    if name == "disconnect" {
+        let there = false
+        for x in g.nodes[to].into(port) { if x == id { there = true } }
+        if !there { fail Bad { msg: "$id is not wired to ${g.nodes[to].id}.$port" } }
+        g.nodes[to].unplug(id, port)
+        return
+    }
+    let at: Option<u64> = .None
+    if v.get_view("at") is .Some(x) { at = .Some(x.as_u64() ?? fail Bad { msg: "at must be a position, from 0" }) }
+    if at is .Some(_) && !spec.many { fail Bad { msg: "${g.nodes[to].id}.$port takes a single wire: at has no meaning there" } }
+    let wires: Vec<str> = if spec.many { g.nodes[to].into(port) } else { [] }
+    let k = std.num.min(at ?? wires.len(), wires.len())
+    let next: Vec<str> = []
+    for i in 0..wires.len() { if i == k { next.push(id.clone()) }; next.push(wires[i].clone()) }
+    if k == wires.len() { next.push(id.clone()) }
+    g.nodes[to].plug(port, next)
+}
+
+priv fn Graph.named(g: Graph, v: std.json.Value, key: str) -> u64 fails { Bad } {
+    let id = pblood.json.text(v, key) ?? fail Bad { msg: "the operation needs '$key', the id of a node" }
+    g.find(id) ?? fail Bad { msg: "no node '$id'" }
+}
+
+/// Sets a setting, or drops it when `json` is none.
+pub fn Node.put(mut n: Node, key: str, json: Option<str>) {
+    let out: Vec<Param> = []
+    let done = false
+    for p in n.params {
+        if p.key != key { out.push(Param { key: p.key.clone(), json: p.json.clone() }); continue }
+        if json is .Some(j) { out.push(Param { key: key.clone(), json: j.clone() }) }
+        done = true
+    }
+    if !done { if json is .Some(j) { out.push(Param { key: key.clone(), json: j.clone() }) } }
+    n.params = out
+}
+
+/// Replaces everything plugged into `port`.
+pub fn Node.plug(mut n: Node, port: str, from: Vec<str>) {
+    let out: Vec<Wire> = []
+    let done = false
+    for w in n.wires {
+        if w.port != port { out.push(Wire { port: w.port.clone(), from: w.from.clone() }) }
+        else { done = true; if from.len() > 0 { out.push(Wire { port: port.clone(), from: from.clone() }) } }
+    }
+    if !done && from.len() > 0 { out.push(Wire { port: port.clone(), from: from.clone() }) }
+    n.wires = out
+}
+
+/// Removes `id` from `port`, or from every port when it is empty.
+priv fn Node.unplug(mut n: Node, id: str, port: str) {
+    let out: Vec<Wire> = []
+    for w in n.wires {
+        let from: Vec<str> = []
+        for f in w.from { if f != id || (!port.is_empty() && w.port != port) { from.push(f.clone()) } }
+        if from.len() > 0 { out.push(Wire { port: w.port.clone(), from }) }
+    }
+    n.wires = out
+}

@@ -1,0 +1,120 @@
+/// The node kinds of a film graph: what each one takes, what it gives, and which settings it holds.
+/// This table is the whole type system; `check` reads nothing else.
+namespace pblood.graph
+
+/// What travels along a wire.
+@derive(Copy, Eq, Show)
+pub enum Type {
+    /// The clock of a shot.
+    Time
+    /// A falloff over the specimen.
+    Field
+    /// A parameter driven over time.
+    Signal
+    Sound
+    /// What a simulation remembers from one frame to the next.
+    State
+    /// A G-buffer: matter, before any light.
+    Layer
+    /// Matter seen through a microscope, ready for the edit.
+    Shot
+}
+
+pub fn Type.label(t: Type) -> str {
+    match t { .Time => "Time", .Field => "Field", .Signal => "Signal", .Sound => "Sound", .State => "State", .Layer => "Layer", .Shot => "Shot" }
+}
+
+/// One input of a node. `many` ports take an ordered list of wires, the others a single one.
+pub struct Port { pub name: str, pub takes: Type, pub required: bool = false, pub many: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Clock, Field, Track, Soundtrack, Audio, Generator, Feedback, Merge, Optics, Overlay, Transition, Output }
+
+pub fn Kind.all() -> Vec<Kind> {
+    [.Clock, .Field, .Track, .Soundtrack, .Audio, .Generator, .Feedback, .Merge, .Optics, .Overlay, .Transition, .Output]
+}
+
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .Clock => "clock", .Field => "field", .Track => "track", .Soundtrack => "soundtrack", .Audio => "audio",
+        .Generator => "generator", .Feedback => "feedback", .Merge => "merge", .Optics => "optics",
+        .Overlay => "overlay", .Transition => "transition", .Output => "output",
+    }
+}
+
+pub fn Kind.parse(s: str) -> Option<Kind> {
+    for k in Kind.all() { if k.label() == s { return .Some(k) } }
+    .None
+}
+
+/// What the node gives, none for the output.
+pub fn Kind.gives(k: Kind) -> Option<Type> {
+    match k {
+        .Clock => .Some(.Time), .Field => .Some(.Field), .Track | .Audio => .Some(.Signal), .Soundtrack => .Some(.Sound),
+        .Generator | .Merge => .Some(.Layer), .Feedback => .Some(.State),
+        .Optics | .Overlay | .Transition => .Some(.Shot), .Output => .None,
+    }
+}
+
+pub fn Kind.ports(k: Kind) -> Vec<Port> {
+    match k {
+        .Clock | .Field | .Track | .Soundtrack => [],
+        .Audio => [Port { name: "sound", takes: .Sound }],
+        .Generator => [
+            Port { name: "time", takes: .Time, required: true },
+            Port { name: "fields", takes: .Field, many: true },
+            Port { name: "signals", takes: .Signal, many: true },
+            Port { name: "state", takes: .State },
+        ],
+        .Feedback => [Port { name: "layer", takes: .Layer, required: true }],
+        .Merge => [Port { name: "under", takes: .Layer, required: true }, Port { name: "over", takes: .Layer, required: true }],
+        .Optics => [Port { name: "layer", takes: .Layer, required: true }, Port { name: "signals", takes: .Signal, many: true }],
+        .Overlay => [Port { name: "shot", takes: .Shot, required: true }],
+        .Transition => [Port { name: "from", takes: .Shot, required: true }, Port { name: "to", takes: .Shot, required: true }],
+        .Output => [Port { name: "shots", takes: .Shot, required: true, many: true }, Port { name: "sound", takes: .Sound }],
+    }
+}
+
+pub fn Kind.port(k: Kind, name: str) -> Option<Port> {
+    for p in k.ports() { if p.name == name { return .Some(Port { name: p.name.clone(), takes: p.takes, required: p.required, many: p.many }) } }
+    .None
+}
+
+/// The settings of a node, named as in `film.json`.
+pub fn Kind.params(k: Kind) -> Vec<str> {
+    match k {
+        .Clock => ["seconds", "speed"],
+        .Field => ["kind", "target", "invert", "seed", "x", "y", "radius", "soft", "angle", "freq", "speed", "amount"],
+        .Track => ["param", "keys"],
+        .Soundtrack => ["source"],
+        .Audio => ["param", "band", "amount"],
+        .Generator => ["generator", "seed", "density", "scale", "wobble", "flow"],
+        .Feedback => [],
+        .Merge => ["merge", "amount", "soft", "plane"],
+        .Optics => ["mode", "focus_from", "focus_to", "rack_at", "rack_for", "rack_ease", "zoom_from", "zoom_to", "pan_x", "pan_y", "roll", "lut"],
+        .Overlay => ["titles", "caption", "scale_bar", "reticle"],
+        .Transition => ["kind", "seconds", "ease", "soft"],
+        .Output => ["name", "fps", "seed", "lut", "um_per_unit"],
+    }
+}
+
+/// One line per kind, for the CLI and for agents: `merge(under: Layer!, over: Layer!) -> Layer  settings: …`.
+pub fn catalogue() -> str {
+    let s = ""
+    for k in Kind.all() {
+        s.push("${k.label()}(")
+        let ports = k.ports()
+        for i in 0..ports.len() {
+            if i > 0 { s.push(", ") }
+            s.push("${ports[i].name}: ${ports[i].takes.label()}")
+            if ports[i].many { s.push("*") }
+            if ports[i].required { s.push("!") }
+        }
+        s.push(")")
+        if k.gives() is .Some(t) { s.push(" -> ${t.label()}") }
+        let ps = k.params()
+        for i in 0..ps.len() { s.push(if i == 0 { "  settings: " } else { ", " }); s.push(ps[i]) }
+        s.push("\n")
+    }
+    s
+}

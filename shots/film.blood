@@ -25,6 +25,23 @@ pub struct Title {
     pub align: u32 = 1
 }
 
+/// A second specimen in the same shot: it shares the shot's clock, camera and optics.
+pub struct Layer {
+    pub generator: pblood.contract.Generator = .Cells
+    pub seed: u32 = 1
+    pub density: f32 = 0.82
+    pub scale: f32 = 1.0
+    pub wobble: f32 = 1.0
+    pub flow: f32 = 0.25
+    pub fields: Vec<pblood.fields.Field> = []
+    pub merge: pblood.contract.MergeKind = .Stack
+    pub amount: f32 = 1.0
+    /// Width of the seam of the depth and noise merges.
+    pub soft: f32 = 0.16
+    /// Distance under the shot's own specimen (negative: above it), in focus units.
+    pub plane: f32 = 0.0
+}
+
 pub struct Shot {
     pub generator: pblood.contract.Generator = .Cells
     pub mode: pblood.contract.Mode = .PhaseContrast
@@ -52,6 +69,8 @@ pub struct Shot {
     pub tracks: Vec<Track> = []
     pub audio: Vec<AudioMod> = []
     pub fields: Vec<pblood.fields.Field> = []
+    /// Merged in order over the shot's own generator.
+    pub layers: Vec<Layer> = []
     pub speed: Vec<SpeedKey> = []
     /// `.cube` path of this shot's LUT; empty follows the film.
     pub lut: str = ""

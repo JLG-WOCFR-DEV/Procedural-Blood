@@ -1,0 +1,146 @@
+/// A film as a typed graph of nodes. The graph is not a second format to keep in sync: `from_film`
+/// and `to_film` convert it from and to the very JSON the engine, the studio and the MCP share.
+///
+/// ```json
+/// { "nodes": [
+///   { "id": "s0.gen", "kind": "generator", "params": { "generator": "cells" }, "in": { "time": "s0.clock" } } ] }
+/// ```
+/// Every kind gives a single thing, so a wire is named by the node it comes from.
+namespace pblood.graph
+
+/// Why a graph is refused, naming the node and the port to correct.
+@derive(Show)
+pub struct Bad { pub msg: str }
+
+/// A setting and its JSON, exactly as written.
+pub struct Param { pub key: str, pub json: str }
+
+/// What is plugged into a port, in order.
+pub struct Wire { pub port: str, pub from: Vec<str> }
+
+pub struct Node { pub id: str, pub kind: Kind, pub params: Vec<Param> = [], pub wires: Vec<Wire> = [] }
+
+pub struct Graph { pub nodes: Vec<Node> }
+
+pub fn Graph.find(g: Graph, id: str) -> Option<u64> {
+    for i in 0..g.nodes.len() { if g.nodes[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Node ids plugged into `port`.
+pub fn Node.into(n: Node, port: str) -> Vec<str> {
+    for w in n.wires { if w.port == port { return w.from.clone() } }
+    []
+}
+
+/// The single node plugged into `port`.
+pub fn Node.one(n: Node, port: str) -> Option<str> {
+    let v = n.into(port)
+    if v.len() == 0 { .None } else { .Some(v[0].clone()) }
+}
+
+pub fn Node.get(n: Node, key: str) -> Option<str> {
+    for p in n.params { if p.key == key { return .Some(p.json.clone()) } }
+    .None
+}
+
+/// The string held by setting `key`, `default` when it is not set.
+pub fn Node.word(n: Node, key: str, default: str) -> str {
+    let j = n.get(key) ?? return default.clone()
+    let v = std.json.Value.parse(j) catch { std.json.Bad { .. } => return default.clone() }
+    v.as_str() ?? default.clone()
+}
+
+pub fn Node.simulated(n: Node) -> bool {
+    if n.kind != .Generator { return false }
+    if pblood.contract.Generator.parse(n.word("generator", "cells")) is .Some(g) { g.simulated() } else { false }
+}
+
+// --- JSON --------------------------------------------------------------------------------------
+
+priv fn json_of(text: str) -> std.json.Value fails { Bad } {
+    std.json.Value.parse(text) catch { e => fail Bad { msg: "not JSON: $e" } }
+}
+
+priv fn words(xs: [str]) -> str {
+    let s = ""
+    for x in xs { if !s.is_empty() { s.push(", ") }; s.push(x) }
+    s
+}
+
+pub fn parse_node(text: str) -> Node fails { Bad } {
+    let v = json_of(text)?
+    if !v.is_object() { fail Bad { msg: "a node must be an object with id, kind, params and in" } }
+    for k in pblood.json.keys_of(v) { if k != "id" && k != "kind" && k != "params" && k != "in" { fail Bad { msg: "unknown key '$k' in a node (id, kind, params, in): settings go into params" } } }
+    let id = pblood.json.text(v, "id") ?? fail Bad { msg: "a node has no id" }
+    if id.is_empty() { fail Bad { msg: "a node has an empty id" } }
+    let label = pblood.json.text(v, "kind") ?? fail Bad { msg: "$id: no kind" }
+    let kinds: Vec<str> = []
+    for k in Kind.all() { kinds.push(k.label()) }
+    let kind = Kind.parse(label) ?? fail Bad { msg: "$id: unknown kind '$label' (${words(kinds)})" }
+    let n = Node { id, kind }
+    if v.get_view("params") is .Some(p) {
+        if !p.is_object() { fail Bad { msg: "${n.id}: params must be an object" } }
+        for k in pblood.json.keys_of(p) { if pblood.json.value(p, k) is .Some(j) { n.params.push(Param { key: k.clone(), json: j }) } }
+    }
+    if v.get_view("in") is .Some(p) {
+        if !p.is_object() { fail Bad { msg: "${n.id}: in must be an object, port by port" } }
+        for k in pblood.json.keys_of(p) {
+            let x = p.get_view(k) ?? continue
+            let from: Vec<str> = []
+            if x.as_str() is .Some(s) { from.push(s) }
+            else if x.is_array() {
+                for i in 0..x.len() {
+                    let y = x.at_view(i) ?? continue
+                    from.push(y.as_str() ?? fail Bad { msg: "${n.id}.$k: a wire is the id of a node" })
+                }
+            } else if !x.is_null() { fail Bad { msg: "${n.id}.$k: a wire is the id of a node, or a list of ids" } }
+            if from.len() > 0 { n.wires.push(Wire { port: k.clone(), from }) }
+        }
+    }
+    n
+}
+
+pub fn parse(text: str) -> Graph fails { Bad } {
+    let v = json_of(text)?
+    let l = v.get_view("nodes") ?? fail Bad { msg: "a graph is { \"nodes\": [...] }" }
+    if !l.is_array() { fail Bad { msg: "nodes must be a list" } }
+    let nodes: Vec<Node> = []
+    for i in 0..l.len() { if l.at_view(i) is .Some(x) { nodes.push(parse_node(x.encode())?) } }
+    Graph { nodes }
+}
+
+pub fn Node.encode(n: Node) -> str {
+    let keys: Vec<str> = ["id", "kind"]
+    let values: Vec<str> = [std.json.encode(n.id), std.json.encode(n.kind.label())]
+    if n.params.len() > 0 {
+        let k: Vec<str> = []
+        let v: Vec<str> = []
+        for p in n.params { k.push(p.key.clone()); v.push(p.json.clone()) }
+        keys.push("params"); values.push(pblood.json.object(k, v))
+    }
+    if n.wires.len() > 0 {
+        let k: Vec<str> = []
+        let v: Vec<str> = []
+        for w in n.wires {
+            let many = if n.kind.port(w.port) is .Some(p) { p.many } else { w.from.len() != 1 }
+            let ids: Vec<str> = []
+            for f in w.from { ids.push(std.json.encode(f)) }
+            k.push(w.port.clone())
+            v.push(if many { pblood.json.list(ids) } else { ids[0].clone() })
+        }
+        keys.push("in"); values.push(pblood.json.object(k, v))
+    }
+    pblood.json.object(keys, values)
+}
+
+/// The graph as JSON, one node per line.
+pub fn Graph.encode(g: Graph) -> str {
+    let s = "{\n  \"nodes\": [\n"
+    for i in 0..g.nodes.len() {
+        s.push("    ${g.nodes[i].encode()}")
+        s.push(if i + 1 < g.nodes.len() { ",\n" } else { "\n" })
+    }
+    s.push("  ]\n}\n")
+    s
+}

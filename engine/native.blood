@@ -11,8 +11,8 @@ pub extern service Native {
     fn set_lut(h: u64, slot: u64, rgb: [f32], n: u64) -> u64 = "pb_engine_set_lut"
     fn set_blue_noise(h: u64, v: [f32], n: u64) -> u64 = "pb_engine_set_blue_noise"
     fn set_text(h: u64, slot: u64, utf8: [u8], px: f32, weight: u64, tracking: f32, mut w_out: f32, mut h_out: f32) -> u64 = "pb_engine_set_text"
-    fn render(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst]) -> u64 = "pb_engine_render"
-    fn render_async(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], slot: u64) -> u64 = "pb_engine_render_async"
+    fn render(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst]) -> u64 = "pb_engine_render"
+    fn render_async(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], slot: u64) -> u64 = "pb_engine_render_async"
     fn readback_rgb48_wait(h: u64, slot: u64, mut dst: [u8]) -> u64 = "pb_engine_readback_rgb48_wait"
     fn last_error(h: u64, mut out: [u8]) -> u64 = "pb_engine_last_error"
     fn stats(h: u64, mut out: [f32]) -> u64 = "pb_engine_stats"
@@ -115,7 +115,7 @@ pub fn Engine.set_output(e: Engine, o: Output) needs { Native } {
 
 /// Renders one frame and waits for it.
 pub fn Engine.render(e: Engine, x: pblood.shots.FrameInputs) -> bool needs { Native } {
-    Native.render(e.handle, x.u, x.ub, x.cells, x.segs, x.parts, x.fields, x.overlays) != 0
+    Native.render(e.handle, x.u, x.ub, x.layers, x.layers_a, x.cells, x.segs, x.parts, x.fields, x.overlays) != 0
 }
 
 /// Histogram of the frame last rendered for display: 128 bins of R, G, B, then luma. Empty when
@@ -142,7 +142,7 @@ pub fn Engine.readback_half(e: Engine, plane: u64) -> Vec<u16> needs { Native } 
 
 /// Submits one frame into readback `slot` without waiting.
 pub fn Engine.render_async(e: Engine, x: pblood.shots.FrameInputs, slot: u64) -> bool needs { Native } {
-    Native.render_async(e.handle, x.u, x.ub, x.cells, x.segs, x.parts, x.fields, x.overlays, slot) != 0
+    Native.render_async(e.handle, x.u, x.ub, x.layers, x.layers_a, x.cells, x.segs, x.parts, x.fields, x.overlays, slot) != 0
 }
 
 pub fn Engine.readback_rgb48_wait(e: Engine, slot: u64, mut dst: [u8]) -> u64 needs { Native } {

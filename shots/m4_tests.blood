@@ -144,3 +144,49 @@ test "a shot the transition hides is not rendered, and only then" {
     assert compose(transfer, Assets {}, 180, 640, 360, Overrides {}).u.hidden == 0
     assert compose(decode_film(two_shots("noise"))?, Assets {}, 121, 640, 360, Overrides {}).u.hidden == 0
 }
+
+/// A shot of cells with two layers, followed by a vogel shot with one.
+priv fn layered() -> str {
+    "{ \"name\": \"t\", \"shots\": [
+      { \"generator\": \"cells\", \"seconds\": 2.0, \"seed\": 11, \"fields\": [{ \"kind\": \"radial\" }],
+        \"layers\": [{ \"generator\": \"venation\", \"seed\": 3, \"density\": 0.9, \"plane\": 0.2, \"amount\": 0.5 }, { \"generator\": \"cells\", \"seed\": 4, \"merge\": \"depth\", \"fields\": [{ \"kind\": \"wave\" }, { \"kind\": \"noise\" }] }] },
+      { \"generator\": \"vogel\", \"seconds\": 2.0, \"seed\": 5, \"transition\": { \"kind\": \"noise\", \"seconds\": 1.0 },
+        \"layers\": [{ \"generator\": \"fern\", \"seed\": 8, \"merge\": \"noise\" }] } ] }"
+}
+
+test "layers share the camera and optics of their shot, not its specimen" {
+    let f = decode_film(layered())?
+    let x = compose(f, Assets { skeletons: f.skeletons() }, 60, 640, 360, Overrides {})
+    assert x.layers.len() == 2 && x.layers_a == 2
+    let v = x.layers[0]
+    assert v.cam_x == x.u.cam_x && v.cam_zoom == x.u.cam_zoom && v.aperture == x.u.aperture && v.mode == x.u.mode && v.t == x.u.t
+    assert v.seed != x.u.seed && (x.u.focus - v.focus - 0.2).abs() < 0.00001
+    assert v.trans_kind == pblood.contract.MergeKind.Stack.id() && v.trans_p == 0.5
+    // instances follow one another in the shared buffers
+    assert v.seg_first == 0 && v.seg_count.to_u64() == x.segs.len() && v.seg_count > 80
+    assert x.layers[1].cell_first == x.u.cell_count && x.layers[1].cell_count + x.u.cell_count == x.cells.len().to_u32()
+    assert x.layers[1].field_first == 1 && x.layers[1].field_count == 2 && x.fields.len() == 3
+    // precomputed or not, the veins are the same
+    let raw = compose(f, Assets {}, 60, 640, 360, Overrides {})
+    assert raw.segs.len() == x.segs.len() && raw.segs[40].bx == x.segs[40].bx
+}
+
+test "during a transition each layer follows its own shot" {
+    let f = decode_film(layered())?
+    let x = compose(f, Assets { skeletons: f.skeletons() }, 150, 640, 360, Overrides {})
+    assert x.layers.len() == 3 && x.layers_a == 2
+    assert x.layers[0].local_frame == x.u.local_frame && x.layers[2].local_frame == x.ub.local_frame
+    assert x.layers[2].gen_kind == pblood.contract.Generator.Fern.id() && x.layers[2].cam_zoom == x.ub.cam_zoom
+    assert x.layers[2].seg_first.to_u64() + x.layers[2].seg_count.to_u64() == x.segs.len()
+    let after = compose(f, Assets {}, 200, 640, 360, Overrides {})
+    assert after.layers.len() == 1 && after.layers_a == 1
+}
+
+test "impossible layers are refused, and layers round-trip" {
+    let f = decode_film(layered())?
+    assert encode_film(decode_film(encode_film(f))?) == encode_film(f)
+    assert refused("{ \"shots\": [{ \"layers\": [{ \"merge\": \"add\" }] }] }")
+    assert refused("{ \"shots\": [{ \"layers\": [{ \"amount\": 1.5 }] }] }")
+    assert refused("{ \"shots\": [{ \"layers\": [{}, {}, {}] }] }")
+    assert refused("{ \"shots\": [{ \"speed\": [{ \"at\": 0.0, \"rate\": 2.0 }], \"layers\": [{ \"generator\": \"laminar\" }] }] }")
+}

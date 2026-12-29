@@ -12,6 +12,9 @@
 ///                 [--shader PATH]                try another shader source without rebuilding
 ///   pblood suite  [--film PATH] [--size WxH] [--out PATH] [--baseline PATH]
 ///                                                  every generator and transition, as JSON
+///   pblood graph  --film PATH [--out PATH]         the film as a typed graph of nodes, as JSON
+///   pblood graph  --graph PATH [--out PATH]        check a graph and write the film it describes
+///   pblood graph                                   the node kinds, their inputs and settings
 ///   pblood mcp                                     serve the film tools to an agent, on stdio
 ///   pblood header                                  write the generated MSL and C contract headers
 ///   pblood score  --film PATH [--out PATH]         write the film's soundtrack as WAV
@@ -30,6 +33,7 @@ pub struct Args {
     pub frame: u64 = 0
     pub out: str = ""
     pub film: str = ""
+    pub graph: str = ""
     pub lut: str = ""
     pub look: str = "petrol"
     pub baseline: str = ""
@@ -97,6 +101,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else if f == "--frame" { a.frame = num(v, f)? }
         else if f == "--out" { a.out = v }
         else if f == "--film" { a.film = v }
+        else if f == "--graph" { a.graph = v }
         else if f == "--lut" { a.lut = v }
         else if f == "--baseline" { a.baseline = v }
         else if f == "--shader" { a.shader = v }
@@ -112,6 +117,8 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         i += 2
     }
     if !a.shader.is_empty() && a.cmd != "bench" { fail Usage { msg: "--shader is for bench only" } }
+    if !a.graph.is_empty() && a.cmd != "graph" { fail Usage { msg: "--graph is for the graph command: pblood graph --graph PATH --out film.json" } }
+    if !a.graph.is_empty() && !a.film.is_empty() { fail Usage { msg: "give either --film or --graph" } }
     if a.passes && a.format != .Exr { fail Usage { msg: "--passes needs --format exr" } }
     if a.resume && !a.format.sequence() { fail Usage { msg: "--resume needs --format png16 or exr: a video file cannot be continued" } }
     a
@@ -170,6 +177,19 @@ priv fn cmd_film(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.Io
     let f = pblood.shots.specimen_01()
     std.sys.write_text(path, pblood.shots.encode_film(f))?
     say("wrote $path (${f.shots.len()} shots, ${f.total_frames()} frames)")
+}
+
+priv fn cmd_graph(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { pblood.graph.Bad, std.sys.IoError, std.Malformed } {
+    if a.film.is_empty() && a.graph.is_empty() {
+        say("Node kinds: input ports (* a list, ! required) -> what the node gives, then its settings.")
+        say(pblood.graph.catalogue())
+        return
+    }
+    let text = if !a.graph.is_empty() { pblood.graph.parse(std.sys.Fs.read_text(a.graph)?)?.to_film()? }
+        else { pblood.graph.from_film(std.sys.Fs.read_text(a.film)?)?.encode() }
+    if a.out.is_empty() { say(text); return }
+    std.sys.write_text(a.out, text)?
+    say("wrote ${a.out}")
 }
 
 priv fn print_report(label: str, rep: pblood.export.Report, e: pblood.engine.Engine, enc_label: str) needs { std.sys.Stdio, pblood.engine.Native } {
@@ -290,6 +310,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             else if a.cmd == "score" { cmd_score(a)? }
             else if a.cmd == "lut" { cmd_lut(a)? }
             else if a.cmd == "film" { cmd_film(a)? }
+            else if a.cmd == "graph" { cmd_graph(a)? }
             else if a.cmd == "render" { cmd_render(a)? }
             else if a.cmd == "bench" { cmd_bench(a)? }
             else if a.cmd == "suite" { cmd_suite(a)? }
@@ -305,6 +326,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         } catch {
             pblood.engine.EngineError { msg } => { say("pblood: engine: $msg"); 1 },
             pblood.shots.SpecError { msg } => { say("pblood: film: $msg"); 1 },
+            pblood.graph.Bad { msg } => { say("pblood: graph: $msg"); 1 },
             pblood.export.ExportError { msg } => { say("pblood: export: $msg"); 1 },
             audio.Error { detail } => { say("pblood: audio: $detail"); 1 },
             color.CurveError { kind, index } => { say("pblood: curve ${kind} $index"); 1 },

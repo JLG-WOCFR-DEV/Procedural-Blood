@@ -1,0 +1,52 @@
+/// Small helpers to read and rebuild JSON as text, so an edit keeps every value its author wrote.
+namespace pblood.json
+
+/// The keys of an object, in file order.
+pub fn keys_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..v.len() { out.push(keys[i].clone()) } }
+    out
+}
+
+pub fn object(keys: [str], values: [str]) -> str {
+    let s = "{"
+    for i in 0..keys.len() {
+        if i > 0 { s.push(",") }
+        s.push(std.json.encode(keys[i]))
+        s.push(":")
+        s.push(values[i])
+    }
+    s.push("}")
+    s
+}
+
+pub fn list(items: [str]) -> str {
+    let s = "["
+    for i in 0..items.len() {
+        if i > 0 { s.push(",") }
+        s.push(items[i])
+    }
+    s.push("]")
+    s
+}
+
+/// The JSON of each element of `v[key]`; empty when there is no such list.
+pub fn items(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let l = v.get_view(key) ?? return out
+    if !l.is_array() { return out }
+    for i in 0..l.len() { if l.at_view(i) is .Some(x) { out.push(x.encode()) } }
+    out
+}
+
+/// The JSON of `v[key]`, none when the key is absent or null.
+pub fn value(v: std.json.Value, key: str) -> Option<str> {
+    let x = v.get_view(key) ?? return .None
+    if x.is_null() { .None } else { .Some(x.encode()) }
+}
+
+/// The string `v[key]`.
+pub fn text(v: std.json.Value, key: str) -> Option<str> {
+    let x = v.get_view(key) ?? return .None
+    x.as_str()
+}

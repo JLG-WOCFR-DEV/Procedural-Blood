@@ -13,7 +13,7 @@ partie, le manque est écrit. `[ ]` : à faire. Une cible n'est jamais présent�
 | M3 | Six générateurs, simulations à checkpoints | fait, corrigé en M4 (voir § 2) |
 | M4 | Transitions G-buffer, champs, pistes, audio, titres, film `launch_01` | fait |
 | **M5** | **Budgets GPU, Physarum à agents, serveur MCP, archivage, master 4K60** | **fait, trois réserves (voir § 4)** |
-| M6 | Lever les réserves de M5, studio interactif, puis graphe nodal | **en cours** : budgets 4K et studio faits (voir § 5) |
+| M6 | Lever les réserves de M5, studio interactif, puis graphe nodal | **en cours** : budgets 4K, studio et graphe typé faits (voir § 5) |
 
 ---
 
@@ -162,8 +162,34 @@ le studio en M6.
   - Vérifié par 13 tests et par des scripts d'événements (`--replay`) joués dans la vraie fenêtre et sans fenêtre, avec les
     mêmes résultats. Le panneau coûte moins d'1 ms de processeur par image.
   - Les exports sont inchangés : 7 images sur 7 identiques au commit précédent.
-- [ ] **Graphe typé** (`pkg/graph`) : `Generator`, `Field`, `Feedback`, `Merge`, `Optics`, `Overlay`, `Output`. Types
-  vérifiés, cycles interdits hors `Feedback`, même JSON que le MCP.
+- [x] **Graphe typé** (`graph/`, cycles trouvés par `pkg/graph`) : douze types de nœuds (`clock`, `field`, `track`,
+  `soundtrack`, `audio`, `generator`, `feedback`, `merge`, `optics`, `overlay`, `transition`, `output`).
+  - **Une seule source** : le graphe est une vue de `film.json`, pas un second format. Les cinq films du dépôt font
+    l'aller-retour sans changer ; un test vérifie que chaque réglage d'un plan appartient à un nœud et un seul.
+  - **Refus nommés** : mauvais type de fil, entrée manquante, nœud qui n'atteint pas la sortie, cycle hors `feedback` (le
+    chemin est donné), simulation sans mémoire, mémoire branchée ailleurs.
+  - **Mêmes nœuds partout** : `pblood graph` dans les deux sens, et trois outils MCP (`inspect_graph`, `edit_graph`,
+    `create_from_graph`). Une réécriture s'applique en entier ou pas du tout.
+- [x] **Couches dans un plan** (`layers`), sans quoi `merge` n'aurait rien eu à commander : jusqu'à deux spécimens de plus,
+  fusionnés dans le G-buffer avant l'optique (`stack`, `depth`, `noise`), y compris pendant une transition.
+  - Exemple : [`films/layers_01.json`](films/layers_01.json). Rendu à rebours identique bit à bit sur ses 780 images en 720p.
+  - Les films sans couche sont inchangés : 7 images témoins de `launch_01` sur 7 identiques au commit précédent.
+  - Coût en 4K `--strict`, médianes relevées GPU libre, **avant** la dernière optimisation :
+
+    | Plan 4K | Total | Passe des couches | Simulation |
+    |---|---|---|---|
+    | `cells` seul | 22,3 ms | | |
+    | `cells` + `fern` | 35,5 ms | 13,1 ms | |
+    | `cells` + `physarum` | 41,0 ms | 15,8 ms | 11,4 ms |
+    | `cells` + `fern` + `cells` | 51,9 ms | 29,6 ms | |
+
+    Une couche coûte donc son générateur, plus environ 7,5 ms de fusion. Depuis, la fusion saute les pixels où la couche est vide : la
+    passe baisse de 20 à 40 % en mesures alternées, machine chargée. Chiffres absolus à reprendre au calme. Mémoire GPU : 480 → 623 Mio
+    avec des couches, 826 Mio avec le physarum.
+- [ ] **Limites du graphe.** Un `feedback` libre (réinjecter n'importe quelle couche) est refusé : il lui faudrait ses propres
+  checkpoints, sinon une image dépendrait de l'ordre de lecture. Une couche ne peut être ni animée ni pilotée par le son.
+  Les noms de nœuds ne sont pas conservés dans le film. L'outil MCP n'a été essayé que par un client de test, pas par un
+  véritable agent.
 - [ ] **Éditeur visuel** du graphe, seulement une fois le format éprouvé par le MCP.
 
 ---

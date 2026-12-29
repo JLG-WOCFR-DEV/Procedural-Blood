@@ -37,6 +37,7 @@ blood build pblood.main -o build/pblood      # binary in build/
 ./build/pblood bench --film films/specimen_01.json --size 1920x1080 --strict     # --strict (Safe) or --fast
 ./build/pblood bench --film films/specimen_01.json --size 3840x2160 --strict
 ./build/pblood bench --shader my_variant.metal                                 # try a shader without rebuilding
+./build/pblood graph --film films/layers_01.json --out out/layers.graph.json    # the film as a typed graph (and back: --graph)
 ./build/pblood header                                                            # writes shaders/ and native/generated/contract.h
 ./build/pblood lut                                                               # writes looks/petrol_emerald.cube
 ./build/pblood lut --look amber                                                  # writes looks/amber_sepia.cube
@@ -62,11 +63,67 @@ Everything in a shot is optional except what you want to change; unknown keys ar
 | `transition.kind` | `cut`, `dissolve`, `depth`, `noise`, `focus_whip`, `transfer`; it starts on the cut, so cuts never move |
 | `fields[].kind` / `target` | `radial`, `linear`, `wave`, `noise` / `size`, `opacity`, `reveal` (up to 4 fields) |
 | `audio[].band` | `sub`, `bass`, `mid`, `high`, `onset` |
+| `layers[].merge` | `stack`, `depth`, `noise` (up to 2 layers, see below) |
 | `speed` | playback-rate keys, e.g. `[{"at": 0, "rate": 1.6}, {"at": 2, "rate": 0.35}]` (not on the simulated generators) |
 | film-level `audio` | a sound file, `"synth"` (scored from the edit), or `""` |
 
 `density`, `scale` and `wobble` cannot be animated on the simulated generators (`laminar`, `venation`, `physarum`): they define the simulation.
 Simulations run on a fixed 1080-line grid, so a 720p draft and a 4K master show the same shapes.
+
+### Several specimens in one shot
+
+`layers` adds up to two generators to a shot. They share its clock, camera and microscope, and are merged into its G-buffer
+*before* the optics: phase halos, bokeh and halation see a single specimen.
+
+```json
+{ "generator": "cells", "mode": "phase",
+  "layers": [{ "generator": "physarum", "seed": 5, "density": 0.9, "merge": "noise", "amount": 0.5 }] }
+```
+
+| Key | Meaning |
+|---|---|
+| `merge` | `stack`: light crosses both, absorbance and optical paths add up; `depth`: the nearest hides the other; `noise`: a slowly moving membrane opens onto the layer |
+| `amount` | 0 to 1: strength of the layer, or the share of the field the membrane uncovers |
+| `soft` | width of the seam of `depth` and `noise` |
+| `plane` | distance below the shot's own specimen, in focus units (negative: above) |
+| `generator`, `seed`, `density`, `scale`, `wobble`, `flow`, `fields` | as in a shot; `tracks` and `audio` drive the shot's own generator only |
+
+![films/layers_01.json: stack, noise and depth merges](docs/layers.jpg)
+
+### The film as a typed graph
+
+`pblood graph` shows a film as nodes and wires, and turns such a graph back into a film. It is a view of the same `film.json`, not a second
+format to keep in sync: only the settings the author wrote appear, and the round trip gives the same film.
+
+```json
+{ "nodes": [
+    { "id": "c",     "kind": "clock",     "params": { "seconds": 4 } },
+    { "id": "cells", "kind": "generator", "params": { "generator": "cells" },    "in": { "time": "c" } },
+    { "id": "slime", "kind": "generator", "params": { "generator": "physarum" }, "in": { "time": "c", "state": "memory" } },
+    { "id": "memory", "kind": "feedback", "in": { "layer": "slime" } },
+    { "id": "mix",   "kind": "merge",     "params": { "merge": "noise", "amount": 0.5 }, "in": { "under": "cells", "over": "slime" } },
+    { "id": "scope", "kind": "optics",    "params": { "mode": "phase" }, "in": { "layer": "mix" } },
+    { "id": "film",  "kind": "output",    "params": { "name": "demo" }, "in": { "shots": ["scope"] } } ] }
+```
+
+| Node | Takes (`*` a list, `!` required) | Gives |
+|---|---|---|
+| `clock`, `field`, `track`, `soundtrack` | | `Time`, `Field`, `Signal`, `Sound` |
+| `audio` | `sound: Sound` | `Signal` |
+| `generator` | `time: Time!`, `fields: Field*`, `signals: Signal*`, `state: State` | `Layer` (a G-buffer) |
+| `feedback` | `layer: Layer!` | `State` |
+| `merge` | `under: Layer!`, `over: Layer!` | `Layer` |
+| `optics` | `layer: Layer!`, `signals: Signal*` | `Shot` |
+| `overlay`, `transition` | `shot: Shot!` / `from: Shot!`, `to: Shot!` | `Shot` |
+| `output` | `shots: Shot*!`, `sound: Sound` | the film |
+
+A graph is refused, naming the node and the port, when a wire has the wrong type, a required input is empty, a node does not reach the output,
+or a cycle does not go through a `feedback` node. Feedback stands for what a simulation remembers from one frame to the next: `laminar`,
+`venation` and `physarum` need one looping on themselves, the other generators must not have any. A free feedback, on any layer, has no
+equivalent in the engine and is refused. `pblood graph` alone prints every kind with its settings.
+
+Nodes are named after their shot when a film is read (`s1.gen`, `s1.merge1`, `s1.optics`). A node shared by two others is written in both places in
+the film, and comes back as two nodes.
 
 ### Letting an agent edit films
 
@@ -79,6 +136,7 @@ Simulations run on a fixed 1080-line grid, so a 720p draft and a 4K master show 
 | Tool | Does |
 |---|---|
 | `create_film`, `set_shot`, `remove_shot`, `add_transition`, `set_keyframes` | edit a film; the whole film is validated before anything is saved |
+| `inspect_graph`, `edit_graph`, `create_from_graph` | the same film as a typed graph: read it, rewire it (`add`, `remove`, `set`, `connect`, `disconnect`), or write it whole |
 | `inspect_film`, `render_frame`, `contact_sheet` | timeline, one frame (or a G-buffer view), evenly spaced frames, as images |
 | `verify` | renders frames forwards then backwards and compares them bit for bit |
 | `export_film`, `export_status` | exports in a separate process; long exports are picked up, or stopped, with `export_status` |
@@ -135,7 +193,8 @@ Blood (decides everything, deterministic)              Metal (one command buffer
 -----------------------------------------              ------------------------------------
 clock     t = frame / fps (ns)                         SIM     checkpointed replay (3 generators)     
 film      shots, tracks, speed ramps, transitions      GEN     shot A -> G-buffer g0..g3 (HDR)
-fields    falloffs -> size / opacity / reveal   ---->  BLEND   shot B -> second G-buffer, merged into A
+layers    more specimens under the same light          BLEND   extra layers folded into their shot,
+fields    falloffs -> size / opacity / reveal   ---->          then shot B merged into A
 sound     FFT per frame, or a score of the edit        OPTICS  bright / phase / dark / DIC, mixed by the mask
 overlay   titles, captions, scale bar, reticle         DOF     near / far bokeh + motion blur
 gen       hero cells, fern, vein skeletons             HAL     two-octave film halation
@@ -159,8 +218,10 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `gen/cells.blood`, `gen/fern.blood`, `gen/venation.blood` | Blood morphogenesis: hero mitosis cells, clothoid/L-system fern + trichomes, Runions Space Colonization + Murray's Law veins |
 | `shots/film.blood`, `shots/spec.blood`, `shots/compose.blood` | film, JSON spec, cuts, rack focus, pure frame composition |
 | `shots/tracks.blood`, `shots/transfer.blood`, `shots/overlay.blood` | animated parameters, particle transfer between shots, titles and scale bars |
+| `graph/kinds.blood`, `graph/graph.blood` | node kinds, ports and types; the graph and its JSON |
+| `graph/check.blood`, `graph/film.blood`, `graph/edit.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations |
 | `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit |
-| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `specimen_01` and `specimen_02_all6` (references) |
+| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
 | `export/bench.blood`, `export/stats.blood` | benchmark suite with baselines, p50/p95 |

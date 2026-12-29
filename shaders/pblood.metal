@@ -1469,6 +1469,69 @@ kernel void gen_physarum(constant FrameU &u [[buffer(0)]],
 }
 
 // ---------------------------------------------------------------------------------------------
+// Extra layer of a shot: folds it into the shot's G-buffer, in place
+// ---------------------------------------------------------------------------------------------
+
+kernel void layer_merge(constant FrameU &u [[buffer(0)]],
+                        constant FrameU &l [[buffer(1)]],
+                        texture2d<half, access::read_write> a0 [[texture(0)]],
+                        texture2d<half, access::read_write> a1 [[texture(1)]],
+                        texture2d<half, access::read_write> a2 [[texture(2)]],
+                        texture2d<half, access::read> a3 [[texture(3)]],
+                        texture2d<half, access::read> b0 [[texture(4)]],
+                        texture2d<half, access::read> b1 [[texture(5)]],
+                        texture2d<half, access::read> b2 [[texture(6)]],
+                        texture2d<half, access::read> b3 [[texture(7)]],
+                        texture2d<half, access::write> vel [[texture(8)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= uint(u.width) || gid.y >= uint(u.height)) return;
+    float amount = l.trans_p, soft = l.trans_soft;
+
+    // ka / kb: what is left of each layer; wb: whose depth and blur the pixel takes
+    float ka = 1.0, kb = amount, rim = 0.0;
+    if (l.trans_kind == 3u) {
+        // a membrane fixed in the specimen, slowly moving, opens onto the layer
+        float d = clamp(0.5 + 0.85 * fbm3(float3(field_of(float2(gid) + 0.5, u) * 2.6, u.t * 0.12), l.trans_seed, 4), 0.0, 1.0);
+        float front = amount * (1.0 + 2.0 * soft) - soft;
+        kb = 1.0 - smoothstep(front - soft * 0.5, front + soft * 0.5, d);
+        ka = 1.0 - kb;
+        rim = 4.0 * ka * kb * smoothstep(0.0, 0.08, amount) * smoothstep(1.0, 0.92, amount);
+    }
+    float4 B0 = 0.0, B1 = 0.0, B2 = 0.0;
+    if (kb > 0.0) { B0 = float4(b0.read(gid)); B1 = float4(b1.read(gid)); B2 = float4(b2.read(gid)); }
+    // Nothing to add here: the G-buffer stays as it is, which saves most of the bandwidth
+    if (ka == 1.0 && B0.a == 0.0 && B1.w == 0.0 && B2.z == 0.0) { vel.write(a3.read(gid), gid); return; }
+
+    float4 A0 = float4(a0.read(gid)), A1 = float4(a1.read(gid)), A2 = float4(a2.read(gid));
+    // the layer was rendered in its own depths: `focus` differs by the distance between the planes
+    B2.x = clamp(B2.x + u.focus - l.focus, 0.0, 1.0);
+    if (l.trans_kind == 2u) {
+        // the nearest layer hides the other where it has matter
+        float over = smoothstep(-soft, soft, A2.x - B2.x);
+        ka = 1.0 - over * amount * B0.a;
+        kb = amount * (1.0 - (1.0 - over) * A0.a);
+    }
+    float da = A0.a * ka, db = B0.a * kb;
+    float4 g0 = A0 * ka + B0 * kb;
+    float3 nrm = A1.xyz * ka + B1.xyz * kb + float3(0.0, 0.0, 1e-3);
+    if (l.trans_kind == 1u) {
+        // light crosses both: slopes add up, and so does what each absorbs
+        g0 *= (da + db - da * db) / max(da + db, 1e-4);
+        nrm = float3(A1.xy / max(A1.z, 0.15) + amount * B1.xy / max(B1.z, 0.15), 1.0);
+    }
+    g0.a = clamp(g0.a + rim * 0.35 * (1.0 - g0.a), 0.0, 1.0);
+    // where neither has matter the pixel leans to the shot's own specimen, or to the open window
+    float wb = (db + 1e-3 * (1.0 - ka)) / max(da + db, 1e-3);
+    float4 g2 = mix(A2, B2, wb);
+    g2.z = A2.z * ka + B2.z * kb + rim * 0.22;
+
+    a0.write(half4(g0), gid);
+    a1.write(half4(half3(normalize(nrm)), half(A1.w * ka + B1.w * kb + rim * 0.55)), gid);
+    a2.write(half4(g2), gid);
+    vel.write(mix(a3.read(gid), b3.read(gid), half(wb)), gid);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Transition: merges shot B's G-buffer into shot A's, in place, before any optics
 // ---------------------------------------------------------------------------------------------
 

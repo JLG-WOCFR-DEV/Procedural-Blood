@@ -52,6 +52,21 @@ pub struct TitleSpec {
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct LayerSpec {
+    pub generator: str = "cells"
+    pub seed: u32 = 1
+    pub density: f32 = 0.82
+    pub scale: f32 = 1.0
+    pub wobble: f32 = 1.0
+    pub flow: f32 = 0.25
+    pub fields: Vec<FieldSpec> = []
+    pub merge: str = "stack"
+    pub amount: f32 = 1.0
+    pub soft: f32 = 0.16
+    pub plane: f32 = 0.0
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
 pub struct ShotSpec {
     pub generator: str = "cells"
     pub mode: str = "phase"
@@ -75,6 +90,7 @@ pub struct ShotSpec {
     pub tracks: Vec<TrackSpec> = []
     pub audio: Vec<AudioSpec> = []
     pub fields: Vec<FieldSpec> = []
+    pub layers: Vec<LayerSpec> = []
     pub speed: Vec<SpeedSpec> = []
     pub lut: str = ""
     pub titles: Vec<TitleSpec> = []
@@ -135,6 +151,31 @@ pub fn ease_label(e: motion.Ease) -> str {
     }
 }
 
+priv fn parse_fields(xs: [FieldSpec], i: u64) -> Vec<pblood.fields.Field> fails { SpecError } {
+    if xs.len() > pblood.contract.MAX_FIELDS { fail SpecError { msg: "shot $i: at most ${pblood.contract.MAX_FIELDS} fields" } }
+    let fields: Vec<pblood.fields.Field> = []
+    for x in xs {
+        fields.push(pblood.fields.Field {
+            kind: pblood.fields.Kind.parse(x.kind) ?? fail SpecError { msg: "shot $i: unknown field '${x.kind}'" },
+            target: pblood.fields.Target.parse(x.target) ?? fail SpecError { msg: "shot $i: unknown field target '${x.target}'" },
+            invert: x.invert, seed: x.seed, x: x.x, y: x.y, radius: x.radius, soft: x.soft,
+            angle: x.angle, freq: x.freq, speed: x.speed, amount: x.amount,
+        })
+    }
+    fields
+}
+
+priv fn field_specs(xs: [pblood.fields.Field]) -> Vec<FieldSpec> {
+    let fields: Vec<FieldSpec> = []
+    for x in xs {
+        fields.push(FieldSpec {
+            kind: x.kind.label(), target: x.target.label(), invert: x.invert, seed: x.seed, x: x.x, y: x.y,
+            radius: x.radius, soft: x.soft, angle: x.angle, freq: x.freq, speed: x.speed, amount: x.amount,
+        })
+    }
+    fields
+}
+
 priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     if !(ss.seconds > 0.0) { fail SpecError { msg: "shot $i: seconds must be > 0" } }
     let gen = pblood.contract.Generator.parse(ss.generator) ?? fail SpecError { msg: "shot $i: unknown generator '${ss.generator}'" }
@@ -168,14 +209,17 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         let band = pblood.sound.Band.parse(m.band) ?? fail SpecError { msg: "shot $i: unknown band '${m.band}' (sub|bass|mid|high|onset)" }
         mods.push(AudioMod { param, band, amount: m.amount })
     }
-    if ss.fields.len() > pblood.contract.MAX_FIELDS { fail SpecError { msg: "shot $i: at most ${pblood.contract.MAX_FIELDS} fields" } }
-    let fields: Vec<pblood.fields.Field> = []
-    for x in ss.fields {
-        fields.push(pblood.fields.Field {
-            kind: pblood.fields.Kind.parse(x.kind) ?? fail SpecError { msg: "shot $i: unknown field '${x.kind}'" },
-            target: pblood.fields.Target.parse(x.target) ?? fail SpecError { msg: "shot $i: unknown field target '${x.target}'" },
-            invert: x.invert, seed: x.seed, x: x.x, y: x.y, radius: x.radius, soft: x.soft,
-            angle: x.angle, freq: x.freq, speed: x.speed, amount: x.amount,
+    let fields = parse_fields(ss.fields, i)?
+    if ss.layers.len() > pblood.contract.MAX_LAYERS { fail SpecError { msg: "shot $i: at most ${pblood.contract.MAX_LAYERS} layers over its own generator" } }
+    let layers: Vec<Layer> = []
+    for l in ss.layers {
+        let g = pblood.contract.Generator.parse(l.generator) ?? fail SpecError { msg: "shot $i: unknown layer generator '${l.generator}'" }
+        if g.simulated() && ss.speed.len() > 0 { fail SpecError { msg: "shot $i: its ${l.generator} layer steps once per frame and cannot be speed-ramped" } }
+        if !(l.amount >= 0.0 && l.amount <= 1.0) { fail SpecError { msg: "shot $i: a layer's amount must be in 0..1" } }
+        layers.push(Layer {
+            generator: g, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, fields: parse_fields(l.fields, i)?,
+            merge: pblood.contract.MergeKind.parse(l.merge) ?? fail SpecError { msg: "shot $i: unknown merge '${l.merge}' (stack|depth|noise)" },
+            amount: l.amount, soft: l.soft, plane: l.plane,
         })
     }
     let speed: Vec<SpeedKey> = []
@@ -195,7 +239,7 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         zoom_from: ss.zoom_from, zoom_to: ss.zoom_to, pan_x: ss.pan_x, pan_y: ss.pan_y, roll: ss.roll,
         density: ss.density, scale: ss.scale, wobble: ss.wobble, flow: ss.flow,
         transition: Transition { kind, seconds: ss.transition.seconds, ease: parse_ease(ss.transition.ease)?, soft: ss.transition.soft },
-        tracks, audio: mods, fields, speed, lut: ss.lut.clone(), titles, caption: ss.caption.clone(),
+        tracks, audio: mods, fields, layers, speed, lut: ss.lut.clone(), titles, caption: ss.caption.clone(),
         scale_bar: ss.scale_bar, reticle: ss.reticle,
     }
 }
@@ -223,11 +267,11 @@ pub fn encode_film(f: Film) -> str {
         }
         let audio: Vec<AudioSpec> = []
         for m in s.audio { audio.push(AudioSpec { param: m.param.label(), band: m.band.label(), amount: m.amount }) }
-        let fields: Vec<FieldSpec> = []
-        for x in s.fields {
-            fields.push(FieldSpec {
-                kind: x.kind.label(), target: x.target.label(), invert: x.invert, seed: x.seed, x: x.x, y: x.y,
-                radius: x.radius, soft: x.soft, angle: x.angle, freq: x.freq, speed: x.speed, amount: x.amount,
+        let layers: Vec<LayerSpec> = []
+        for l in s.layers {
+            layers.push(LayerSpec {
+                generator: l.generator.label(), seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow,
+                fields: field_specs(l.fields), merge: l.merge.label(), amount: l.amount, soft: l.soft, plane: l.plane,
             })
         }
         let speed: Vec<SpeedSpec> = []
@@ -242,7 +286,7 @@ pub fn encode_film(f: Film) -> str {
             zoom_from: s.zoom_from, zoom_to: s.zoom_to, pan_x: s.pan_x, pan_y: s.pan_y, roll: s.roll,
             density: s.density, scale: s.scale, wobble: s.wobble, flow: s.flow,
             transition: TransitionSpec { kind: s.transition.kind.label(), seconds: s.transition.seconds, ease: ease_label(s.transition.ease), soft: s.transition.soft },
-            tracks, audio, fields, speed, lut: s.lut.clone(), titles, caption: s.caption.clone(), scale_bar: s.scale_bar, reticle: s.reticle,
+            tracks, audio, fields: field_specs(s.fields), layers, speed, lut: s.lut.clone(), titles, caption: s.caption.clone(), scale_bar: s.scale_bar, reticle: s.reticle,
         })
     }
     let sp = FilmSpec { name: f.name.clone(), fps: f.fps, seed: f.seed, lut: f.lut.clone(), audio: f.audio.clone(), um_per_unit: f.um_per_unit, shots }

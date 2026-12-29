@@ -49,8 +49,23 @@ test "paths stay inside the project" {
 
 test "every tool has a valid schema and the guide names every generator" {
     let c = mcp.Catalog.new(mcp.Catalog.Spec { tools: tools()? })?
-    assert c.tools().len() == 11
+    assert c.tools().len() == 14
     let s = instructions()
     for i in 0u32..7 { assert s.contains(pblood.contract.Generator.from_id(i).label()) }
     assert s.contains("physarum (simulated)") && s.contains("focus_whip") && s.contains("dark_gain")
+    assert s.contains("merge(under: Layer!, over: Layer!) -> Layer")
+}
+
+test "a graph edit is all or nothing and leaves the other settings alone" {
+    let film = "{ \"name\": \"t\", \"shots\": [{ \"generator\": \"cells\", \"seconds\": 3.0, \"caption\": \"A\" }] }"
+    let ops = std.json.Value.parse("[
+        { \"op\": \"add\", \"node\": { \"id\": \"v\", \"kind\": \"generator\", \"params\": { \"generator\": \"fern\" }, \"in\": { \"time\": \"s0.clock\" } } },
+        { \"op\": \"add\", \"node\": { \"id\": \"m\", \"kind\": \"merge\", \"in\": { \"under\": \"s0.gen\", \"over\": \"v\" } } },
+        { \"op\": \"connect\", \"from\": \"m\", \"to\": \"s0.optics\", \"port\": \"layer\" }]")?
+    let f = pblood.shots.decode_film(rewire(film, ops)?)?
+    assert f.shots[0].layers.len() == 1 && f.shots[0].caption == "A" && f.shots[0].seconds == 3.0
+    let msg = ""
+    let bad = std.json.Value.parse("[{ \"op\": \"remove\", \"id\": \"s0.optics\" }, { \"op\": \"remove\", \"id\": \"nope\" }]")?
+    let _ = rewire(film, bad) catch { Refused { msg: m } => { msg = m; "" } }
+    assert msg == "operation 1: no node 'nope'"
 }

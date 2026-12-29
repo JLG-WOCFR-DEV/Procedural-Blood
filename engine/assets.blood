@@ -113,6 +113,8 @@ pub fn skeleton_inputs(f: pblood.shots.Film) -> str {
     let s = "${f.seed} ${f.shots.len()}"
     for i in 0..f.shots.len() {
         if f.shots[i].generator == .Venation { s.push(" | $i ${f.shots[i].seed} ${f.shots[i].density} ${f.shots[i].scale}") }
+        s.push(" + ${f.shots[i].layers.len()}")
+        for l in f.shots[i].layers { if l.generator == .Venation { s.push(" | ${l.seed} ${l.density} ${l.scale}") } else { s.push(" | -") } }
     }
     s
 }

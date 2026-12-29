@@ -1,0 +1,121 @@
+/// Validation: everything a graph can get wrong on its own, before it is turned into a film.
+namespace pblood.graph
+
+/// Fails on the first mistake: ids, settings, ports, types, cycles, simulations, unused nodes.
+pub fn Graph.check(g: Graph) fails { Bad } {
+    let outputs: u64 = 0
+    for i in 0..g.nodes.len() {
+        if g.find(g.nodes[i].id) != .Some(i) { fail Bad { msg: "two nodes are named '${g.nodes[i].id}'" } }
+        if g.nodes[i].kind == .Output { outputs += 1 }
+    }
+    if outputs != 1 { fail Bad { msg: "a graph needs exactly one output node: this one has $outputs" } }
+    for n in g.nodes { g.check_node(n)? }
+    g.check_cycles()?
+    for n in g.nodes { g.check_loop(n)? }
+    g.check_used()?
+}
+
+priv fn Graph.check_node(g: Graph, n: Node) fails { Bad } {
+    let kind = n.kind.label()
+    let known = n.kind.params()
+    for p in n.params {
+        let ok = false
+        for k in known { if k == p.key { ok = true } }
+        if !ok { fail Bad { msg: if known.len() == 0 { "${n.id}: a $kind has no settings, got '${p.key}'" } else { "${n.id}: a $kind has no setting '${p.key}' (${words(known)})" } } }
+    }
+    for w in n.wires {
+        let p = n.kind.port(w.port) ?? fail Bad { msg: "${n.id}: a $kind has no input '${w.port}'" }
+        if !p.many && w.from.len() > 1 { fail Bad { msg: "${n.id}.${w.port} takes a single wire, got ${words(w.from)}" } }
+        for f in w.from {
+            let j = g.find(f) ?? fail Bad { msg: "${n.id}.${w.port} is wired to '$f', which does not exist" }
+            let gives = g.nodes[j].kind.gives() ?? fail Bad { msg: "${n.id}.${w.port}: the output '$f' gives nothing" }
+            if gives != p.takes { fail Bad { msg: "${n.id}.${w.port} takes a ${p.takes.label()}, but $f (${g.nodes[j].kind.label()}) gives a ${gives.label()}" } }
+        }
+    }
+    for p in n.kind.ports() {
+        if p.required && n.into(p.name).len() == 0 { fail Bad { msg: "${n.id}.${p.name} is not wired: it needs a ${p.takes.label()}" } }
+    }
+    // a signal goes to the node that owns the parameter it drives
+    if n.kind == .Generator || n.kind == .Optics {
+        for f in n.into("signals") {
+            let j = g.find(f) ?? continue
+            let name = g.nodes[j].word("param", "")
+            let p = pblood.shots.Param.parse(name) ?? fail Bad { msg: "$f: unknown param '$name'" }
+            if p.shapes_simulation() != (n.kind == .Generator) {
+                fail Bad { msg: "${n.id}.signals: $f drives '$name', which belongs to the ${if n.kind == .Generator { "optics" } else { "generator" }}" }
+            }
+        }
+    }
+}
+
+/// Cycles must go through a feedback node: without the wires that enter those, none may be left.
+priv fn Graph.check_cycles(g: Graph) fails { Bad } {
+    let edges: Vec<(graph.NodeId, graph.NodeId)> = []
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].kind == .Feedback { continue }
+        for w in g.nodes[i].wires {
+            for f in w.from { if g.find(f) is .Some(j) { edges.push((graph.NodeId.from_u32(j.to_u32()), graph.NodeId.from_u32(i.to_u32()))) } }
+        }
+    }
+    let net = graph.CsrDiGraph.from_edges(g.nodes.len(), edges) catch { e => fail Bad { msg: "$e" } }
+    if net.is_acyclic() { return }
+    let groups = net.tarjan_scc()
+    for c in 0..groups.len() {
+        let ids = groups.component(c)
+        let first = ids[0]
+        let itself = net.contains_edge(first, first)
+        if ids.len() < 2 && !itself { continue }
+        // walk inside the group until a node comes back
+        let path: Vec<u64> = [first.index()]
+        while true {
+            let here = path[path.len() - 1]
+            let step: Option<u64> = .None
+            for w in g.nodes[here].wires { for f in w.from { if g.find(f) is .Some(j) { for m in ids { if m.index() == j { step = .Some(j) } } } } }
+            let j = step ?? break
+            let seen: Option<u64> = .None
+            for k in 0..path.len() { if path[k] == j { seen = .Some(k) } }
+            path.push(j)
+            if seen is .Some(k) {
+                // wires were followed upstream: print them downstream
+                let s = ""
+                let q = path.len()
+                while q > k { q -= 1; if !s.is_empty() { s.push(" -> ") }; s.push(g.nodes[path[q]].id) }
+                fail Bad { msg: "cycle: $s. Only a feedback node may close a loop" }
+            }
+        }
+    }
+    fail Bad { msg: "the graph has a cycle that no feedback node closes" }
+}
+
+/// A simulation is a generator that reads its own last frame; nothing else loops.
+priv fn Graph.check_loop(g: Graph, n: Node) fails { Bad } {
+    if n.kind == .Generator {
+        let name = n.word("generator", "cells")
+        if pblood.contract.Generator.parse(name) is .None { fail Bad { msg: "${n.id}: unknown generator '$name'" } }
+        if n.one("state") is .Some(f) {
+            if !n.simulated() { fail Bad { msg: "${n.id}.state: $name depends on time only and remembers nothing; unplug $f" } }
+        } else if n.simulated() {
+            fail Bad { msg: "${n.id}: $name is a simulation: plug a feedback node wired to ${n.id} into its state" }
+        }
+    }
+    if n.kind != .Feedback { return }
+    let src = n.one("layer") ?? return
+    let i = g.find(src) ?? return
+    if !g.nodes[i].simulated() || g.nodes[i].one("state") != .Some(n.id.clone()) {
+        fail Bad { msg: "${n.id}: a feedback node must join a simulated generator to its own state; $src does not take it back" }
+    }
+}
+
+/// Whatever does not reach the output would be lost when the film is written.
+priv fn Graph.check_used(g: Graph) fails { Bad } {
+    let used: Vec<bool> = Vec.filled(g.nodes.len(), false)
+    let todo: Vec<u64> = []
+    for i in 0..g.nodes.len() { if g.nodes[i].kind == .Output { used[i] = true; todo.push(i) } }
+    while todo.len() > 0 {
+        let i = todo.pop() ?? break
+        for w in g.nodes[i].wires { for f in w.from { if g.find(f) is .Some(j) { if !used[j] { used[j] = true; todo.push(j) } } } }
+    }
+    let lost: Vec<str> = []
+    for i in 0..g.nodes.len() { if !used[i] { lost.push(g.nodes[i].id.clone()) } }
+    if lost.len() > 0 { fail Bad { msg: "not connected to the output: ${words(lost)}. Wire or remove them" } }
+}

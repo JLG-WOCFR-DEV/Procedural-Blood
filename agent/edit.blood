@@ -20,35 +20,6 @@ priv fn parsed(text: str) -> std.json.Value fails { Refused } {
     std.json.Value.parse(text) catch { e => fail Refused { msg: "not JSON: $e" } }
 }
 
-/// The keys of an object, in file order.
-priv fn keys_of(v: std.json.Value) -> Vec<str> {
-    let out: Vec<str> = []
-    if v is .Object { keys, .. } { for i in 0..v.len() { out.push(keys[i].clone()) } }
-    out
-}
-
-priv fn object(keys: [str], values: [str]) -> str {
-    let s = "{"
-    for i in 0..keys.len() {
-        if i > 0 { s.push(",") }
-        s.push(std.json.encode(keys[i]))
-        s.push(":")
-        s.push(values[i])
-    }
-    s.push("}")
-    s
-}
-
-priv fn list(items: [str]) -> str {
-    let s = "["
-    for i in 0..items.len() {
-        if i > 0 { s.push(",") }
-        s.push(items[i])
-    }
-    s.push("]")
-    s
-}
-
 /// `base` with every key of `patch` replaced; a null in `patch` drops the key, back to its default.
 pub fn merge(base: str, patch: str) -> str fails { Refused } {
     let b = parsed(base)?
@@ -56,27 +27,19 @@ pub fn merge(base: str, patch: str) -> str fails { Refused } {
     if !b.is_object() || !p.is_object() { fail Refused { msg: "expected a JSON object" } }
     let keys: Vec<str> = []
     let values: Vec<str> = []
-    for k in keys_of(b) {
+    for k in pblood.json.keys_of(b) {
         let v = if p.get_view(k) is .Some(x) { if x.is_null() { continue }; x.encode() } else { (b.get_view(k) ?? continue).encode() }
         keys.push(k.clone())
         values.push(v)
     }
-    for k in keys_of(p) {
+    for k in pblood.json.keys_of(p) {
         if b.get_view(k) is .Some(_) { continue }
         let x = p.get_view(k) ?? continue
         if x.is_null() { continue }
         keys.push(k.clone())
         values.push(x.encode())
     }
-    object(keys, values)
-}
-
-/// The JSON of each element of `v[key]`; empty when there is no such list.
-priv fn items(v: std.json.Value, key: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let l = v.get_view(key) ?? return out
-    for i in 0..l.len() { if l.at_view(i) is .Some(x) { out.push(x.encode()) } }
-    out
+    pblood.json.object(keys, values)
 }
 
 /// What happens to shot `index`.
@@ -93,7 +56,7 @@ pub enum Edit {
 /// `film` after one edit, pretty-printed and checked.
 pub fn apply(film: str, index: u64, e: Edit) -> str fails { Refused } {
     let root = parsed(film)?
-    let shots = items(root, "shots")
+    let shots = pblood.json.items(root, "shots")
     let appends = index == shots.len() && e is .Patch { .. }
     if index >= shots.len() && !appends { fail Refused { msg: "no shot $index: the film has ${shots.len()}, numbered from 0" } }
     match e {
@@ -102,7 +65,7 @@ pub fn apply(film: str, index: u64, e: Edit) -> str fails { Refused } {
         },
         .Nested { key, json } => {
             let old = if parsed(shots[index])?.get_view(key) is .Some(x) { x.encode() } else { "{}" }
-            shots[index] = merge(shots[index], object([key.clone()], [merge(old, json)?]))?
+            shots[index] = merge(shots[index], pblood.json.object([key.clone()], [merge(old, json)?]))?
         },
         .Remove => {
             let kept: Vec<str> = []
@@ -112,15 +75,15 @@ pub fn apply(film: str, index: u64, e: Edit) -> str fails { Refused } {
         .Keys { param, json } => {
             let shot = parsed(shots[index])?
             let tracks: Vec<str> = []
-            for t in items(shot, "tracks") {
+            for t in pblood.json.items(shot, "tracks") {
                 let same = if parsed(t)?.get_view("param") is .Some(p) { p.as_str() == .Some(param.clone()) } else { false }
                 if !same { tracks.push(t.clone()) }
             }
-            if parsed(json)?.len() > 0 { tracks.push(object(["param", "keys"], [std.json.encode(param), json.clone()])) }
-            shots[index] = merge(shots[index], object(["tracks"], [if tracks.len() > 0 { list(tracks) } else { "null" }]))?
+            if parsed(json)?.len() > 0 { tracks.push(pblood.json.object(["param", "keys"], [std.json.encode(param), json.clone()])) }
+            shots[index] = merge(shots[index], pblood.json.object(["tracks"], [if tracks.len() > 0 { pblood.json.list(tracks) } else { "null" }]))?
         },
     }
-    checked(merge(film, object(["shots"], [list(shots)]))?)?
+    checked(merge(film, pblood.json.object(["shots"], [pblood.json.list(shots)]))?)?
 }
 
 /// Pretty-prints a film once it decodes.
