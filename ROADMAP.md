@@ -184,12 +184,21 @@ le studio en M6.
     | `cells` + `fern` + `cells` | 51,9 ms | 29,6 ms | |
 
     Une couche coûte donc son générateur, plus environ 7,5 ms de fusion. Depuis, la fusion saute les pixels où la couche est vide : la
-    passe baisse de 20 à 40 % en mesures alternées, machine chargée. Chiffres absolus à reprendre au calme. Mémoire GPU : 480 → 623 Mio
+    passe baisse de 10 à 40 % selon la charge de la machine, en mesures alternées. Chiffres absolus à reprendre au calme. Mémoire GPU : 480 → 623 Mio
     avec des couches, 826 Mio avec le physarum.
 - [ ] **Limites du graphe.** Un `feedback` libre (réinjecter n'importe quelle couche) est refusé : il lui faudrait ses propres
-  checkpoints, sinon une image dépendrait de l'ordre de lecture. Une couche ne peut être ni animée ni pilotée par le son.
-  Les noms de nœuds ne sont pas conservés dans le film. L'outil MCP n'a été essayé que par un client de test, pas par un
-  véritable agent.
+  checkpoints, sinon une image dépendrait de l'ordre de lecture. D'une couche, on anime `amount`, `soft` et `plane`,
+  mais ni la lumière ni le spécimen, et rien n'y est piloté par le son. Les noms de nœuds ne sont pas conservés dans le film.
+- [x] **Un vrai agent au montage.** Claude Opus 5.6, avec les seuls outils de `pblood mcp` et une note d'intention, a monté
+  [`germination_01`](films/germination_01.json) (21,6 s) ; un second, neuf, l'a repris d'après des notes de réalisateur :
+  [`germination_02`](films/germination_02.json) (22,8 s). Les deux sont exportés en 1080p, 1 à 2 $ et 11 à 20 min chacun.
+  - Ils se sont servis du graphe sans qu'on le demande, et ont corrigé leurs plans d'après les images rendues.
+  - **Corrigé d'après leurs retours** : `start` et `continues` (le même spécimen passe d'un plan à l'autre), couches animées, `speed` sur un
+    plan dont une couche est simulée, outil `guide` (les instructions du serveur étaient tronquées par le client), unités et valeurs
+    par défaut, réponses réduites à ce qui a changé, alerte quand le cadrage saute à la coupe d'un plan qui continue, niveau du son
+    par plan dans le rapport d'export.
+  - **Reste ouvert** : choisir l'endroit où s'ouvre une membrane, durée et fondu des légendes, un aperçu animé, écouter le son,
+    une estimation de la durée d'un export.
 - [ ] **Éditeur visuel** du graphe, seulement une fois le format éprouvé par le MCP.
 
 ---

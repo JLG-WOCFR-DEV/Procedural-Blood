@@ -97,6 +97,18 @@ priv fn instances(mut u: pblood.contract.FrameU, fields: [pblood.fields.Field], 
     u.field_count = fields.len().to_u32()
 }
 
+/// Age of the specimen of `shot`, `local` frames into it, in seconds. A simulation counts its
+/// steps: speed ramps, this shot's or an earlier one's, do not reach it.
+pub fn Film.lived(f: Film, shot: u64, local: u64, simulated: bool) -> f64 {
+    let age = f.age(shot)
+    if simulated { return (age.frames + local).to_f64() / f.fps.to_f64() }
+    let t = local.to_f64() / f.fps.to_f64()
+    let lived = (age.frames + local).to_f64() / f.fps.to_f64() + age.extra
+    if f.shots[shot].speed.len() == 0 { return lived }
+    let ramp = try compile_speed(f.shots[shot].speed)
+    if ramp is .Ok(r) { lived - t + r.at(t) } else { lived }
+}
+
 /// Camera and focal plane of `s` at local time `t`, before its keyframes.
 priv fn Shot.frame_up(s: Shot, mut u: pblood.contract.FrameU, t: f64) {
     let k = t.to_f32() / s.seconds.to_f32()
@@ -152,12 +164,11 @@ priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a
     u.height = h.to_f32()
     u.inv_width = 1.0 / w.to_f32()
     u.inv_height = 1.0 / h.to_f32()
-    u.t = lived.to_f32()
+    u.t = f.lived(shot, local, generator.simulated()).to_f32()
     u.dt = 1.0 / f.fps.to_f32()
-    if f.shots[shot].speed.len() > 0 {
+    if !generator.simulated() && f.shots[shot].speed.len() > 0 {
         let ramp = try compile_speed(f.shots[shot].speed)
         if ramp is .Ok(r) {
-            u.t = (lived - t + r.at(t)).to_f32()
             // velocities follow the playback rate, so motion blur stays right in slow motion
             u.dt = (r.at(t + 0.5 / f.fps.to_f64()) - r.at(t - 0.5 / f.fps.to_f64())).to_f32()
         }
@@ -166,7 +177,7 @@ priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a
     u.fps = f.fps
     u.seed = f.seed * 7919 + f.shots[shot].seed
     u.gen_kind = generator.id()
-    u.local_frame = (age.frames + local).to_u32() + (std.num.max(age.extra, 0.0) * f.fps.to_f64() + 0.5).to_u32()
+    u.local_frame = (age.frames + local).to_u32()
     // camera: push-in plus a slow noise drift (pkg/noise wiggle, deterministic in t)
     let nz = noise.Noise { seed: u.seed }
     f.shots[shot].frame_up(mut u, t)
@@ -226,6 +237,10 @@ priv fn Film.extras(f: Film, shot: u64, t: f64, u: pblood.contract.FrameU, a: As
         l.focus = u.focus - plane
         l.focus_whip = 0.0
         l.hidden = 0
+        if g.simulated() {
+            l.t = l.local_frame.to_f32() / f.fps.to_f32()
+            l.dt = 1.0 / f.fps.to_f32()
+        }
         l.trans_kind = f.shots[shot].layers[i].merge.id()
         l.trans_p = amount
         l.trans_soft = std.num.max(soft, 0.005)

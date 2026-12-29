@@ -229,7 +229,6 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     let layers: Vec<Layer> = []
     for l in ss.layers {
         let g = pblood.contract.Generator.parse(l.generator) ?? fail SpecError { msg: "shot $i: unknown layer generator '${l.generator}'" }
-        if g.simulated() && ss.speed.len() > 0 { fail SpecError { msg: "shot $i: its ${l.generator} layer steps once per frame and cannot be speed-ramped" } }
         if !(l.amount >= 0.0 && l.amount <= 1.0) { fail SpecError { msg: "shot $i: a layer's amount must be in 0..1" } }
         let moves: Vec<LayerTrack> = []
         for tr in l.tracks {
@@ -245,7 +244,7 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     let speed: Vec<SpeedKey> = []
     for k in ss.speed { speed.push(SpeedKey { at: k.at, rate: k.rate }) }
     if speed.len() > 0 {
-        if simulated { fail SpecError { msg: "shot $i: ${ss.generator} steps once per frame and cannot be speed-ramped" } }
+        if simulated { fail SpecError { msg: "shot $i: ${ss.generator} steps once per frame and cannot be speed-ramped; as a layer of another specimen, it keeps its pace while that one is ramped" } }
         let _ = compile_speed(speed) catch { timeline.Error.Timeline { detail } => fail SpecError { msg: "shot $i: speed: $detail" } }
     }
     let titles: Vec<Title> = []

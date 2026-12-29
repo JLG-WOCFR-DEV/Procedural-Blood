@@ -38,8 +38,13 @@ priv fn words(xs: [str]) -> str {
     s
 }
 
-/// Every name a film may use, from the engine's own tables.
+/// What every client shows its model. Some cut it after about 2,000 characters: the rest is in `guide`.
 priv fn instructions() -> str {
+    "Procedural-Blood renders films of procedural microscopy from a JSON description. Call guide first: it gives every name, unit and default. Then work in a loop: create_film, contact_sheet or render_frame to look, set_shot / add_transition / set_keyframes to correct, verify, export_film. Shots are numbered from 0; times are seconds inside the shot. Every edit is validated before it is saved. To keep the same subject from one shot to the next (another light, another framing), repeat its generator, seed and settings with continues: true. A film is also a typed graph: inspect_graph, edit_graph."
+}
+
+/// Every name a film may use, from the engine's own tables.
+priv fn guide() -> str {
     let gens: Vec<str> = []
     for i in 0u32..7 {
         let g = pblood.contract.Generator.from_id(i)
@@ -53,9 +58,9 @@ priv fn instructions() -> str {
     pblood.optics.Look.for_mode(.PhaseContrast).write(mut look)
     let params: Vec<str> = []
     for p in pblood.shots.Param.all() { params.push("${p.label()} ${pblood.stats.f2(p.get(look))}") }
-    let s = "Procedural-Blood renders films of procedural microscopy from a JSON description. Work in a loop: create_film, contact_sheet or render_frame to look, set_shot / add_transition / set_keyframes to correct, verify, export_film. Shots are numbered from 0; times are seconds inside the shot. Every edit is validated before it is saved.\n"
-    s.push("Generators: ${words(gens)}. Simulated ones grow from nothing (give them 5 s or more, or a start) and cannot animate density, scale or wobble, nor use speed.\n")
-    s.push("Every shot starts its specimens over at age 0. To stay on the same subject (another light, another framing), repeat its generator, seed and settings and set continues: true: the specimens go on from the age the previous shot left them at, and match on both sides of the transition. The camera starts afresh too: open on the framing the previous shot ends with (zoom_from = its zoom_to, focus_from = its focus_to, a pan_x track if it had panned); notes in the answers tell what jumps. start: 5 opens on a specimen already 5 s old.\n")
+    let s = "Shots are numbered from 0; times are seconds inside the shot.\n"
+    s.push("Generators: ${words(gens)}. Simulated ones grow from nothing (give them 5 s or more, or a start) and cannot animate density, scale or wobble; a shot whose own generator is simulated cannot use speed. A fern is a coil when it is born and has uncurled by the age of 4.3 s.\n")
+    s.push("Every shot starts its specimens over at age 0. To stay on the same subject (another light, another framing), repeat its generator, seed and settings and set continues: true: the specimens go on from the age the previous shot left them at, and match on both sides of the transition. The camera starts afresh too: open on the framing the previous shot ends with (zoom_from = its zoom_to, focus_from = its focus_to, a pan_x track if it had panned); notes in the answers tell what jumps. During the transition the outgoing shot plays on past its end, so keyframes placed after its last second still count: use them to keep the two sides alike. Layers have the age of their shot, even one the previous shot did not have. start: 5 opens on a specimen already 5 s old.\n")
     s.push("Modes: ${words(modes)}.\n")
     s.push("Transitions: ${words(trans)}. A transition belongs to the incoming shot, starts on the cut and lasts at most as long as that shot; the first shot has none. dissolve: crossfade; depth: the incoming shot shows plane after plane, nearest first; noise: a membrane tears open onto it; focus_whip: both go far out of focus around a hidden cut; transfer: the outgoing cells, seeds or veins fly to the places of the incoming ones as particles, everything else fades out then in (the frame is nearly empty half way).\n")
     s.push("Keyframe params, with their value in phase mode: ${words(params)}. exposure is in stops, 0 being neutral (-3 is nearly black); focus is a depth, 0 (nearest) to 1; zoom 1 shows one frame height of specimen; roll and dic_angle are in radians.\n")
@@ -64,8 +69,8 @@ priv fn instructions() -> str {
     s.push("focus goes focus_from -> focus_to from rack_at on, over rack_for seconds. lut is the path of a .cube, scale_bar is in micrometres. The items of its lists, with their defaults: ")
     s.push("titles ${std.json.encode(pblood.shots.TitleSpec { text: "TITLE" })} (x and y are fractions of the picture, size is in pixels of a 1080-line picture, 8 to 400, hold is how long it stays); ")
     s.push("fields ${std.json.encode(pblood.shots.FieldSpec { kind: "radial" })} (kind: radial, linear, wave, noise; target: size, opacity, reveal); ")
-    s.push("audio {param, band: sub|bass|mid|high|onset, amount}; speed {at, rate}; tracks {param, keys: [{t, v, ease}]}.\n")
-    s.push("layers adds up to ${pblood.contract.MAX_LAYERS} specimens to a shot, under the same camera and light: ${std.json.encode(pblood.shots.LayerSpec {})}. merge stack: light crosses both, amount is the strength of the layer; depth: the nearest hides the other, soft is the width of the seam; noise: a membrane opens onto the layer over the share amount of the picture, soft being its edge. plane is how far the layer lies below the shot's own specimen, in focus units (negative: above). amount, soft and plane can be keyframed: set_keyframes with layer.\n")
+    s.push("audio {param, band: sub|bass|mid|high|onset, amount}; speed {at, rate}: the shot's specimen and its layers live at that rate (0.5 is half speed), which glides from one key to the next and stays after the last one, except simulated layers, which keep their pace; tracks {param, keys: [{t, v, ease}]}.\n")
+    s.push("layers adds up to ${pblood.contract.MAX_LAYERS} specimens to a shot, under the same camera and light: ${std.json.encode(pblood.shots.LayerSpec {})}. merge stack: light crosses both, amount is the strength of the layer; depth: the nearest hides the other, soft is the width of the seam; noise: a membrane opens onto the layer over the share amount of the picture, soft being its edge (little shows below 0.15; the seed of the layer decides where it opens). plane is how far the layer lies below the shot's own specimen, in focus units (negative: above). amount, soft and plane can be keyframed: set_keyframes with layer.\n")
     s.push("A film is also a typed graph (inspect_graph, edit_graph): easier to rewire layers and shots; set_shot is easier for values. Both write the same file. A node wired into two shots is written in both, as copies; two shots in a row wired to the same clock, or a clock wired to the previous one through after, go on with the same specimens. Wires carry one type, and only a feedback node may close a loop: a simulated generator needs one, wired to it and back into its state. Nodes are renamed after their shot when saved, so read the ids in the answer. inputs (* a list, ! required) -> output, then settings:\n")
     s.push(pblood.graph.catalogue())
     s
@@ -79,10 +84,11 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
     let edit = mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(false), idempotent_hint: .Some(true), open_world_hint: .Some(false) }
     let drop = mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(true), idempotent_hint: .Some(false), open_world_hint: .Some(false) }
     [
+        mcp.Tool.new("guide", "How a film is written: generators, modes, transitions, layers, parameters with their units and defaults, and the graph's nodes. Read it before the first edit.", schema([])?).with_annotations(look.clone()),
         mcp.Tool.new("inspect_film", "Timeline (first frame, length, transition and animated parameters of each shot) and JSON source of a film.", schema([film_arg()])?).with_annotations(look.clone()),
         mcp.Tool.new("create_film", "Writes a new film. Refuses to replace an existing file.", schema([
             film_arg(),
-            Arg { name: "shots", kind: "array", note: "One object per shot, see the server instructions for the fields", required: true },
+            Arg { name: "shots", kind: "array", note: "One object per shot, see guide for the fields", required: true },
             Arg { name: "name", kind: "string", note: "Film name, used for its exports; default: the file name" },
             Arg { name: "fps", kind: "integer", note: "Frames per second, default 60" },
             Arg { name: "seed", kind: "integer", note: "Film seed, default 1" },
@@ -242,6 +248,7 @@ priv fn timeline_of(f: pblood.shots.Film) -> Vec<ShotInfo> {
     for i in 0..f.shots.len() {
         let animated: Vec<str> = []
         for t in f.shots[i].tracks { animated.push(t.param.label()) }
+        if f.shots[i].speed.len() > 0 { animated.push("speed") }
         let layers: Vec<str> = []
         for l in f.shots[i].layers {
             layers.push("${l.generator.label()} (${l.merge.label()})")
@@ -379,8 +386,10 @@ priv fn shown(img: image.Image, note: str) -> mcp.Tool.Result fails { Refused } 
 
 priv fn describe(f: pblood.shots.Film, frame: u64) -> str {
     let c = f.cursor(frame)
-    let mix = if f.transition_at(c) is .Some(p) { ", ${f.shots[c.shot].transition.kind.label()} from shot ${c.shot - 1} at ${(p * 100.0).round().to_i64()} %" } else { "" }
-    "frame $frame: shot ${c.shot} (${f.shots[c.shot].generator.label()}), ${pblood.stats.f2(c.local_t.to_f32())} s$mix"
+    let mix = if f.transition_at(c) is .Some(p) { ", ${f.shots[c.shot].transition.kind.label()} from shot ${c.shot - 1} ${(p * 100.0).round().to_i64()} % of its time gone" } else { "" }
+    let g = f.shots[c.shot].generator
+    let age = pblood.stats.f2(f.lived(c.shot, c.local_frame, g.simulated()).to_f32())
+    "frame $frame: shot ${c.shot}, ${pblood.stats.f2(c.local_t.to_f32())} s, ${g.label()} aged $age s$mix"
 }
 
 priv fn view_named(s: str) -> pblood.contract.DebugView fails { Refused } {
@@ -542,6 +551,7 @@ priv fn Progress.tell(mut p: Progress, done: u64, total: u64) needs { std.sys.St
 }
 
 priv fn call(mut s: State, c: mcp.Tool.Call, mut p: Progress) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, mcp.Error, mcp.stdio.Error } {
+    if c.name == "guide" { return mcp.Tool.Result.text(guide()) }
     if c.name == "inspect_film" { return inspect(args<FilmArgs>(c)?.film)? }
     if c.name == "create_film" { return create(args<CreateArgs>(c)?)? }
     if c.name == "set_shot" { let a = args<ShotArgs>(c)?; return save(a.film, apply(read_film(a.film)?, a.index, .Patch { json: a.shot.encode() })?, .Some(a.index))? }

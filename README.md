@@ -64,7 +64,7 @@ Everything in a shot is optional except what you want to change; unknown keys ar
 | `fields[].kind` / `target` | `radial`, `linear`, `wave`, `noise` / `size`, `opacity`, `reveal` (up to 4 fields) |
 | `audio[].band` | `sub`, `bass`, `mid`, `high`, `onset` |
 | `layers[].merge` | `stack`, `depth`, `noise` (up to 2 layers, see below) |
-| `speed` | playback-rate keys, e.g. `[{"at": 0, "rate": 1.6}, {"at": 2, "rate": 0.35}]` (not on the simulated generators) |
+| `speed` | playback-rate keys, e.g. `[{"at": 0, "rate": 1.6}, {"at": 2, "rate": 0.35}]` (not on a shot whose own generator is simulated; simulated layers keep their pace) |
 | film-level `audio` | a sound file, `"synth"` (scored from the edit), or `""` |
 
 `density`, `scale` and `wobble` cannot be animated on the simulated generators (`laminar`, `venation`, `physarum`): they define the simulation.
@@ -150,6 +150,7 @@ the film, and comes back as two nodes. Two shots in a row on the same clock are 
 
 | Tool | Does |
 |---|---|
+| `guide` | every name, unit and default of a film; short instructions tell the agent to read it first |
 | `create_film`, `set_shot`, `remove_shot`, `add_transition`, `set_keyframes` | edit a film; the whole film is validated before anything is saved. The answer gives the timeline, the edited shot, and what jumps at the cut of a continued shot |
 | `inspect_graph`, `edit_graph`, `create_from_graph` | the same film as a typed graph: read it, rewire it (`add`, `remove`, `set`, `connect`, `disconnect`), or write it whole |
 | `inspect_film`, `render_frame`, `contact_sheet` | timeline, one frame (or a G-buffer view), evenly spaced frames, as images |
@@ -236,7 +237,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `graph/kinds.blood`, `graph/graph.blood` | node kinds, ports and types; the graph and its JSON |
 | `graph/check.blood`, `graph/film.blood`, `graph/edit.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations |
 | `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit |
-| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `specimen_01` and `specimen_02_all6` (references) |
+| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
 | `export/bench.blood`, `export/stats.blood` | benchmark suite with baselines, p50/p95 |

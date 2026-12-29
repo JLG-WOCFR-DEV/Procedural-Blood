@@ -188,7 +188,7 @@ test "impossible layers are refused, and layers round-trip" {
     assert refused("{ \"shots\": [{ \"layers\": [{ \"merge\": \"add\" }] }] }")
     assert refused("{ \"shots\": [{ \"layers\": [{ \"amount\": 1.5 }] }] }")
     assert refused("{ \"shots\": [{ \"layers\": [{}, {}, {}] }] }")
-    assert refused("{ \"shots\": [{ \"speed\": [{ \"at\": 0.0, \"rate\": 2.0 }], \"layers\": [{ \"generator\": \"laminar\" }] }] }")
+    assert refused("{ \"shots\": [{ \"generator\": \"laminar\", \"speed\": [{ \"at\": 0.0, \"rate\": 2.0 }] }] }")
 }
 
 test "a shot can go on with the specimens of the one before it" {
@@ -202,6 +202,15 @@ test "a shot can go on with the specimens of the one before it" {
     // the third one starts over
     assert compose(f, Assets {}, 240, 640, 360, Overrides {}).u.local_frame == 0
     assert refused("{ \"shots\": [{ \"continues\": true }] }") && refused("{ \"shots\": [{ \"start\": -1.0 }] }")
+}
+
+test "a speed ramp slows a specimen and leaves its simulated layer alone" {
+    let f = decode_film("{ \"shots\": [{ \"generator\": \"fern\", \"seconds\": 2.0, \"speed\": [{ \"at\": 0.0, \"rate\": 0.5 }], \"layers\": [{ \"generator\": \"laminar\" }, { \"generator\": \"cells\" }] }, { \"generator\": \"laminar\", \"continues\": true }] }")?
+    let x = compose(f, Assets {}, 60, 640, 360, Overrides {})
+    assert (x.u.t - 0.5).abs() < 0.0001 && x.layers[0].t == 1.0 && x.layers[0].local_frame == 60 && x.layers[1].t == x.u.t
+    assert (x.u.dt * 120.0 - 1.0).abs() < 0.01 && (x.layers[0].dt * 60.0 - 1.0).abs() < 0.01
+    let y = compose(f, Assets {}, 120, 640, 360, Overrides {}).u
+    assert y.local_frame == 120 && y.t == 2.0
 }
 
 test "a continued shot takes the age a speed ramp gave" {
