@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 150 tests
+blood test                                   # 154 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -212,6 +212,15 @@ tags such as `dense`, `fine` or `irregular`. A tag is a setting in the lower or 
 picture with the same settings and another seed comes first 62 times in 100 (by chance 6) and in the first three 82 times (by chance 19). Laminar flows are the
 weak spot, 19 and 28: from one seed to the next they differ as much as from one setting to the next. Vogel spirals, which have no seed, are not counted.
 
+### Do the measures agree with the eye?
+
+`pblood triplets` renders 504 variations of the seven generators under the same light and LUT, and writes `out/triplets/index.html`: 200 times,
+"which of these two looks most like the one above?". Open it in a browser, no server needed. Answer with the arrow keys; answers are kept as you go, and one can stop and
+come back in the same browser. Triplets are drawn at random, not by any measure. Twenty come back later with their sides swapped, to see how constant the judge is.
+
+`pblood triplets --answers ~/Downloads/triplets-reponses.json` then says how often each measure, all of them together, and the tags agree with the answers, with 95 %
+intervals. The answers stay valid when a measure changes: run `pblood triplets` again, then compare.
+
 ### Reference hashes
 
 `--verify` compares a render with itself; `pblood golden` compares it with the past. It renders 54 frames of
@@ -343,6 +352,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `export/estimate.blood`, `export/motion.blood`, `export/sound.blood` | how long an export will take, what moves in a film, level of the soundtrack |
 | `vary/vary.blood`, `export/sheet.blood` | variations of a shot: bounds, drawing, tags; contact sheets |
 | `measure/look.blood` | what a picture looks like in a few numbers: cover, size, direction, spectrum, colour |
+| `trial/triplets.blood`, `trial/page.html`, `trial/plates.json` | the 200 triplets: questions, page, report |
 | `export/bench.blood`, `export/stats.blood` | benchmark suite with baselines, p50/p95 |
 | `agent/server.blood`, `agent/edit.blood`, `agent/preview.blood` | `pblood mcp`: film tools for agents, validated JSON edits, strip and motion curve of a preview |
 | `app/viewer.blood`, `app/panel.blood` | `pkg/ui` window and its loop; knobs, timeline strip, histogram |

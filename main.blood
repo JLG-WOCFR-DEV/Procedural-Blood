@@ -22,6 +22,8 @@
 ///                                                  resemblance to variation K
 ///   pblood vary   --film PATH [--shot N] [--seed S] [--spread 0..1] --pick K --out PATH
 ///                                                  write the film with variation K in place of the shot
+///   pblood triplets [--out DIR]                    200 questions "is A closer to B or to C?", as a page to open
+///   pblood triplets --answers PATH [--out DIR]     which measure agrees with the answers
 ///   pblood graph  --film PATH [--out PATH]         the film as a typed graph of nodes, as JSON
 ///   pblood graph  --graph PATH [--out PATH]        check a graph and write the film it describes
 ///   pblood graph                                   the node kinds, their inputs and settings
@@ -59,6 +61,7 @@ pub struct Args {
     pub pick: Option<u64> = .None
     pub sort: str = ""
     pub like: Option<u64> = .None
+    pub answers: str = ""
     pub format: pblood.export.Format = .Png16
     pub strict: bool = true
     pub verify: bool = false
@@ -136,6 +139,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else if f == "--tags" { for t in v.split(",") { a.tags.push(t.trim().clone()) } }
         else if f == "--pick" { a.pick = .Some(num(v, f)?) }
         else if f == "--sort" { a.sort = v }
+        else if f == "--answers" { a.answers = v }
         else if f == "--like" { a.like = .Some(num(v, f)?) }
         else if f == "--format" {
             a.format = pblood.export.Format.parse(v) ?? fail Usage { msg: "unknown --format '$v' (expected png16|exr|ffv1|prores|hevc|h264|draft)" }
@@ -150,6 +154,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
     if a.bless && a.cmd != "golden" { fail Usage { msg: "--bless is for golden only" } }
     if a.cmd == "golden" && argv.len() > (if a.bless { 2 } else { 1 }) { fail Usage { msg: "golden takes no option but --bless: its film, size and precision are fixed" } }
     if !varies.is_empty() && a.cmd != "vary" { fail Usage { msg: "$varies is for vary only" } }
+    if !a.answers.is_empty() && a.cmd != "triplets" { fail Usage { msg: "--answers is for triplets only" } }
     if a.cmd == "vary" && a.film.is_empty() { fail Usage { msg: "vary needs --film" } }
     if a.pick is .Some(_) && (a.out.is_empty() || a.tags.len() > 0 || !a.sort.is_empty() || a.like is .Some(_)) { fail Usage { msg: "--pick needs --out film.json, and no --tags, --sort or --like" } }
     if !a.sort.is_empty() && a.like is .Some(_) { fail Usage { msg: "give either --sort or --like" } }
@@ -391,6 +396,27 @@ priv fn cmd_vary(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdi
     say("keep one: pblood vary --film ${a.film} --shot ${a.shot} --seed ${a.seed} --spread ${a.spread} --pick NUMBER --out FILM.json")
 }
 
+priv fn cmd_triplets(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.trial.Bad, pblood.vary.Bad, pblood.engine.EngineError, pblood.shots.SpecError, color.CurveError, image.Error, std.sys.IoError, std.Malformed } {
+    let dir = if a.out.is_empty() { "out/triplets" } else { a.out.clone() }
+    if !a.answers.is_empty() {
+        let corpus = std.sys.Fs.read_text("$dir/corpus.json")?
+        let answers = std.sys.Fs.read_text(a.answers)?
+        let c: pblood.trial.Corpus = std.json.decode(corpus) catch { e => fail pblood.trial.Bad { msg: "$dir/corpus.json: $e" } }
+        let x: pblood.trial.Answers = std.json.decode(answers) catch { e => fail pblood.trial.Bad { msg: "${a.answers}: $e" } }
+        for l in pblood.trial.report(c, x)? { say(l) }
+        return
+    }
+    let film = pblood.shots.load_film_file(pblood.trial.FILM)?
+    let source = std.sys.Fs.read_text(pblood.trial.PAGE)?
+    let e = pblood.assets.open_engine(1280, 720, true)?
+    defer e.close()
+    let c = pblood.trial.make(e, film, dir)?
+    std.sys.write_text("$dir/corpus.json", std.json.encode(c))?
+    std.sys.write_text("$dir/index.html", pblood.trial.page(source, c))?
+    say("wrote $dir/index.html: ${c.questions.len()} questions on ${c.items.len()} pictures")
+    say("then: pblood triplets --answers DOWNLOADED.json")
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let argv = std.os.args()
     let a = parse_args(argv) catch {
@@ -409,6 +435,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             else if a.cmd == "suite" { cmd_suite(a)? }
             else if a.cmd == "golden" { cmd_golden(a)? }
             else if a.cmd == "vary" { cmd_vary(a)? }
+            else if a.cmd == "triplets" { cmd_triplets(a)? }
             else if a.cmd == "mcp" { pblood.agent.serve(VERSION)? }
             else if a.cmd == "view" { 
                 return pblood.app.run(pblood.app.ViewOptions {
@@ -421,6 +448,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         } catch {
             pblood.engine.EngineError { msg } => { say("pblood: engine: $msg"); 1 },
             pblood.shots.SpecError { msg } => { say("pblood: film: $msg"); 1 },
+            pblood.trial.Bad { msg } => { say("pblood: triplets: $msg"); 1 },
             pblood.vary.Bad { msg } => { say("pblood: vary: $msg"); 1 },
             pblood.agent.Refused { msg } => { say("pblood: film: $msg"); 1 },
             pblood.graph.Bad { msg } => { say("pblood: graph: $msg"); 1 },

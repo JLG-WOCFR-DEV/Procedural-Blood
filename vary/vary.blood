@@ -171,6 +171,8 @@ pub struct Grid {
     engine: pblood.engine.Engine
     film: pblood.shots.Film
     shot: u64
+    /// Whether each picture carries its number.
+    pub numbered: bool = true
     pub tiles: Vec<Tile> = []
     last: Option<(pblood.shots.Film, pblood.assets.Prepared)> = .None
 }
@@ -205,7 +207,7 @@ pub fn Grid.add(mut g: Grid, x: Variation) needs { pblood.engine.Native, std.sys
     bare.u.overlay_count = 0
     if !e.render(bare) { fail Bad { msg: "variation ${x.id}: ${e.last_error()}" } }
     let look = pblood.measure.look(e) ?? fail Bad { msg: "variation ${x.id}: ${e.last_error()}" }
-    if !e.render(inp) { fail Bad { msg: "variation ${x.id}: ${e.last_error()}" } }
+    if g.numbered && !e.render(inp) { fail Bad { msg: "variation ${x.id}: ${e.last_error()}" } }
     let picture = image.resize(pblood.sheet.shown(e), (e.width / 2).to_u32(), (e.height / 2).to_u32()) catch { _ => fail Bad { msg: "cannot resize" } }
     g.tiles.push(Tile { x: x.clone(), look, picture })
     g.last = .Some((f, p))
