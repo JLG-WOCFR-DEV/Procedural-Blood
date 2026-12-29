@@ -21,3 +21,12 @@ test "default is strict viewer and bad flags are refused" {
     let bad_fmt = try parse_args(["render", "--format", "avi"])
     assert bad_fmt.is_err()
 }
+
+test "sequence options are refused where they mean nothing" {
+    let a = parse_args(["render", "--format", "exr", "--passes", "--resume", "--progress"])?
+    assert a.format == .Exr && a.passes && a.resume && a.progress
+    let video = try parse_args(["render", "--format", "ffv1", "--resume"])
+    assert video.is_err()
+    let png = try parse_args(["render", "--passes"])
+    assert png.is_err()
+}

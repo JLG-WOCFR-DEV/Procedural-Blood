@@ -91,6 +91,18 @@ priv fn vogel_sites(u: pblood.contract.FrameU, mut out: Vec<Site>) {
     }
 }
 
+/// Nutrients of `gen_physarum` (`phys_food` in the shader).
+priv fn physarum_sites(u: pblood.contract.FrameU, mut out: Vec<Site>) {
+    let aspect = u.width / u.height
+    for j in 0..4i32 {
+        for i in 0..6i32 {
+            let x = ((i.to_f32() + 0.15 + 0.7 * h01(i, j, u.seed ^ 0x3f1)) / 6.0 - 0.5) * aspect
+            let y = (j.to_f32() + 0.15 + 0.7 * h01(i, j, u.seed ^ 0x6b5)) / 4.0 - 0.5
+            push_site(u, x, y, 0.022, mut out)
+        }
+    }
+}
+
 /// Visible sites of a composed layer. `Laminar` has no discrete features: it answers with a
 /// jittered grid of droplets.
 pub fn sites(u: pblood.contract.FrameU, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst]) -> Vec<Site> {
@@ -102,6 +114,7 @@ pub fn sites(u: pblood.contract.FrameU, cells: [pblood.contract.CellInst], segs:
         },
         .Voronoi => voronoi_sites(u, mut out),
         .Vogel => vogel_sites(u, mut out),
+        .Physarum => physarum_sites(u, mut out),
         .Fern => { for s in segs { if s.kind < 1.5 { push_site(u, 0.5 * (s.ax + s.bx), 0.5 * (s.ay + s.by), std.num.max(s.r0, 0.006), mut out) } } },
         .Venation => {
             let front = std.num.clamp(0.18 + u.t / 2.6, 0.0, 1.15)

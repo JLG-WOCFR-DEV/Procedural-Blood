@@ -1,0 +1,31 @@
+namespace pblood.bench
+
+priv fn item(work: f32) -> Item {
+    Item { name: "1 cells", work_ms: work, gpu_ms: work, spread: 0.0, sim_ms: 0.0, gen_ms: work, blend_ms: 0.0, optics_ms: 0.0, dof_ms: 0.0, halation_ms: 0.0, finish_ms: 0.0 }
+}
+
+priv fn report(work: f32, quiet: bool) -> Report {
+    Report { film: "t", width: 1920, height: 1080, strict: true, quiet, gpu_busy_pct: 1, cpu_load_pct: 1, gpu_alloc_mib: 10.0, items: [item(work)] }
+}
+
+test "one window per shot and per transition, clear of each other" {
+    let f = pblood.shots.decode_film("{ \"shots\": [ { \"seconds\": 2.0 }, { \"generator\": \"vogel\", \"seconds\": 2.0, \"transition\": { \"kind\": \"noise\", \"seconds\": 1.0 } } ] }")?
+    let w = windows(f)
+    assert w.len() == 3 && w[0].name == "1 cells" && w[1].name == "2 -> noise" && w[2].name == "2 vogel"
+    assert w[0].first + FRAMES < 120
+    assert w[1].first >= 120 && w[1].first + FRAMES < 180
+    assert w[2].first >= 180 && w[2].first + FRAMES < 240
+}
+
+test "a baseline survives its JSON and only quiet regressions fail" {
+    let base = parse(report(5.0, true).to_json())?
+    assert base.items[0].work_ms == 5.0 && base.quiet
+    assert report(5.3, true).compare(base)?.len() == 1
+    let slow = try report(6.0, true).compare(base)
+    assert slow.is_err()
+    let noisy = report(6.0, false).compare(base)?
+    assert noisy.len() == 2
+    let other = Report { height: 720, ..report(5.0, true) }
+    let size = try other.compare(base)
+    assert size.is_err()
+}

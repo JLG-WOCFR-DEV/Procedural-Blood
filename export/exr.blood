@@ -1,0 +1,134 @@
+/// A small OpenEXR writer: one part, scanlines, half floats, ZIP compression (16 lines per block).
+/// It covers what this engine archives, scene-linear pictures and G-buffer planes, and nothing more.
+namespace pblood.exr
+
+/// Scanlines per compressed block, fixed by the format for ZIP.
+pub const BLOCK: u64 = 16
+const ZLIB_LEVEL: u8 = 4
+
+/// Interleaved half floats. `names[i]` is the channel stored at component `i`.
+pub struct Picture {
+    pub width: u64
+    pub height: u64
+    pub names: Vec<str>
+    pub data: Vec<u16>
+}
+
+/// Text attributes of the header.
+pub struct Meta { pub fps: u32, pub comments: str }
+
+priv fn attr(mut out: Vec<u8>, name: str, kind: str, size: u64) {
+    out.push_str(name); out.push_byte(0)
+    out.push_str(kind); out.push_byte(0)
+    out.push_u32_le(size.to_u32())
+}
+
+/// Component indices in the order files store channels: by name.
+priv fn by_name(names: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..names.len() {
+        out.push(i)
+        let at = i
+        while at > 0 && names[i] < names[out[at - 1]] { out[at] = out[at - 1]; at -= 1 }
+        out[at] = i
+    }
+    out
+}
+
+priv fn header(p: Picture, m: Meta, order: [u64]) -> Vec<u8> {
+    let h: Vec<u8> = []
+    h.push_u32_le(20000630)
+    h.push_u32_le(2)
+    let size: u64 = 1
+    for n in p.names { size += n.len() + 17 }
+    attr(mut h, "channels", "chlist", size)
+    for i in order {
+        h.push_str(p.names[i]); h.push_byte(0)
+        h.push_u32_le(1) // HALF
+        h.push_u32_le(0) // not perceptually encoded
+        h.push_u32_le(1); h.push_u32_le(1)
+    }
+    h.push_byte(0)
+    attr(mut h, "comments", "string", m.comments.len())
+    h.push_str(m.comments)
+    attr(mut h, "compression", "compression", 1)
+    h.push_byte(3) // ZIP
+    for w in ["dataWindow", "displayWindow"] {
+        attr(mut h, w, "box2i", 16)
+        h.push_u32_le(0); h.push_u32_le(0)
+        h.push_u32_le((p.width - 1).to_u32()); h.push_u32_le((p.height - 1).to_u32())
+    }
+    attr(mut h, "framesPerSecond", "rational", 8)
+    h.push_u32_le(m.fps); h.push_u32_le(1)
+    attr(mut h, "lineOrder", "lineOrder", 1)
+    h.push_byte(0)
+    let one: f32 = 1.0
+    attr(mut h, "pixelAspectRatio", "float", 4)
+    h.push_u32_le(one.to_bits())
+    attr(mut h, "screenWindowCenter", "v2f", 8)
+    h.push_u32_le(0); h.push_u32_le(0)
+    attr(mut h, "screenWindowWidth", "float", 4)
+    h.push_u32_le(one.to_bits())
+    h.push_byte(0)
+    h
+}
+
+/// One block: its first line, its size, then the lines, channel by channel. Bytes are split into
+/// low and high halves and stored as differences, which is what the format's ZIP mode expects.
+@overflow(wrap)
+priv fn block(p: Picture, order: [u64], first: u64) -> Vec<u8> {
+    let lines = std.num.min(BLOCK, p.height - first)
+    let ch = p.names.len()
+    let halves = lines * p.width * ch
+    let raw: Vec<u8> = Vec.filled(halves * 2, 0)
+    let at: u64 = 0
+    for y in first..first + lines {
+        for c in order {
+            let src = y * p.width * ch + c
+            for _ in 0..p.width {
+                let v = p.data[src]
+                raw[at] = (v & 0xff).to_u8()
+                raw[halves + at] = (v >> 8).to_u8()
+                at += 1
+                src += ch
+            }
+        }
+    }
+    let prev = raw[0]
+    for i in 1..raw.len() {
+        let v = raw[i]
+        raw[i] = v - prev + 128
+        prev = v
+    }
+    let packed = std.compress.deflate.deflate_zlib_level(raw, ZLIB_LEVEL)
+    let out: Vec<u8> = Vec.with_capacity(packed.len() + 8)
+    out.push_u32_le(first.to_u32())
+    if packed.len() < raw.len() {
+        out.push_u32_le(packed.len().to_u32())
+        out.push_bytes(packed)
+        return out
+    }
+    // incompressible lines are stored as they are, without the split and differences
+    out.push_u32_le(raw.len().to_u32())
+    for y in first..first + lines {
+        for c in order {
+            for x in 0..p.width { out.push_u16_le(p.data[(y * p.width + x) * ch + c]) }
+        }
+    }
+    out
+}
+
+/// The bytes of an `.exr` file. Blocks are compressed in parallel; the result does not depend on it.
+pub fn encode(p: Picture, m: Meta) -> Vec<u8> needs { std.tasks.Tasks } {
+    let order = by_name(p.names)
+    let firsts: Vec<u64> = []
+    let y: u64 = 0
+    while y < p.height { firsts.push(y); y += BLOCK }
+    let blocks = std.tasks.par_map(firsts, { y => block(p, order, y) })
+    let out = header(p, m, order)
+    let at = out.len() + blocks.len() * 8
+    for b in blocks { out.push_u64_le(at); at += b.len() }
+    out.reserve(at - out.len())
+    for i in 0..blocks.len() { out.push_bytes(blocks[i]) }
+    out
+}

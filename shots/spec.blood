@@ -141,7 +141,7 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     let mode = pblood.contract.Mode.parse(ss.mode) ?? fail SpecError { msg: "shot $i: unknown mode '${ss.mode}'" }
     // a checkpointed simulation is keyed by these values: animating them would replay it from
     // frame 0 on every frame
-    let simulated = gen is .Laminar | .Venation
+    let simulated = gen.simulated()
 
     let kind = pblood.contract.TransitionKind.parse(ss.transition.kind) ?? fail SpecError { msg: "shot $i: unknown transition '${ss.transition.kind}'" }
     if kind != .Cut {

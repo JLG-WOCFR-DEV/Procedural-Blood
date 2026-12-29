@@ -1,0 +1,172 @@
+/// The reference benchmark: every shot and every transition of a film, measured on short runs of
+/// consecutive frames (so a simulation advances one step per frame, as in an export).
+///
+/// A frame's elapsed GPU time includes whatever other processes run on the same GPU. Each item is
+/// therefore measured in several rounds spread over the run; `work_ms` sums the best time of each
+/// pass, `gpu_ms` is the elapsed time of the best round. The report says whether the machine was
+/// quiet: only quiet reports are comparable in absolute terms.
+namespace pblood.bench
+
+pub const ROUNDS: u64 = 3
+pub const FRAMES: u64 = 24
+/// Above these the machine is considered shared: percent of GPU, percent of CPU load per core.
+pub const GPU_QUIET: u64 = 15
+pub const CPU_QUIET: u64 = 60
+/// A quiet run slower than a quiet baseline by more than this fails.
+pub const TOLERANCE: f32 = 0.10
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct Item {
+    pub name: str
+    pub work_ms: f32
+    pub gpu_ms: f32
+    /// Worst round over best round, minus one.
+    pub spread: f32
+    pub sim_ms: f32
+    pub gen_ms: f32
+    pub blend_ms: f32
+    pub optics_ms: f32
+    pub dof_ms: f32
+    pub halation_ms: f32
+    pub finish_ms: f32
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct Report {
+    pub film: str
+    pub width: u64
+    pub height: u64
+    pub strict: bool
+    pub quiet: bool
+    pub gpu_busy_pct: u64
+    pub cpu_load_pct: u64
+    pub gpu_alloc_mib: f32
+    pub items: Vec<Item>
+}
+
+/// A run of `FRAMES` frames starting at `first`.
+pub struct Window { pub name: str, pub first: u64 }
+
+/// One window per shot (past its transition, centred in what is left) and one per transition.
+pub fn windows(f: pblood.shots.Film) -> Vec<Window> {
+    let out: Vec<Window> = []
+    let start: u64 = 0
+    for i in 0..f.shots.len() {
+        let n = f.clock().frames_for(f.shots[i].seconds)
+        let tr = f.shots[i].transition
+        let t = if i == 0 || tr.kind == .Cut { 0 } else { f.clock().frames_for(tr.seconds) }
+        if t > 0 { out.push(Window { name: "${i + 1} -> ${tr.kind.label()}", first: start + centred(t) }) }
+        out.push(Window { name: "${i + 1} ${f.shots[i].generator.label()}", first: start + t + centred(n - t) })
+        start += n
+    }
+    out
+}
+
+priv fn centred(n: u64) -> u64 { if n > FRAMES { (n - FRAMES) / 2 } else { 0 } }
+
+priv fn low(a: f32, b: f32) -> f32 { std.num.min(a, b) }
+
+priv fn med(xs: [f32]) -> f32 { pblood.stats.percentile(xs, 0.5) }
+
+priv fn measure(e: pblood.engine.Engine, f: pblood.shots.Film, a: pblood.shots.Assets, first: u64) -> pblood.engine.Timings needs { pblood.engine.Native } fails { pblood.export.ExportError } {
+    let last = f.total_frames() - 1
+    let rep = pblood.export.Report {}
+    for i in 0..FRAMES + 1 {
+        let n = std.num.min(first + i, last)
+        let x = pblood.shots.compose(f, a, n, e.width, e.height, pblood.shots.Overrides {})
+        if !e.render(x) { fail pblood.export.ExportError { msg: "frame $n: ${e.last_error()}" } }
+        // the first frame may replay a simulation from its start
+        if i > 0 { pblood.export.push_timings(e, mut rep) }
+    }
+    pblood.engine.Timings {
+        sim: med(rep.sim_ms), gen: med(rep.gen_ms), blend: med(rep.blend_ms), optics: med(rep.optics_ms),
+        dof: med(rep.dof_ms), halation: med(rep.hal_ms), finish: med(rep.finish_ms), gpu_total: med(rep.gpu_ms),
+    }
+}
+
+pub fn run(e: pblood.engine.Engine, f: pblood.shots.Film, a: pblood.shots.Assets) -> Report needs { pblood.engine.Native } fails { pblood.export.ExportError } {
+    // sampled before this process gives the GPU anything to do
+    let busy = pblood.engine.Native.gpu_busy()
+    let load = pblood.engine.Native.cpu_load()
+    let ws = windows(f)
+    let best: Vec<pblood.engine.Timings> = []
+    let worst: Vec<f32> = []
+    let peak: u64 = 0
+    for r in 0..ROUNDS {
+        for i in 0..ws.len() {
+            let t = measure(e, f, a, ws[i].first)?
+            peak = std.num.max(peak, pblood.engine.Native.gpu_allocated(e.handle))
+            if r == 0 { best.push(t); worst.push(t.gpu_total); continue }
+            let b = best[i]
+            best[i] = pblood.engine.Timings {
+                sim: low(b.sim, t.sim), gen: low(b.gen, t.gen), blend: low(b.blend, t.blend), optics: low(b.optics, t.optics),
+                dof: low(b.dof, t.dof), halation: low(b.halation, t.halation), finish: low(b.finish, t.finish),
+                gpu_total: low(b.gpu_total, t.gpu_total),
+            }
+            worst[i] = std.num.max(worst[i], t.gpu_total)
+        }
+    }
+    let items: Vec<Item> = []
+    for i in 0..ws.len() {
+        let t = best[i]
+        items.push(Item {
+            name: ws[i].name.clone(), work_ms: t.sim + t.gen + t.blend + t.optics + t.dof + t.halation + t.finish, gpu_ms: t.gpu_total, spread: worst[i] / std.num.max(t.gpu_total, 0.001) - 1.0,
+            sim_ms: t.sim, gen_ms: t.gen, blend_ms: t.blend, optics_ms: t.optics,
+            dof_ms: t.dof, halation_ms: t.halation, finish_ms: t.finish,
+        })
+    }
+    Report {
+        film: f.name.clone(), width: e.width, height: e.height, strict: e.strict,
+        quiet: busy <= GPU_QUIET && load <= CPU_QUIET, gpu_busy_pct: busy, cpu_load_pct: load,
+        gpu_alloc_mib: peak.to_f32() / 1048576.0, items,
+    }
+}
+
+pub fn Report.to_json(r: Report) -> str {
+    let raw = std.json.encode(r)
+    std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
+}
+
+pub fn parse(text: str) -> Report fails { pblood.export.ExportError } {
+    std.json.decode<Report>(text) catch { e => fail pblood.export.ExportError { msg: "bad bench baseline: $e" } }
+}
+
+priv fn pad(s: str, n: u64) -> str {
+    let out = s.clone()
+    for _ in s.len()..std.num.max(n, s.len()) { out.push(" ") }
+    out
+}
+
+priv fn ms(x: f32) -> str { pad(if x > 0.0 { pblood.stats.f2(x) } else { "-" }, 8) }
+
+pub fn Report.table(r: Report) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("${r.film} ${r.width}x${r.height} ${if r.strict { "strict" } else { "fast" }}, best of $ROUNDS rounds, GPU ms (median of $FRAMES frames)")
+    if !r.quiet { out.push("NOT QUIET: GPU ${r.gpu_busy_pct} % busy and CPU load ${r.cpu_load_pct} % per core before the run; use for comparison only") }
+    out.push("${pad("", 18)}work    elapsed spread  sim     gen     B+blend optics  dof     hal     finish")
+    for i in r.items {
+        out.push("${pad(i.name, 18)}${ms(i.work_ms)}${ms(i.gpu_ms)}${pad("${(i.spread * 100.0).round().to_i64()} %", 8)}${ms(i.sim_ms)}${ms(i.gen_ms)}${ms(i.blend_ms)}${ms(i.optics_ms)}${ms(i.dof_ms)}${ms(i.halation_ms)}${ms(i.finish_ms)}")
+    }
+    out.push("peak GPU allocation ${pblood.stats.f2(r.gpu_alloc_mib)} MiB")
+    out
+}
+
+/// Per-item change against `base`. Fails on a regression only when both runs were quiet.
+pub fn Report.compare(r: Report, base: Report) -> Vec<str> fails { pblood.export.ExportError } {
+    if base.width != r.width || base.height != r.height || base.strict != r.strict || base.film != r.film {
+        fail pblood.export.ExportError { msg: "the baseline measures another film, size or precision" }
+    }
+    let out: Vec<str> = []
+    let slower: u64 = 0
+    for i in r.items {
+        for b in base.items {
+            if b.name != i.name { continue }
+            let d = i.work_ms / std.num.max(b.work_ms, 0.001) - 1.0
+            if d > TOLERANCE { slower += 1 }
+            out.push("${pad(i.name, 18)}${ms(b.work_ms)}-> ${ms(i.work_ms)}${(d * 100.0).round().to_i64()} %")
+        }
+    }
+    if !(r.quiet && base.quiet) { out.push("one of the runs was not quiet: differences are indicative"); return out }
+    if slower > 0 { fail pblood.export.ExportError { msg: "$slower items are more than ${(TOLERANCE * 100.0).round().to_i64()} % slower than the baseline" } }
+    out
+}

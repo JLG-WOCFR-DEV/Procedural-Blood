@@ -18,8 +18,12 @@ pub extern service Native {
     fn stats(h: u64, mut out: [f32]) -> u64 = "pb_engine_stats"
     fn present(h: u64, host: u64, slot: u64) -> u64 = "pb_engine_present"
     fn readback_rgb16(h: u64, mut dst: [u16]) -> u64 = "pb_engine_readback_rgb16"
+    fn readback_half(h: u64, plane: u64, mut dst: [u16]) -> u64 = "pb_engine_readback_half"
+    fn set_output(h: u64, kind: u64) -> u64 = "pb_engine_set_output"
     fn width(h: u64) -> u64 = "pb_engine_width"
     fn height(h: u64) -> u64 = "pb_engine_height"
+    fn gpu_busy() -> u64 = "pb_gpu_busy"
+    fn cpu_load() -> u64 = "pb_cpu_load"
     fn rss() -> u64 = "pb_process_rss"
     fn footprint() -> u64 = "pb_process_footprint"
     fn gpu_allocated(h: u64) -> u64 = "pb_gpu_allocated"
@@ -93,6 +97,21 @@ pub fn Engine.last_error(e: Engine) -> str needs { Native } {
     std.text.from_utf8_slice(b.view_of()[0..n]) ?? "unknown engine error"
 }
 
+/// What frames are rendered for. Only the selected output has memory.
+@derive(Copy, Eq, Show)
+pub enum Output {
+    /// Graded 16-bit picture, for `readback*`.
+    Export
+    /// Linear texture for `present`.
+    Display
+    /// Scene-linear half floats before the film curve, grade, graphics and grain.
+    Linear
+}
+
+pub fn Engine.set_output(e: Engine, o: Output) needs { Native } {
+    let _ = Native.set_output(e.handle, match o { .Export => 0, .Display => 1, .Linear => 2 })
+}
+
 /// Renders one frame and waits for it.
 pub fn Engine.render(e: Engine, x: pblood.shots.FrameInputs) -> bool needs { Native } {
     Native.render(e.handle, x.u, x.ub, x.cells, x.segs, x.parts, x.fields, x.overlays) != 0
@@ -103,6 +122,14 @@ pub fn Engine.readback(e: Engine) -> Vec<u16> needs { Native } {
     let v: Vec<u16> = Vec.filled(n, 0)
     let _ = Native.readback_rgb16(e.handle, mut v.items.slice_mut(0, n))
     v
+}
+
+/// Plane 0 to 3 is the G-buffer, 4 the linear picture (with `Output.Linear`). Interleaved half
+/// floats, empty if the engine cannot provide it.
+pub fn Engine.readback_half(e: Engine, plane: u64) -> Vec<u16> needs { Native } {
+    let n = e.width * e.height * (if plane == 3 { 2 } else { 4 })
+    let v: Vec<u16> = Vec.filled(n, 0)
+    if Native.readback_half(e.handle, plane, mut v.items.slice_mut(0, n)) == 0 { [] } else { v }
 }
 
 /// Submits one frame into readback `slot` without waiting.

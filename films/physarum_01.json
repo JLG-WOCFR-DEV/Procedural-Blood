@@ -1,0 +1,41 @@
+{
+  "name": "physarum_01",
+  "fps": 60,
+  "seed": 2026,
+  "lut": "looks/petrol_emerald.cube",
+  "shots": [
+    {
+      "generator": "physarum",
+      "mode": "darkfield",
+      "seconds": 8.0,
+      "seed": 5,
+      "focus_from": 0.55,
+      "focus_to": 0.45,
+      "zoom_to": 1.1,
+      "density": 0.9,
+      "flow": 0.5
+    },
+    {
+      "generator": "physarum",
+      "mode": "phase",
+      "seconds": 8.0,
+      "seed": 5,
+      "focus_from": 0.55,
+      "focus_to": 0.45,
+      "zoom_to": 1.1,
+      "density": 0.9,
+      "flow": 0.5
+    },
+    {
+      "generator": "physarum",
+      "mode": "dic",
+      "seconds": 8.0,
+      "seed": 5,
+      "focus_from": 0.55,
+      "focus_to": 0.45,
+      "zoom_to": 1.1,
+      "density": 0.9,
+      "flow": 0.5
+    }
+  ]
+}

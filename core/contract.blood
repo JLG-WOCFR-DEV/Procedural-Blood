@@ -3,11 +3,11 @@
 /// `@derive(abi.Metal)` emits the MSL structs from these exact definitions.
 namespace pblood.contract
 
-/// The 6 organic generators (`gen_kind` in `FrameU`).
+/// The 7 organic generators (`gen_kind` in `FrameU`).
 /// Class A (O(1) pure parametric): Cells, Voronoi, Vogel, Fern.
-/// Class B (deterministic checkpointed simulation): Laminar, Venation.
+/// Class B (deterministic checkpointed simulation): Laminar, Venation, Physarum.
 @derive(Copy, Eq, Show)
-pub enum Generator { Cells, Laminar, Voronoi, Vogel, Fern, Venation }
+pub enum Generator { Cells, Laminar, Voronoi, Vogel, Fern, Venation, Physarum }
 
 pub fn Generator.id(g: Generator) -> u32 {
     match g {
@@ -17,6 +17,7 @@ pub fn Generator.id(g: Generator) -> u32 {
         .Vogel => 3,
         .Fern => 4,
         .Venation => 5,
+        .Physarum => 6,
     }
 }
 
@@ -28,16 +29,18 @@ pub fn Generator.label(g: Generator) -> str {
         .Vogel => "vogel",
         .Fern => "fern",
         .Venation => "venation",
+        .Physarum => "physarum",
     }
 }
 
 pub fn Generator.from_id(id: u32) -> Generator {
-    match id % 6 {
+    match id % 7 {
         1 => .Laminar,
         2 => .Voronoi,
         3 => .Vogel,
         4 => .Fern,
         5 => .Venation,
+        6 => .Physarum,
         _ => .Cells,
     }
 }
@@ -48,9 +51,14 @@ pub fn Generator.parse(s: str) -> Option<Generator> {
     else if s == "voronoi" || s == "mesh" { .Some(.Voronoi) }
     else if s == "vogel" || s == "phyllotaxis" || s == "spiral" { .Some(.Vogel) }
     else if s == "fern" || s == "crozier" { .Some(.Fern) }
-    else if s == "venation" || s == "leaf" || s == "physarum" { .Some(.Venation) }
+    else if s == "venation" || s == "leaf" { .Some(.Venation) }
+    else if s == "physarum" || s == "slime" { .Some(.Physarum) }
     else { .None }
 }
+
+/// Class B: a frame's state is replayed from a checkpoint, so nothing that defines the simulation
+/// can be animated.
+pub fn Generator.simulated(g: Generator) -> bool { g is .Laminar | .Venation | .Physarum }
 
 /// Microscope illumination modes (`mode` in `FrameU`).
 @derive(Copy, Eq, Show)

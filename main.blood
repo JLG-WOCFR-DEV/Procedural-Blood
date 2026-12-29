@@ -2,13 +2,21 @@
 ///
 ///   pblood [view] [--film PATH] [--lut PATH] [--size WxH] [--frame N] [--fast] [--debug 0..5]
 ///   pblood render [--film PATH] [--lut PATH] [--from A] [--to B] [--size WxH]
-///                 [--format png16|prores|hevc|h264] [--preset proxy|review|master]
+///                 [--format png16|exr|ffv1|prores|hevc|h264] [--preset proxy|review|master]
 ///                 [--out PATH] [--strict|--fast] [--verify]
+///                 [--passes]                     exr: also write the G-buffer planes
+///                 [--progress]                   one `progress N/M` line per second on stderr
+///                 [--resume]                     png16, exr: keep the frames already finished
 ///   pblood bench  [--film PATH] [--size WxH] [--frames N] [--from A] [--to B] [--strict|--fast]
+///   pblood suite  [--film PATH] [--size WxH] [--out PATH] [--baseline PATH]
+///                                                  every generator and transition, as JSON
+///   pblood mcp                                     serve the film tools to an agent, on stdio
 ///   pblood header                                  write the generated MSL and C contract headers
 ///   pblood score  --film PATH [--out PATH]         write the film's soundtrack as WAV
 ///   pblood lut    [--look petrol|amber] [--out PATH]                     write default petrol/emerald LUT as .cube
 namespace pblood
+
+pub const VERSION: str = "0.5.0"
 
 pub struct Args {
     pub cmd: str = "view"
@@ -22,9 +30,13 @@ pub struct Args {
     pub film: str = ""
     pub lut: str = ""
     pub look: str = "petrol"
+    pub baseline: str = ""
     pub format: pblood.export.Format = .Png16
     pub strict: bool = true
     pub verify: bool = false
+    pub passes: bool = false
+    pub resume: bool = false
+    pub progress: bool = false
     pub debug_view: u32 = 0
     pub quit_after: u64 = 0
 }
@@ -66,6 +78,9 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         let f = argv[i].clone()
         let v = if i + 1 < argv.len() { argv[i + 1].clone() } else { "" }
         if f == "--verify" { a.verify = true; i += 1; continue }
+        if f == "--passes" { a.passes = true; i += 1; continue }
+        if f == "--progress" { a.progress = true; i += 1; continue }
+        if f == "--resume" { a.resume = true; i += 1; continue }
         if f == "--strict" { a.strict = true; i += 1; continue }
         if f == "--fast" { a.strict = false; i += 1; continue }
         if v.is_empty() { fail Usage { msg: "$f needs a value" } }
@@ -77,9 +92,10 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else if f == "--out" { a.out = v }
         else if f == "--film" { a.film = v }
         else if f == "--lut" { a.lut = v }
+        else if f == "--baseline" { a.baseline = v }
         else if f == "--look" { a.look = v }
         else if f == "--format" {
-            a.format = pblood.export.Format.parse(v) ?? fail Usage { msg: "unknown --format '$v' (expected png16|prores|hevc|h264)" }
+            a.format = pblood.export.Format.parse(v) ?? fail Usage { msg: "unknown --format '$v' (expected png16|exr|ffv1|prores|hevc|h264)" }
         }
         else if f == "--preset" { apply_preset(v, mut a)? }
         else if f == "--debug" { a.debug_view = num(v, f)?.to_u32() }
@@ -87,6 +103,8 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else { fail Usage { msg: "unknown flag $f" } }
         i += 2
     }
+    if a.passes && a.format != .Exr { fail Usage { msg: "--passes needs --format exr" } }
+    if a.resume && !a.format.sequence() { fail Usage { msg: "--resume needs --format png16 or exr: a video file cannot be continued" } }
     a
 }
 
@@ -161,39 +179,59 @@ priv fn print_report(label: str, rep: pblood.export.Report, e: pblood.engine.Eng
     say("  rss ${pblood.stats.mib(pblood.engine.Native.rss())} MiB, footprint ${pblood.stats.mib(pblood.engine.Native.footprint())} MiB, gpu alloc ${pblood.stats.mib(pblood.engine.Native.gpu_allocated(e.handle))} MiB")
 }
 
-priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, image.Error, std.sys.IoError, std.Malformed } {
+priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, image.Error, std.sys.IoError, std.Malformed } {
     let film = load_film(a)?
     let (e, ready) = open_for_film(a, mut film)?
     defer e.close()
     let last = std.num.min(a.last, film.total_frames() - 1)
+    let seq = a.format.sequence()
     let out = if !a.out.is_empty() {
         a.out.clone()
     } else if a.format == .Png16 {
         "out/${film.name}"
+    } else if a.format == .Exr {
+        "out/${film.name}_exr"
     } else {
         "out/${film.name}_${a.width}x${a.height}_${a.format.label()}${a.format.ext()}"
     }
-    let wav = if a.format == .Png16 { "" } else { write_sound(ready.sound, "out/${film.name}.wav")? }
+    let wav = if seq { "" } else { write_sound(ready.sound, "out/${film.name}.wav")? }
     let o = pblood.export.Options {
         first: a.first, last, width: a.width, height: a.height,
         dir: out.clone(), format: a.format, verify: a.verify, audio: wav,
+        passes: a.passes, resume: a.resume, progress: a.progress, job: if seq { job_id(a, film)? } else { "" },
     }
-    let rep = if a.format == .Png16 {
+    let rep = if seq {
         pblood.export.run(e, film, ready.assets, o)?
     } else {
         pblood.export.run_ffmpeg(e, film, ready.assets, o)?
     }
-    let enc_label = if a.format == .Png16 { "png16 enc  " } else { "pipe write " }
+    let enc_label = if seq { "file encode" } else { "pipe write " }
     print_report("render(${a.format.label()})", rep, e, enc_label)
-    if a.format == .Png16 {
-        say("  wrote ${rep.frames} PNG16 to $out (${pblood.stats.mib(rep.bytes)} MiB) + manifest.json")
+    if seq {
+        say("  wrote ${rep.frames} ${a.format.label()} frames to $out (${pblood.stats.mib(rep.bytes)} MiB) + manifest.json")
+        if a.resume { say("  resumed: ${rep.kept} frames kept, ${rep.frames - rep.kept} rendered") }
     } else {
         say("  wrote $out (${pblood.stats.mib(rep.bytes)} MiB)")
     }
     if a.verify {
         if rep.mismatches == 0 { say("  determinism: OK (reverse-order re-render is byte-identical)") }
         else { say("  determinism: FAILED (${rep.mismatches} frames differ)") }
+        if rep.lossless is .Some(ok) { say(if ok { "  lossless: OK (the file decodes to the rendered frames, bit for bit)" } else { "  lossless: FAILED (the file decodes to something else)" }) }
+        if rep.mismatches > 0 || rep.lossless == .Some(false) { fail pblood.export.ExportError { msg: "verification failed" } }
     }
+}
+
+/// Everything a sequence's bytes depend on besides the frame number: the film with the LUT and
+/// sound files it names, the settings, and this very executable (engine and shaders).
+priv fn job_id(a: Args, film: pblood.shots.Film) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let h = std.hash.Blake3.new()
+    h.update(std.bytes.of_str(pblood.shots.encode_film(film)))
+    h.update(std.bytes.of_str("${a.width}x${a.height} ${a.format.label()} ${a.strict} ${a.passes}"))
+    h.update(std.sys.Fs.read(std.sys.Process.self_path()?)?)
+    let files = film.luts()
+    files.push(film.audio.clone())
+    for p in files { if !p.is_empty() && p != "synth" { h.update(std.sys.Fs.read(p)?) } }
+    std.text.to_hex(h.finish().to_vec())
 }
 
 priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.export.ExportError, pblood.shots.SpecError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {
@@ -215,12 +253,28 @@ priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Std
     print_report("bench", rep, e, "encode     ")
 }
 
+priv fn cmd_suite(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {
+    let film = if a.film.is_empty() { pblood.shots.load_film_file("films/launch_01.json")? } else { load_film(a)? }
+    let (e, ready) = open_for_film(a, mut film)?
+    defer e.close()
+    let rep = pblood.bench.run(e, film, ready.assets)?
+    for l in rep.table() { say(l) }
+    if !a.out.is_empty() {
+        std.sys.write_text(a.out, rep.to_json())?
+        say("wrote ${a.out}")
+    }
+    if !a.baseline.is_empty() {
+        let base = pblood.bench.parse(std.sys.Fs.read_text(a.baseline)?)?
+        for l in rep.compare(base)? { say(l) }
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let argv = std.os.args()
     let a = parse_args(argv) catch {
         Usage { msg } => { say("pblood: $msg"); return 2 }
     }
-    provide { ui.WindowHost, pblood.engine.Native } {
+    provide { ui.WindowHost, pblood.engine.Native, std.tasks.PoolTasks } {
         try {
             if a.cmd == "header" { cmd_header()? }
             else if a.cmd == "score" { cmd_score(a)? }
@@ -228,6 +282,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             else if a.cmd == "film" { cmd_film(a)? }
             else if a.cmd == "render" { cmd_render(a)? }
             else if a.cmd == "bench" { cmd_bench(a)? }
+            else if a.cmd == "suite" { cmd_suite(a)? }
+            else if a.cmd == "mcp" { pblood.agent.serve(VERSION)? }
             else if a.cmd == "view" { return pblood.app.run(a.width, a.height, a.frame, a.quit_after, a.strict, a.film, a.lut, a.debug_view) }
             else { say("pblood: unknown command ${a.cmd}"); return 2 }
             0
@@ -240,6 +296,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             color.CubeError { line, kind } => { say("pblood: cube line $line: $kind"); 1 },
             std.sys.IoError { path, kind } => { say("pblood: io $kind $path"); 1 },
             std.Malformed { .. } => { say("pblood: invalid UTF-8 input"); 1 },
+            mcp.Error { message, .. } => { std.sys.Stdio.eprintln("pblood: mcp: $message"); 1 },
+            mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("pblood: mcp: $message"); 1 },
             e => { say("pblood: image: $e"); 1 },
         }
     }

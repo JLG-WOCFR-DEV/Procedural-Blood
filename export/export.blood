@@ -1,15 +1,19 @@
 /// Deterministic film export:
-///   - PNG16 sequence (`image.png_encode_16`) + `manifest.json` (BLAKE3 per frame)
+///   - PNG16 sequence (`image.png_encode_16`) + `manifest.json` (BLAKE3 per file)
+///   - EXR sequence: scene-linear half floats before the film curve, and optionally the G-buffer
 ///   - Direct double-buffered FFmpeg pipe (`std.sys.spawn_io`, `rawvideo rgb48le`):
-///     ProRes 4444 (`.mov`), HEVC 10-bit VideoToolbox (`.mp4`), or H.264 (`.mp4`)
+///     ProRes 4444 (`.mov`), HEVC 10-bit VideoToolbox (`.mp4`), H.264 (`.mp4`) or lossless
+///     FFV1 (`.mkv`)
 /// `--verify` re-renders frames in reverse order and confirms byte-identical BLAKE3 hashes.
 namespace pblood.export
 
 @derive(Copy, Eq, Show)
-pub enum Format { Png16, ProRes, Hevc, H264 }
+pub enum Format { Png16, Exr, ProRes, Hevc, H264, Ffv1 }
 
 pub fn Format.parse(s: str) -> Option<Format> {
     if s == "png16" || s == "png" { .Some(.Png16) }
+    else if s == "exr" { .Some(.Exr) }
+    else if s == "ffv1" { .Some(.Ffv1) }
     else if s == "prores" || s == "prores4444" { .Some(.ProRes) }
     else if s == "hevc" || s == "h265" { .Some(.Hevc) }
     else if s == "h264" || s == "mp4" { .Some(.H264) }
@@ -17,12 +21,15 @@ pub fn Format.parse(s: str) -> Option<Format> {
 }
 
 pub fn Format.label(f: Format) -> str {
-    match f { .Png16 => "png16", .ProRes => "prores4444", .Hevc => "hevc10", .H264 => "h264" }
+    match f { .Png16 => "png16", .Exr => "exr", .Ffv1 => "ffv1", .ProRes => "prores4444", .Hevc => "hevc10", .H264 => "h264" }
 }
 
 pub fn Format.ext(f: Format) -> str {
-    match f { .Png16 => "", .ProRes => ".mov", .Hevc => ".mp4", .H264 => ".mp4" }
+    match f { .Png16 | .Exr => "", .Ffv1 => ".mkv", .ProRes => ".mov", .Hevc => ".mp4", .H264 => ".mp4" }
 }
+
+/// One file per frame, as opposed to a video file.
+pub fn Format.sequence(f: Format) -> bool { f is .Png16 | .Exr }
 
 @derive(Show)
 pub struct ExportError { pub msg: str }
@@ -37,7 +44,14 @@ pub struct Options {
     pub verify: bool = false
     /// WAV to mux, read from the export's first frame on; "" for none.
     pub audio: str = ""
-    pub write: bool = true
+    /// EXR only: also write the four G-buffer planes, one folder each.
+    pub passes: bool = false
+    /// Sequences only: keep the files a previous run of this same export finished.
+    pub resume: bool = false
+    /// Identifies the export for `resume`: same film, settings and engine, same bytes.
+    pub job: str = ""
+    /// Writes `progress N/M` to stderr about once a second.
+    pub progress: bool = false
 }
 
 pub struct Report {
@@ -55,16 +69,34 @@ pub struct Report {
     pub wall_ms: f32 = 0.0
     pub bytes: u64 = 0
     pub mismatches: u64 = 0
+    /// Frames kept from a previous run.
+    pub kept: u64 = 0
+    /// FFV1 with `--verify`: the file, decoded again, is the rendered frames bit for bit.
+    pub lossless: Option<bool> = .None
     pub manifest: str = ""
 }
 
 priv fn ms_since(t0: u64) -> f32 { (std.perf.now_ns() - t0).to_f32() / 1000000.0 }
 
-priv fn frame_name(i: u64) -> str {
+/// Counts rendered frames, the verification's included.
+@derive(Copy)
+struct Meter { on: bool, total: u64, done: u64 = 0, last: u64 = 0 }
+
+priv fn meter(o: Options) -> Meter { Meter { on: o.progress, total: (o.last + 1 - o.first) * (if o.verify { 2 } else { 1 }) } }
+
+priv fn Meter.tick(mut m: Meter) needs { std.sys.Stdio } {
+    m.done += 1
+    let now = std.perf.now_ns()
+    if !m.on || (now - m.last < 1_000_000_000 && m.done < m.total) { return }
+    m.last = now
+    std.sys.Stdio.eprintln("progress ${m.done}/${m.total}")
+}
+
+priv fn frame_name(i: u64, ext: str) -> str {
     let s = "$i"
     let pad = ""
     for _ in s.len()..5 { pad.push("0") }
-    "frame_$pad$s.png"
+    "frame_$pad$s$ext"
 }
 
 pub fn push_timings(e: pblood.engine.Engine, mut rep: Report) needs { pblood.engine.Native } {
@@ -79,11 +111,32 @@ pub fn push_timings(e: pblood.engine.Engine, mut rep: Report) needs { pblood.eng
     rep.finish_ms.push(tm.finish)
 }
 
+/// One file of a frame: its path inside the export folder and its content.
+pub struct FrameFile { pub path: str, pub bytes: Vec<u8> }
+
+/// Paths of the files `frame` produces, in the order `render_files` returns them.
+pub fn frame_paths(fmt: Format, passes: bool, frame: u64) -> Vec<str> {
+    if fmt != .Exr { return [frame_name(frame, ".png")] }
+    let name = frame_name(frame, ".exr")
+    if !passes { return [name] }
+    let out: Vec<str> = ["beauty/$name"]
+    for p in pblood.contract.Plane.all() { out.push("${p.label()}/$name") }
+    out
+}
+
+/// What the channels of a plane hold, for the header of its files.
+priv fn plane_note(p: pblood.contract.Plane) -> str {
+    match p {
+        .Density => "RGB absorbance tint, premultiplied; A coverage",
+        .Normal => "RGB view-space normal XYZ; A optical path difference in waves",
+        .Depth => "R linear depth 0..1; G signed circle of confusion in px; B emission; A surface flag",
+        .Velocity => "RG screen-space velocity in px per frame; B zero",
+    }
+}
+
 /// Renders `frame` and returns its PNG bytes.
 pub fn render_png(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, mut rep: Report) -> Vec<u8> needs { pblood.engine.Native } fails { ExportError, image.Error } {
-    let inp = pblood.shots.compose(film, a, frame, e.width, e.height, pblood.shots.Overrides {})
-    if !e.render(inp) { fail ExportError { msg: "frame $frame: ${e.last_error()}" } }
-    push_timings(e, mut rep)
+    render(e, film, a, frame, mut rep)?
     let t0 = std.perf.now_ns()
     let px = e.readback()
     rep.readback_ms.push(ms_since(t0))
@@ -94,42 +147,152 @@ pub fn render_png(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
     png
 }
 
-/// Renders a PNG16 sequence + BLAKE3 manifest.
-pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs } fails { ExportError, image.Error, std.sys.IoError } {
-    let rep = Report {}
-    let t0 = std.perf.now_ns()
-    if o.write { std.sys.Fs.make_dir_all(o.dir)? }
-    let hashes: Vec<str> = []
-    let m = "{\n  \"film\": \"${film.name}\",\n  \"fps\": ${film.fps},\n  \"width\": ${o.width},\n  \"height\": ${o.height},\n  \"format\": \"png rgb16 srgb\",\n  \"strict\": ${e.strict},\n  \"frames\": [\n"
-    for f in o.first..o.last + 1 {
-        let png = render_png(e, film, a, f, mut rep)?
-        let hx = std.text.to_hex(std.hash.blake3(png).to_vec())
-        rep.bytes += png.len()
-        let sep = if f == o.last { "" } else { "," }
-        m.push("    { \"frame\": $f, \"file\": \"${frame_name(f)}\", \"blake3\": \"$hx\" }$sep\n")
-        hashes.push(hx)
-        if o.write { std.sys.Fs.write(std.path.join(o.dir, frame_name(f)), png)? }
-        rep.frames += 1
+priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, mut rep: Report) needs { pblood.engine.Native } fails { ExportError } {
+    let inp = pblood.shots.compose(film, a, frame, e.width, e.height, pblood.shots.Overrides {})
+    if !e.render(inp) { fail ExportError { msg: "frame $frame: ${e.last_error()}" } }
+    push_timings(e, mut rep)
+}
+
+/// Renders `frame` and returns its files. The engine's output must match the format.
+pub fn render_files(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, o: Options, mut rep: Report) -> Vec<FrameFile> needs { pblood.engine.Native, std.tasks.Tasks } fails { ExportError, image.Error } {
+    let paths = frame_paths(o.format, o.passes, frame)
+    if o.format != .Exr { return [FrameFile { path: paths[0].clone(), bytes: render_png(e, film, a, frame, mut rep)? }] }
+    render(e, film, a, frame, mut rep)?
+    let out: Vec<FrameFile> = []
+    let read_ms: f32 = 0.0
+    let encode_ms: f32 = 0.0
+    for i in 0..paths.len() {
+        let t0 = std.perf.now_ns()
+        let half = e.readback_half(if i == 0 { 4 } else { i - 1 })
+        if half.len() == 0 { fail ExportError { msg: "frame $frame: cannot read ${paths[i]} back: ${e.last_error()}" } }
+        read_ms += ms_since(t0)
+        let t1 = std.perf.now_ns()
+        let n = half.len() / (e.width * e.height)
+        // the linear picture is opaque: no alpha. Velocity has two components: many readers want RGB
+        let keep: u64 = if i == 0 || n == 2 { 3 } else { 4 }
+        let data = if keep == n { half } else { recast(half, n, keep) }
+        let note = if i == 0 { "Scene-linear, BT.709 primaries, before the film curve, grade, graphics and grain" } else { plane_note(pblood.contract.Plane.all()[i - 1]) }
+        let names: Vec<str> = if keep == 4 { ["R", "G", "B", "A"] } else { ["R", "G", "B"] }
+        let bytes = pblood.exr.encode(pblood.exr.Picture { width: e.width, height: e.height, names, data }, pblood.exr.Meta { fps: film.fps, comments: note })
+        encode_ms += ms_since(t1)
+        out.push(FrameFile { path: paths[i].clone(), bytes })
     }
-    m.push("  ]\n}\n")
+    rep.readback_ms.push(read_ms)
+    rep.encode_ms.push(encode_ms)
+    out
+}
+
+/// `src` with `to` components per pixel instead of `from`; added ones are zero.
+priv fn recast(src: [u16], from: u64, to: u64) -> Vec<u16> {
+    let px = src.len() / from
+    let out: Vec<u16> = Vec.filled(px * to, 0)
+    let n = std.num.min(from, to)
+    for i in 0..px {
+        for c in 0..n { out[i * to + c] = src[i * from + c] }
+    }
+    out
+}
+
+priv fn hex(b: Vec<u8>) -> str { std.text.to_hex(std.hash.blake3(b).to_vec()) }
+
+/// `journal.txt` holds one line per finished file: job, content hash, path. A file is reused only
+/// if its last line names this very job and its content still has that hash.
+const JOURNAL: str = "journal.txt"
+
+priv fn read_journal(dir: str, job: str) -> std.Map<str, str> needs { std.sys.Fs } {
+    let out: std.Map<str, str> = std.Map.new()
+    let text = std.sys.Fs.read_text(std.path.join(dir, JOURNAL)) catch { std.sys.IoError { .. } | std.Malformed { .. } => return out }
+    for line in text.split("\n") {
+        let w = line.split(" ")
+        if w.len() != 3 { continue }
+        if w[0] == job { out.insert(w[2].clone(), w[1].clone()) } else { out.remove(w[2]) }
+    }
+    out
+}
+
+/// The hashes of `frame`'s files if a previous run finished them all.
+priv fn finished(o: Options, done: std.Map<str, str>, frame: u64, mut bytes: u64) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let total: u64 = 0
+    for p in frame_paths(o.format, o.passes, frame) {
+        let want = done.get(p) ?? return .None
+        let b = std.sys.Fs.read(std.path.join(o.dir, p)) catch { std.sys.IoError { .. } => return .None }
+        total += b.len()
+        if hex(b) != want { return .None }
+        out.push(want.clone())
+    }
+    bytes += total
+    .Some(out)
+}
+
+/// Renders a PNG16 or EXR sequence and its BLAKE3 manifest.
+pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { ExportError, image.Error, std.sys.IoError } {
+    let rep = Report {}
+    let m = meter(o)
+    let t0 = std.perf.now_ns()
+    if o.format == .Exr { e.set_output(.Linear) }
+    defer e.set_output(.Export)
+    std.sys.Fs.make_dir_all(o.dir)?
+    if o.passes { for p in frame_paths(o.format, true, o.first) { std.sys.Fs.make_dir_all(std.path.parent(std.path.join(o.dir, p)) ?? ".")? } }
+    let done: std.Map<str, str> = if o.resume { read_journal(o.dir, o.job) } else { std.Map.new() }
+    let log = std.sys.Fs.open(std.path.join(o.dir, JOURNAL), .Append)?
+    defer std.sys.Fs.close_quiet(move log)
+    let hashes: Vec<Vec<str>> = []
+    for f in o.first..o.last + 1 {
+        rep.frames += 1
+        m.tick()
+        if finished(o, done, f, mut rep.bytes) is .Some(h) {
+            hashes.push(h)
+            rep.kept += 1
+            continue
+        }
+        let hs: Vec<str> = []
+        for x in render_files(e, film, a, f, o, mut rep)? {
+            let hx = hex(x.bytes)
+            rep.bytes += x.bytes.len()
+            std.sys.Fs.write_atomic(std.path.join(o.dir, x.path), x.bytes)?
+            std.sys.Fs.write_all(log, std.bytes.of_str("${o.job} $hx ${x.path}\n"))?
+            hs.push(hx)
+        }
+        hashes.push(hs)
+    }
     if o.verify {
         let f = o.last + 1
         while f > o.first {
             f -= 1
+            m.tick()
             let scratch = Report {}
-            let png = render_png(e, film, a, f, mut scratch)?
-            let hx = std.text.to_hex(std.hash.blake3(png).to_vec())
-            if hx != hashes[f - o.first] { rep.mismatches += 1 }
+            let files = render_files(e, film, a, f, o, mut scratch)?
+            let same = true
+            for i in 0..files.len() { if hex(files[i].bytes) != hashes[f - o.first][i] { same = false } }
+            if !same { rep.mismatches += 1 }
         }
     }
-    if o.write { std.sys.write_text(std.path.join(o.dir, "manifest.json"), m)? }
-    rep.manifest = m
+    rep.manifest = manifest(film, o, e.strict, hashes)
+    std.sys.write_text(std.path.join(o.dir, "manifest.json"), rep.manifest)?
     rep.wall_ms = ms_since(t0)
     rep
 }
 
+priv fn manifest(film: pblood.shots.Film, o: Options, strict: bool, hashes: Vec<Vec<str>>) -> str {
+    let encoding = if o.format == .Exr { "exr half linear bt709" } else { "png rgb16 srgb" }
+    let m = "{\n  \"film\": \"${film.name}\",\n  \"fps\": ${film.fps},\n  \"width\": ${o.width},\n  \"height\": ${o.height},\n  \"format\": \"$encoding\",\n  \"strict\": $strict,\n  \"job\": \"${o.job}\",\n  \"files\": [\n"
+    for f in o.first..o.last + 1 {
+        let paths = frame_paths(o.format, o.passes, f)
+        for i in 0..paths.len() {
+            let sep = if f == o.last && i + 1 == paths.len() { "" } else { "," }
+            m.push("    { \"frame\": $f, \"file\": \"${paths[i]}\", \"blake3\": \"${hashes[f - o.first][i]}\" }$sep\n")
+        }
+    }
+    m.push("  ]\n}\n")
+    m
+}
+
+/// Primaries and transfer live on the frames: FFmpeg ignores them as output options.
+const TAGS: str = "setparams=color_primaries=bt709:color_trc=bt709"
+
 /// Builds the FFmpeg CLI arguments for raw `rgb48le` streaming over stdin, with an optional WAV
-/// soundtrack starting at `from_frame` (PCM 24-bit in `.mov`, AAC in `.mp4`).
+/// soundtrack starting at `from_frame` (PCM 24-bit in `.mov` and `.mkv`, AAC in `.mp4`).
 pub fn ffmpeg_args(fmt: Format, w: u64, h: u64, fps: u32, wav: str, from_frame: u64, out_path: str) -> Vec<str> {
     let args: Vec<str> = [
         "-y", "-loglevel", "error",
@@ -140,25 +303,32 @@ pub fn ffmpeg_args(fmt: Format, w: u64, h: u64, fps: u32, wav: str, from_frame: 
     if !wav.is_empty() {
         let ss = (from_frame.to_f64() / fps.to_f64()).to_f32()
         for x in ["-ss", "$ss", "-i", wav.clone(), "-map", "0:v", "-map", "1:a", "-shortest"] { args.push(x.clone()) }
-        if fmt == .ProRes { args.push("-c:a"); args.push("pcm_s24le") }
+        if fmt is .ProRes | .Ffv1 { args.push("-c:a"); args.push("pcm_s24le") }
         else { for x in ["-c:a", "aac", "-b:a", "256k"] { args.push(x.clone()) } }
     }
     match fmt {
+        .Ffv1 => {
+            // RGB in, RGB out: no YUV conversion, every bit of the 16 comes back
+            for a in ["-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "16", "-slicecrc", "1", "-pix_fmt", "gbrp16le",
+                      "-vf", "setparams=color_primaries=bt709:color_trc=iec61966-2-1", out_path.clone()] {
+                args.push(a.clone())
+            }
+        },
         .ProRes => {
             for a in ["-c:v", "prores_videotoolbox", "-profile:v", "4", "-pix_fmt", "p416le",
-                      "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", out_path.clone()] {
+                      "-vf", TAGS, "-colorspace", "bt709", out_path.clone()] {
                 args.push(a.clone())
             }
         },
         .Hevc => {
             for a in ["-c:v", "hevc_videotoolbox", "-b:v", "40M", "-pix_fmt", "p010le", "-tag:v", "hvc1",
-                      "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", out_path.clone()] {
+                      "-vf", TAGS, "-colorspace", "bt709", out_path.clone()] {
                 args.push(a.clone())
             }
         },
         _ => {
             for a in ["-c:v", "libx264", "-crf", "14", "-preset", "medium", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                      "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", out_path.clone()] {
+                      "-vf", TAGS, "-colorspace", "bt709", out_path.clone()] {
                 args.push(a.clone())
             }
         },
@@ -167,8 +337,9 @@ pub fn ffmpeg_args(fmt: Format, w: u64, h: u64, fps: u32, wav: str, from_frame: 
 }
 
 /// Pipelined double-buffered GPU -> FFmpeg stdin export (zero temporary PNGs on disk).
-pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs, std.sys.Process } fails { ExportError, std.sys.IoError } {
+pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ExportError, std.sys.IoError } {
     let rep = Report {}
+    let m = meter(o)
     let t0 = std.perf.now_ns()
     let parent = std.path.parent(o.dir) catch { std.NotFound { .. } => "." }
     if parent != "." { std.sys.Fs.make_dir_all(parent)? }
@@ -186,6 +357,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
     let frame_bytes = e.width * e.height * 6
     let raw: Vec<u8> = Vec.filled(frame_bytes, 0)
     let hashes: Vec<str> = []
+    let whole = std.crypto.Sha256.new()
     let count = o.last + 1 - o.first
 
     // Prime slot 0 with the first frame
@@ -213,11 +385,12 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
         }
         rep.readback_ms.push(ms_since(tr))
         push_timings(e, mut rep)
-        if o.verify { hashes.push(std.text.to_hex(std.hash.blake3(raw).to_vec())) }
+        if o.verify { hashes.push(hex(raw)); if o.format == .Ffv1 { whole.update(raw) } }
         let te = std.perf.now_ns()
         child.write_all(raw.view_of()) catch { err => { child.abort(); fail err } }
         rep.encode_ms.push(ms_since(te))
         rep.frames += 1
+        m.tick()
     }
 
     // Drain the final in-flight GPU frame
@@ -230,11 +403,12 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
     }
     rep.readback_ms.push(ms_since(tr))
     push_timings(e, mut rep)
-    if o.verify { hashes.push(std.text.to_hex(std.hash.blake3(raw).to_vec())) }
+    if o.verify { hashes.push(hex(raw)); if o.format == .Ffv1 { whole.update(raw) } }
     let te = std.perf.now_ns()
     child.write_all(raw.view_of()) catch { err => { child.abort(); fail err } }
     rep.encode_ms.push(ms_since(te))
     rep.frames += 1
+    m.tick()
 
     let out = child.close()?
     if out.status != (std.sys.Exit.Code { code: 0 }) {
@@ -244,21 +418,35 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
     let st_res = try std.sys.Fs.stat(o.dir)
     if st_res is .Ok(st) { rep.bytes = st.len }
 
+    if o.verify && o.format == .Ffv1 {
+        rep.lossless = .Some(decoded_sha256(o.dir)? == std.text.to_hex(whole.finish().to_vec()))
+    }
     if o.verify {
         // Re-render in reverse order and verify every raw RGB48 frame hash matches
         let f = o.last + 1
         while f > o.first {
             f -= 1
+            m.tick()
             let inp = pblood.shots.compose(film, a, f, e.width, e.height, pblood.shots.Overrides {})
             if !e.render_async(inp, 0) { fail ExportError { msg: "verify, frame $f: ${e.last_error()}" } }
             if e.readback_rgb48_wait(0, mut raw.items.slice_mut(0, frame_bytes)) != frame_bytes { fail ExportError { msg: "verify, frame $f: ${e.last_error()}" } }
-            let hx = std.text.to_hex(std.hash.blake3(raw).to_vec())
+            let hx = hex(raw)
             if hx != hashes[f - o.first] { rep.mismatches += 1 }
         }
     }
 
     rep.wall_ms = ms_since(t0)
     rep
+}
+
+/// SHA-256 of the RGB48 frames a video file decodes to.
+priv fn decoded_sha256(path: str) -> str needs { std.sys.Process } fails { ExportError, std.sys.IoError } {
+    let cmd = std.sys.command("ffmpeg")
+    for x in ["-loglevel", "error", "-i", path.clone(), "-map", "0:v", "-pix_fmt", "rgb48le", "-c:v", "rawvideo", "-f", "hash", "-hash", "sha256", "-"] { cmd.args.push(x.clone()) }
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail ExportError { msg: "cannot decode $path: ${out.stderr}" } }
+    let s = out.stdout.trim()
+    if s.starts_with("SHA256=") { s[7..].clone() } else { s.clone() }
 }
 
 /// One-line p50 / p95 summary of a timing column.

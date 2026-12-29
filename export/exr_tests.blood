@@ -1,0 +1,47 @@
+namespace pblood.exr
+
+priv fn u32_at(b: [u8], i: u64) -> u32 { b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24) }
+
+/// Undoes the split and the differences of the format's ZIP mode.
+@overflow(wrap)
+priv fn unpack(z: [u8], size: u64) -> Vec<u8> fails { std.compress.deflate.Error } {
+    let t = std.compress.deflate.inflate_zlib(z, std.compress.deflate.Options.default())?
+    for i in 1..t.len() { t[i] = t[i - 1] + t[i] - 128 }
+    let out: Vec<u8> = Vec.filled(size, 0)
+    for i in 0..size / 2 { out[2 * i] = t[i]; out[2 * i + 1] = t[size / 2 + i] }
+    out
+}
+
+test "blocks hold the picture, channels sorted by name" {
+    // 40 x 20: a full block of 16 lines and one of 4
+    let data: Vec<u16> = []
+    for y in 0u16..20 { for x in 0u16..40 { data.push(1000 + y); data.push(2000 + x); data.push(0xbc00) } }
+    let p = Picture { width: 40, height: 20, names: ["R", "G", "B"], data }
+    assert by_name(p.names)[0] == 2 && by_name(p.names)[2] == 0
+    provide { std.tasks.PoolTasks } {
+        let f = encode(p, Meta { fps: 60, comments: "test" })
+        assert u32_at(f, 0) == 20000630 && u32_at(f, 4) == 2
+        let at = header(p, Meta { fps: 60, comments: "test" }, by_name(p.names)).len()
+        let first = u32_at(f, at).to_u64()
+        let second = u32_at(f, at + 8).to_u64()
+        assert first == at + 16
+        assert u32_at(f, first) == 0 && u32_at(f, second) == 16
+        assert second == first + 8 + u32_at(f, first + 4).to_u64()
+        assert f.len() == second + 8 + u32_at(f, second + 4).to_u64()
+        let raw = unpack(f.view_of()[second + 8..f.len()], 4 * 40 * 3 * 2)?
+        // line 16: B = -1.0 everywhere, then G = 2000 + x, then R = 1016
+        assert raw[0] == 0 && raw[1] == 0xbc
+        assert raw[2 * (40 + 5)].to_u32() + raw[2 * (40 + 5) + 1].to_u32() * 256 == 2005
+        assert raw[2 * 80].to_u32() + raw[2 * 80 + 1].to_u32() * 256 == 1016
+    }
+}
+
+test "incompressible blocks are stored raw" {
+    let data: Vec<u16> = []
+    let r: u32 = 1
+    for _ in 0..64 * 3 { r = pblood.rng.pcg(r); data.push((r >> 16).to_u16()) }
+    let p = Picture { width: 64, height: 1, names: ["R", "G", "B"], data }
+    let b = block(p, [2, 1, 0], 0)
+    assert u32_at(b, 4) == 64 * 3 * 2 && b.len() == 8 + 64 * 3 * 2
+    assert b[8].to_u32() + b[9].to_u32() * 256 == p.data[2].to_u32()
+}

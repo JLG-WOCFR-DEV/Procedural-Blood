@@ -109,7 +109,7 @@ priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a
     u.scale = f.shots[shot].scale
     u.wobble = f.shots[shot].wobble
     u.flow = f.shots[shot].flow
-    let simulated = generator is .Laminar | .Venation
+    let simulated = generator.simulated()
     for tr in f.shots[shot].tracks {
         // a generator override in the viewer can bring a simulated generator onto these tracks
         if simulated && tr.param.shapes_simulation() { continue }

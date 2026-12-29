@@ -11,9 +11,9 @@ partie, le manque est écrit. `[ ]` : à faire. Une cible n'est jamais présent�
 | M1 | Horloge déterministe, contrat GPU, optique v1, cellules, export PNG16 | fait |
 | M2 | Un seul command buffer, optique v2, export FFmpeg pipeliné, `film.json`, hot-reload | fait |
 | M3 | Six générateurs, simulations à checkpoints | fait, corrigé en M4 (voir § 2) |
-| **M4** | **Transitions G-buffer, champs, pistes, audio, titres, film `launch_01`** | **fait** |
-| M5 | Tenir les budgets GPU, serveur MCP, sorties d'archivage | **prochain** |
-| M6 | Studio interactif puis graphe nodal | ensuite |
+| M4 | Transitions G-buffer, champs, pistes, audio, titres, film `launch_01` | fait |
+| **M5** | **Budgets GPU, Physarum à agents, serveur MCP, archivage, master 4K60** | **fait, trois réserves (voir § 4)** |
+| M6 | Lever les réserves de M5, studio interactif, puis graphe nodal | **prochain** |
 
 ---
 
@@ -66,64 +66,73 @@ six générateurs, cinq transitions, deux LUT, titres, champs, pistes animées e
 
 ## 3. Performances
 
-### M3 et M4 à charge égale (1080p, `--strict`)
+**Aucune mesure de M5 n'a pu être prise sur une machine au repos** : d'autres travaux occupaient le GPU de 88 à 99 %
+avant chaque passe. Les tableaux donnent la somme des meilleurs temps de chaque passe de rendu sur trois tours, ce qui
+réduit l'effet des voisins sans l'annuler.
 
-Mesures prises en alternance sur les deux versions, médiane de trois passes de 90 images (une image sur deux).
-**La machine était occupée par d'autres travaux** (charge moyenne de 12 à 18) : ces chiffres comparent les versions, ils
-ne donnent pas la vitesse d'une machine au repos.
+### M4 et M5 à charge égale (1080p, `--strict`)
 
-| Générateur | GPU total M3 | GPU total M4 | `gen` M3 | `gen` M4 | `sim` M4 |
-|---|---|---|---|---|---|
-| `cells` | 20,9 ms | 21,1 ms | 12,9 ms | 10,5 ms | |
-| `laminar` | 21,6 ms | 23,6 ms | non comparable | 2,8 ms | 12,6 ms |
-| `voronoi` | 21,2 ms | 22,0 ms | 14,5 ms | 14,1 ms | |
-| `vogel` | 5,3 ms | 6,5 ms | 1,2 ms | 1,9 ms | |
-| `fern` | 5,9 ms | 6,7 ms | 2,0 ms | 2,8 ms | |
-| `venation` | 24,2 ms | 24,8 ms | non comparable | 4,2 ms | 10,7 ms |
+Passes prises en alternance sur les deux versions, meilleur des deux.
 
-`sim` compte ici deux pas de simulation par image mesurée ; en lecture normale, il n'y en a qu'un.
+| Fenêtre de `launch_01` | M4 | M5 | `gen` M4 → M5 | `sim` M4 → M5 |
+|---|---|---|---|---|
+| `cells` | 17,4 ms | 13,7 ms | 10,5 → 7,4 | |
+| `vogel` | 10,5 ms | 10,1 ms | 2,8 → 2,9 | |
+| `laminar` | 17,4 ms | 10,3 ms | 3,6 → 1,2 | 5,9 → 2,0 |
+| `voronoi` | 23,3 ms | 10,2 ms | 16,2 → 4,1 | |
+| `fern` | 11,2 ms | 8,1 ms | 4,5 → 2,2 | |
+| `venation` | 19,4 ms | 11,7 ms | 5,1 → 2,5 | 6,6 → 2,1 |
+| transition la plus lourde (`focus_whip`, puis `transfer`) | 36,5 ms | 19,9 ms | | |
 
-Pour mémoire, M3 avait mesuré 4,5 à 15,2 ms au total par générateur sur une machine apparemment au repos.
+### Face aux cibles (meilleure passe relevée en M5, machine chargée)
 
-### `launch_01` (même machine chargée)
+| Mesure | 1080p | 4K | Cible | État |
+|---|---|---|---|---|
+| Image simple la plus lourde (`cells`) | 8,5 ms | **37,9 ms** | ≤ 8,5 / ≤ 30 ms | tout juste tenu en 1080p, **non tenu en 4K** |
+| Autres images simples | 4,9 à 7,1 ms | 19,3 à 27,1 ms | ≤ 8,5 / ≤ 30 ms | tenu |
+| Transition la plus lourde | 13,1 ms | **53,0 ms** (`transfer`) | ≤ 16 / ≤ 50 ms | tenu en 1080p, **`transfer` dépasse en 4K** |
+| Pas de simulation | 1,3 à 1,8 ms | 1,3 à 1,8 ms | ≤ 2 ms | tenu (grille fixe) |
+| Mémoire GPU, bench de `launch_01` | 352 Mio | 818 Mio | ≤ 500 / ≤ 1 000 Mio | tenu |
+| Mémoire GPU, export ProRes 4K | | 913 Mio | ≤ 1 000 Mio | tenu (M4 : 1 263 Mio) |
 
-| Mesure | 1080p | 4K |
-|---|---|---|
-| Image GPU médiane, sur tout le film | 20,5 ms | 73,2 ms |
-| Transition `transfer` | 17,2 ms | 83,4 ms |
-| Transition `depth` | 20,4 ms | 67,8 ms |
-| Mémoire GPU allouée au plus haut | 462 Mio | **1 263 Mio** |
-| Mémoire résidente en bench | 91 Mio | 94 Mio |
-
-### Cibles, à valider sur une machine au repos
-
-| Mesure | 1080p | 4K | Aujourd'hui |
-|---|---|---|---|
-| Image simple | ≤ 8,5 ms | ≤ 30 ms | non tenu pour `voronoi`, `cells` et les simulations |
-| Image de transition | ≤ 16 ms | ≤ 50 ms | non tenu en 4K |
-| Mémoire GPU | ≤ 500 Mio | ≤ 1 000 Mio | non tenu en 4K |
+Références enregistrées : [`bench/launch_01_1080p.json`](bench/launch_01_1080p.json) et
+[`bench/launch_01_2160p.json`](bench/launch_01_2160p.json), marquées `quiet: false`.
 
 ---
 
-## 4. M5 : tenir les budgets, puis ouvrir aux agents
+## 4. M5 : ce qui est livré, et ce qui manque
 
-Dans cet ordre. La performance passe d'abord, parce que le MCP et le studio en dépendent.
+1. [~] **Banc fiable** : `pblood suite` mesure chaque générateur et chaque transition, écrit du JSON, compare à une
+   référence et signale une machine chargée. **Critère non atteint** : les « deux passes au repos à moins de 5 % » n'ont
+   pas pu être faites, la machine n'ayant jamais été au repos. Sous charge, l'écart va jusqu'à 37 %.
+2. [x] **Voronoi** trié par tuile : `gen` à 3 ou 4 ms (≤ 6 visé).
+3. [x] **Simulations sur grille fixe** de 1 080 lignes : même forme en 720p, 1080p et 4K, contrôlée à l'œil et par PSNR
+   (30 à 38 dB, grain compris) sur les trois simulations.
+4. [x] **Mémoire 4K** : 913 Mio au plus haut. Alias entre le G-buffer B et l'optique, et mémoire réservée à la seule sortie
+   utilisée.
+5. [x] **Physarum à agents** : 262 144 agents, 120 pas par seconde de film, dépôts entiers atomiques. Les agents
+   s'éveillent au passage d'un front de croissance, puis suivent les règles de Jones (2010) avec une répulsion en cas de
+   surpeuplement. 1 440 images sur 1 440 identiques en ordre inverse.
+6. [x] **Serveur `pblood mcp`** : onze outils. Un client de test a créé, corrigé, vérifié et exporté un film de trois
+   plans, et treize requêtes invalides ont été refusées. Pas encore essayé avec un vrai agent.
+7. [x] **Archivage** : FFV1 RGB 16 bits (redécodé et comparé bit à bit), EXR linéaire et passes G-buffer (relus par
+   OpenEXR, FFmpeg et un lecteur indépendant), `--resume` qui ne garde que les fichiers intacts du même travail.
+8. [~] **Master 4K60 de `launch_01`** en ProRes 4444 : 7,4 Gio, 1 530 images sur 1 530 identiques bit à bit en ordre
+   inverse. **Non relu dans DaVinci Resolve**, qui n'est pas installé sur ce Mac.
 
-1. [ ] **Banc fiable.** `pblood bench --json`, refus ou avertissement quand la machine est chargée, référence
-   enregistrée par générateur et par transition. *Sortie : deux passes au repos à moins de 5 % d'écart.*
-2. [ ] **Voronoi 3D** (le plus lourd) : tri des cellules par tuile, tranches cachées ignorées. *Sortie : `gen` ≤ 6 ms.*
-3. [ ] **Simulations** : grille fixe indépendante de la résolution de sortie. Elle corrige aussi un défaut : la forme du
-   flux peut différer entre un brouillon 720p et un master 4K. *Sortie : même forme en 720p, 1080p et 4K, pas ≤ 2 ms.*
-4. [ ] **Mémoire 4K** : `MTLHeap` avec alias entre le G-buffer B et les cibles de l'optique. *Sortie : ≤ 1 000 Mio.*
-5. [ ] **Physarum à agents** : 10⁵ à 10⁶ agents, dépôt en virgule fixe atomique pour rester déterministe.
-   *Sortie : `--verify` complet.*
-6. [ ] **Serveur `pblood mcp`** (`pkg/mcp.stdio`) : `inspect_film`, `set_shot`, `add_transition`, `set_keyframes`,
-   `render_frame`, `contact_sheet`, `verify`, `export_film`. *Sortie : un agent crée, corrige et exporte un film de
-   trois plans sans toucher au code.*
-7. [ ] **Archivage** : FFV1 RGB48, EXR demi-flottant linéaire, passes G-buffer séparées, `--resume`.
-8. [ ] **Master 4K60 de `launch_01`** en ProRes 4444, vérifié bit à bit et relu dans DaVinci Resolve.
+Corrigé au passage : depuis M2, les exports ProRes, HEVC et H.264 n'indiquaient ni leurs primaires ni leur courbe de
+transfert.
 
-## 5. M6 : studio, puis graphe nodal
+La fenêtre interactive a changé en interne (mémoire d'affichage) : elle compile, mais **n'a pas été rouverte**.
+
+| Contrôle | Résultat |
+|---|---|
+| `blood test` / `blood lint` / `blood check` | 55 tests sur 55, 0 remarque, propre |
+
+## 5. M6 : lever les réserves, studio, puis graphe nodal
+
+- [ ] **Réserves de M5** : `cells` et `transfer` en 4K (viser 25 % de moins sur `gen`), références de performance refaites
+  sur une machine au repos, fenêtre interactive rouverte, master relu dans Resolve sur une machine qui l'a.
 
 - [ ] **Studio léger** (`pkg/ui`) : curseurs en direct réécrits dans `film.json`, bande de timeline (plans, transitions,
   forme d'onde), histogramme.
@@ -138,8 +147,8 @@ Dans cet ordre. La performance passe d'abord, parce que le MCP et le studio en d
 1. **Blood décide, Metal exécute.** Les structures GPU sont générées depuis Blood pour le shader *et* pour le moteur ; un
    en-tête périmé est refusé au démarrage.
 2. **`t = frame / fps`.** `compose` est pure. Les simulations se rejouent depuis un checkpoint, tous les 30 pas.
-3. **On n'anime pas ce qui définit une simulation.** `density`, `scale` et `wobble` sont refusés sur `laminar` et
-   `venation`, car chaque image rejouerait tout depuis zéro.
+3. **On n'anime pas ce qui définit une simulation.** `density`, `scale` et `wobble` sont refusés sur `laminar`,
+   `venation` et `physarum`, car chaque image rejouerait tout depuis zéro.
 4. **`--strict` par défaut** pour tout export.
 5. **Validation locale**, sans CI distante : `blood check`, `blood test`, `blood lint`, puis `render --verify`.
 
@@ -150,5 +159,7 @@ Dans cet ordre. La performance passe d'abord, parce que le MCP et le studio en d
 | M1 | 12,9 ms GPU | 52,4 ms | 60,8 s (PNG16) |
 | M2 | 10,2 ms GPU | 44,7 ms | 10,1 s (ProRes 4444), 9,0 s (HEVC) |
 | M3 | 10,9 ms GPU (`specimen_02_all6`) | non mesuré | non mesuré |
+| M4 | 20,5 ms GPU (`launch_01`, machine chargée) | 73,2 ms | non mesuré |
+| M5 | 4,9 à 8,5 ms par générateur (meilleures passes, machine chargée) | 41,7 ms (médiane du master) | non mesuré |
 
 Les films diffèrent d'un jalon à l'autre : ces lignes ne se comparent pas directement.

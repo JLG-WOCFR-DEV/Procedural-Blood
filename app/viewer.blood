@@ -105,7 +105,7 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.Mode { m } => { s.mode_ov = m; s.dirty = true },
         Msg.Debug { d } => { s.debug_ov = d % 6; s.dirty = true },
         Msg.DebugNext => { s.debug_ov = (s.debug_ov + 1) % 6; s.dirty = true },
-        Msg.Gen => { s.gen_ov = (s.gen_ov + 1) % 7; s.dirty = true },
+        Msg.Gen => { s.gen_ov = (s.gen_ov + 1) % 8; s.dirty = true },
         Msg.Focus { d } => {
             let base = if s.focus_ov < 0.0 { s.focus } else { s.focus_ov }
             s.focus_ov = std.num.clamp(base + d, 0.0, 1.0)
@@ -223,6 +223,8 @@ priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots
 
 priv fn snapshot(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, mut s: State) needs { pblood.engine.Native, std.sys.Fs } {
     let rep = pblood.export.Report {}
+    e.set_output(.Export)
+    defer e.set_output(.Display)
     let png = pblood.export.render_png(e, film, a, s.frame, mut rep) catch {
         pblood.export.ExportError { msg } => { s.status = "snapshot failed: $msg"; return },
         err => { s.status = "snapshot failed: $err"; return },
@@ -331,6 +333,7 @@ pub fn run(w: u64, h: u64, frame: u64, quit_after: u64, strict: bool, film_path:
         color.CurveError { .. } => { return 1 },
     }
     defer e.close()
+    e.set_output(.Display)
     let (film, ready) = open_film(e, film_path, lut_path) catch {
         OpenError { msg } => { std.sys.Stdio.eprintln("pblood: film: $msg"); return 1 },
     }

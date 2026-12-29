@@ -3,20 +3,21 @@
 // `generated/contract.h` holds the C side of `core/contract.blood` (run `pblood header` after
 // editing it): no field offset is written by hand here.
 //
-// Supports all 6 organic generators:
+// Supports all 7 organic generators:
 //   0: gen_cells    (Class A, 16x16 tiled translucent cells + hero mitosis)
 //   1: gen_laminar  (Class B, curl-noise advection + ping-pong HDR feedback + LRU checkpoints)
 //   2: gen_voronoi  (Class A, 3D volumetric trabecular Voronoi F2-F1 + GGX grazing light)
 //   3: gen_vogel    (Class A, O(1) Fibonacci-lattice Vogel phyllotaxis -> double-spiral vortex)
 //   4: gen_fern     (Class A, 16x16 tiled clothoid/L-system fern crozier + backlit trichomes)
-//   5: gen_venation (Class B, Space Colonization vascular skeleton + Physarum/DLA feedback + LRU checkpoints)
+//   5: gen_venation (Class B, Space Colonization vascular skeleton + advected trail + LRU checkpoints)
+//   6: gen_physarum (Class B, 2^18 agents + integer-atomic deposits + LRU checkpoints)
 //
 // Transitions: shot B renders into a second G-buffer, `gbuffer_blend` merges it into the first in
 // place, and the optical chain then runs once on the result. The second G-buffer exists only while
 // transitions are being rendered.
 //
 // Class B deterministic scrubbing:
-//   Maintains two lazy-allocated ping-pong pairs (capped at 1920x1080; two, so that both sides of a
+//   Maintains two lazy-allocated ping-pong pairs (1080 lines whatever the output size; two, so that both sides of a
 //   transition can be simulations) and
 //   an 8-slot LRU checkpoint cache saved every PB_CKPT_STRIDE (30) frames. Any random or reverse
 //   frame request restores the nearest checkpoint <= local_frame and deterministically replays
@@ -26,9 +27,13 @@
 #import <Metal/Metal.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreText/CoreText.h>
+#import <IOKit/IOKitLib.h>
+#include <stdlib.h>
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 #include <mach/mach.h>
+#include <unistd.h>
 
 #include "generated/contract.h"
 
@@ -46,6 +51,8 @@ static const char kShaderSource[] = {
 };
 
 enum { PB_PASS_SIM, PB_PASS_GEN, PB_PASS_BLEND, PB_PASS_OPTICS, PB_PASS_DOF, PB_PASS_HAL, PB_PASS_FINISH, PB_PASS_COUNT };
+// What the finish pass writes (see `OUT_DISPLAY` / `OUT_LINEAR` in the shader)
+enum { PB_OUT_EXPORT, PB_OUT_DISPLAY, PB_OUT_LINEAR, PB_OUT_COUNT };
 enum {
     PB_GEN_CELLS = 0,
     PB_GEN_LAMINAR = 1,
@@ -53,7 +60,10 @@ enum {
     PB_GEN_VOGEL = 3,
     PB_GEN_FERN = 4,
     PB_GEN_VENATION = 5,
-    PB_GEN_COUNT = 6,
+    PB_GEN_PHYSARUM = 6,
+    PB_GEN_COUNT = 7,
+    PB_AGENTS = 1 << 18,
+    PB_PHYS_HZ = 120, // simulation steps per second of film, whatever its frame rate
     PB_DISPLAY_RING = 3,
     PB_READBACK_SLOTS = 2,
     PB_MAX_ENGINES = 4,
@@ -66,6 +76,7 @@ enum {
     PB_MAX_LUTS = 8,
     PB_SIM_SLOTS = 2,
     PB_B_IDLE_FRAMES = 120,
+    PB_SIM_HEIGHT = 1080,
     PB_CKPT_SLOTS = 8,
     PB_CKPT_STRIDE = 30
 };
@@ -74,12 +85,13 @@ typedef struct {
     id<MTLComputePipelineState> gen[PB_GEN_COUNT];
     id<MTLComputePipelineState> sim_laminar_step;
     id<MTLComputePipelineState> sim_venation_step;
-    id<MTLComputePipelineState> sim_copy;
+    id<MTLComputePipelineState> sim_copy, buffer_copy;
+    id<MTLComputePipelineState> phys_init, phys_clear, phys_move, phys_diffuse;
     id<MTLComputePipelineState> gbuffer_blend;
     id<MTLComputePipelineState> opd_down, opd_blur, optics;
     id<MTLComputePipelineState> dof_pre, dof_blur, dof_comp;
     id<MTLComputePipelineState> hal_down, hal_down8, hal_blur;
-    id<MTLComputePipelineState> finish;
+    id<MTLComputePipelineState> finish[PB_OUT_COUNT];
 } PbPipelines;
 
 typedef struct {
@@ -122,6 +134,8 @@ typedef struct {
     id<MTLTexture> lut[PB_MAX_LUTS], blue, text[PB_MAX_TEXTS];
     id<MTLTexture> gb[4], g3m, mask; // second G-buffer, merged velocity, A -> B mask
     uint32_t b_idle;
+    int output; // PB_OUT_*
+    id<MTLTexture> velocity; // of the last frame, merged when it was a transition
     id<MTLBuffer> cells[PB_READBACK_SLOTS];
     id<MTLBuffer> segs[PB_READBACK_SLOTS];
     id<MTLBuffer> parts[PB_READBACK_SLOTS];
@@ -133,6 +147,8 @@ typedef struct {
     PbSimMeta sim[PB_SIM_SLOTS];
     id<MTLTexture> ckpt_tex[PB_CKPT_SLOTS];
     PbCkptMeta ckpt_meta[PB_CKPT_SLOTS];
+    // Physarum only: agents of each live simulation and checkpoint, and the deposit grid
+    id<MTLBuffer> agents[PB_SIM_SLOTS], ckpt_agents[PB_CKPT_SLOTS], deposit;
     uint64_t sim_lru_clock;
 
     uint32_t width, height, ring;
@@ -205,6 +221,12 @@ static bool build_pipelines(id<MTLDevice> dev, const uint8_t *header, size_t hea
     if (!(tmp.gen[PB_GEN_VENATION] = make_pipe(dev, lib, @"gen_venation", err))) return false;
     if (!(tmp.sim_laminar_step = make_pipe(dev, lib, @"sim_laminar_step", err))) return false;
     if (!(tmp.sim_venation_step = make_pipe(dev, lib, @"sim_venation_step", err))) return false;
+    if (!(tmp.gen[PB_GEN_PHYSARUM] = make_pipe(dev, lib, @"gen_physarum", err))) return false;
+    if (!(tmp.phys_init = make_pipe(dev, lib, @"phys_init", err))) return false;
+    if (!(tmp.phys_clear = make_pipe(dev, lib, @"phys_clear", err))) return false;
+    if (!(tmp.phys_move = make_pipe(dev, lib, @"phys_move", err))) return false;
+    if (!(tmp.phys_diffuse = make_pipe(dev, lib, @"phys_diffuse", err))) return false;
+    if (!(tmp.buffer_copy = make_pipe(dev, lib, @"buffer_copy", err))) return false;
     if (!(tmp.sim_copy = make_pipe(dev, lib, @"sim_copy", err))) return false;
     if (!(tmp.gbuffer_blend = make_pipe(dev, lib, @"gbuffer_blend", err))) return false;
     if (!(tmp.opd_down = make_pipe(dev, lib, @"opd_down", err))) return false;
@@ -216,7 +238,14 @@ static bool build_pipelines(id<MTLDevice> dev, const uint8_t *header, size_t hea
     if (!(tmp.hal_down = make_pipe(dev, lib, @"hal_down", err))) return false;
     if (!(tmp.hal_down8 = make_pipe(dev, lib, @"hal_down8", err))) return false;
     if (!(tmp.hal_blur = make_pipe(dev, lib, @"hal_blur", err))) return false;
-    if (!(tmp.finish = make_pipe(dev, lib, @"finish", err))) return false;
+    for (int i = 0; i < PB_OUT_COUNT; i++) {
+        MTLFunctionConstantValues *fc = [[MTLFunctionConstantValues alloc] init];
+        BOOL display = i == PB_OUT_DISPLAY, linear = i == PB_OUT_LINEAR;
+        [fc setConstantValue:&display type:MTLDataTypeBool atIndex:0];
+        [fc setConstantValue:&linear type:MTLDataTypeBool atIndex:1];
+        id<MTLFunction> f = [lib newFunctionWithName:@"finish" constantValues:fc error:err];
+        if (!f || !(tmp.finish[i] = [dev newComputePipelineStateWithFunction:f error:err])) return false;
+    }
     *out = tmp;
     return true;
 }
@@ -264,33 +293,49 @@ static bool alloc_targets(PbEngine *e, uint32_t w, uint32_t h) {
     e->hal_8a = make_tex(d, MTLPixelFormatRGBA16Float, ew, eh, rw, MTLStorageModePrivate);
     e->hal_8b = make_tex(d, MTLPixelFormatRGBA16Float, ew, eh, rw, MTLStorageModePrivate);
 
-    e->exportt = make_tex(d, MTLPixelFormatRGBA16Unorm, w, h, rw, MTLStorageModePrivate);
-    for (int i = 0; i < PB_DISPLAY_RING; i++) {
-        e->disp[i] = make_tex(d, MTLPixelFormatRGBA16Float, w, h, rw, MTLStorageModePrivate);
-    }
     for (int i = 0; i < PB_READBACK_SLOTS; i++) {
         e->cells[i] = [d newBufferWithLength:PB_MAX_CELLS * sizeof(CellInst) options:MTLResourceStorageModeShared];
         e->segs[i] = [d newBufferWithLength:PB_MAX_SEGS * sizeof(SegInst) options:MTLResourceStorageModeShared];
         e->parts[i] = [d newBufferWithLength:PB_MAX_PARTS * sizeof(CellInst) options:MTLResourceStorageModeShared];
-        e->readback[i] = [d newBufferWithLength:(NSUInteger)w * h * 8u options:MTLResourceStorageModeShared];
     }
     e->width = w;
     e->height = h;
     bool ok = e->g[0] && e->g[1] && e->g[2] && e->g[3]
         && e->opd_a && e->opd_b && e->scene
         && e->dof_in && e->dof_near && e->dof_far && e->dofc
-        && e->hal_a && e->hal_b && e->hal_8a && e->hal_8b && e->exportt;
-    for (int i = 0; i < PB_DISPLAY_RING; i++) ok = ok && e->disp[i];
-    for (int i = 0; i < PB_READBACK_SLOTS; i++) ok = ok && e->cells[i] && e->segs[i] && e->parts[i] && e->readback[i];
+        && e->hal_a && e->hal_b && e->hal_8a && e->hal_8b;
+    for (int i = 0; i < PB_READBACK_SLOTS; i++) ok = ok && e->cells[i] && e->segs[i] && e->parts[i];
     return ok;
+}
+
+// The textures and buffers of the current output only: the display ring belongs to the viewer, the
+// export target and its readback buffers to exports.
+static bool ensure_output(PbEngine *e, int readback_slot) {
+    MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    if (e->output == PB_OUT_DISPLAY) {
+        for (int i = 0; i < PB_DISPLAY_RING; i++) {
+            if (!e->disp[i]) e->disp[i] = make_tex(e->device, MTLPixelFormatRGBA16Float, e->width, e->height, rw, MTLStorageModePrivate);
+            if (!e->disp[i]) return false;
+        }
+        return true;
+    }
+    MTLPixelFormat fmt = e->output == PB_OUT_LINEAR ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA16Unorm;
+    if (!e->exportt || e->exportt.pixelFormat != fmt) e->exportt = make_tex(e->device, fmt, e->width, e->height, rw, MTLStorageModePrivate);
+    if (readback_slot >= 0 && !e->readback[readback_slot]) {
+        e->readback[readback_slot] = [e->device newBufferWithLength:(NSUInteger)e->width * e->height * 8u options:MTLResourceStorageModeShared];
+        if (!e->readback[readback_slot]) return false;
+    }
+    return e->exportt != nil;
 }
 
 static bool ensure_sim_targets(PbEngine *e, int slot) {
     MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     if (!e->sim_w) {
-        // Cap the simulation grid at 1920x1080 (1:1 at 1080p, half-res at 4K -> bounded VRAM)
-        uint32_t sw = e->width, sh = e->height;
-        while (sw > 1920 || sh > 1080) { sw = (sw + 1) / 2; sh = (sh + 1) / 2; }
+        // The grid follows the picture's shape, never its size: a 720p proxy and a 4K master must
+        // grow the same flow
+        uint32_t sh = PB_SIM_HEIGHT;
+        uint32_t sw = (uint32_t)lround((double)sh * e->width / e->height / 2.0) * 2u;
+        sw = MAX(2u, MIN(sw, 4096u));
         e->sim_w = sw;
         e->sim_h = sh;
         for (int i = 0; i < PB_CKPT_SLOTS; i++) {
@@ -308,12 +353,29 @@ static bool ensure_sim_targets(PbEngine *e, int slot) {
     return ok;
 }
 
+static bool ensure_agents(PbEngine *e, int slot) {
+    MTLResourceOptions priv = MTLResourceStorageModePrivate;
+    if (!e->deposit) e->deposit = [e->device newBufferWithLength:(NSUInteger)e->sim_w * e->sim_h * 4u options:priv];
+    if (!e->agents[slot]) e->agents[slot] = [e->device newBufferWithLength:PB_AGENTS * 16u options:priv];
+    bool ok = e->deposit && e->agents[slot];
+    for (int i = 0; i < PB_CKPT_SLOTS; i++) {
+        if (!e->ckpt_agents[i]) e->ckpt_agents[i] = [e->device newBufferWithLength:PB_AGENTS * 16u options:priv];
+        ok = ok && e->ckpt_agents[i];
+    }
+    return ok;
+}
+
+static bool is_simulated(uint32_t gen) { return gen == PB_GEN_LAMINAR || gen == PB_GEN_VENATION || gen == PB_GEN_PHYSARUM; }
+
 // Shot B's G-buffer, the merged velocity and the mask: allocated on the first transition frame.
 static bool ensure_layer_b(PbEngine *e) {
     e->b_idle = 0;
     if (e->mask) return true;
     MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    for (int i = 0; i < 4; i++) {
+    // `scene` and `dofc` are written only after the merge has consumed B: they lend their memory
+    e->gb[0] = e->scene;
+    e->gb[1] = e->dofc;
+    for (int i = 2; i < 4; i++) {
         e->gb[i] = make_tex(e->device, i == 3 ? MTLPixelFormatRG16Float : MTLPixelFormatRGBA16Float, e->width, e->height, rw, MTLStorageModePrivate);
         if (!e->gb[i]) return false;
     }
@@ -328,6 +390,7 @@ static void release_layer_b(PbEngine *e) {
     if (!e->mask || ++e->b_idle < PB_B_IDLE_FRAMES) return;
     for (int i = 0; i < 4; i++) e->gb[i] = nil;
     e->g3m = nil;
+    e->velocity = nil;
     e->mask = nil;
 }
 
@@ -359,7 +422,51 @@ static void blit_tex(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture>
 
 static void dispatch2d(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> ps, uint32_t w, uint32_t h);
 
-static void save_ckpt(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, uint64_t key, uint32_t frame) {
+static void dispatch1d(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> ps, NSUInteger n) {
+    [enc dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(MIN((NSUInteger)256, ps.maxTotalThreadsPerThreadgroup), 1, 1)];
+}
+
+static void copy_buffer(PbEngine *e, id<MTLComputeCommandEncoder> enc, id<MTLBuffer> src, id<MTLBuffer> dst) {
+    [enc setComputePipelineState:e->p.buffer_copy];
+    [enc setBuffer:src offset:0 atIndex:0];
+    [enc setBuffer:dst offset:0 atIndex:1];
+    dispatch1d(enc, e->p.buffer_copy, PB_AGENTS);
+}
+
+static void swap_sim(PbEngine *e, int slot) {
+    id<MTLTexture> tmp = e->sim_a[slot];
+    e->sim_a[slot] = e->sim_b[slot];
+    e->sim_b[slot] = tmp;
+}
+
+// One film frame of the Physarum: frame 0 inoculates the dish, the others run a fixed number of
+// 1 / PB_PHYS_HZ steps. `su` already holds the simulation's size.
+static void step_physarum(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, const FrameU *su) {
+    uint32_t count = PB_AGENTS;
+    [enc setBytes:su length:sizeof *su atIndex:0];
+    [enc setBuffer:e->agents[slot] offset:0 atIndex:1];
+    [enc setBuffer:e->deposit offset:0 atIndex:3];
+    if (su->local_frame == 0u) {
+        [enc setBytes:&count length:4 atIndex:2];
+        [enc setComputePipelineState:e->p.phys_init];
+        dispatch1d(enc, e->p.phys_init, count);
+        [enc setComputePipelineState:e->p.phys_clear];
+        [enc setTexture:e->sim_a[slot] atIndex:0];
+        dispatch2d(enc, e->p.phys_clear, e->sim_w, e->sim_h);
+    }
+    uint32_t steps = MAX(1u, (PB_PHYS_HZ + su->fps / 2u) / su->fps);
+    for (uint32_t i = 0; i < steps; i++) {
+        [enc setComputePipelineState:e->p.phys_move];
+        [enc setTexture:e->sim_a[slot] atIndex:0];
+        dispatch1d(enc, e->p.phys_move, count);
+        [enc setComputePipelineState:e->p.phys_diffuse];
+        [enc setTexture:e->sim_b[slot] atIndex:1];
+        dispatch2d(enc, e->p.phys_diffuse, e->sim_w, e->sim_h);
+        swap_sim(e, slot);
+    }
+}
+
+static void save_ckpt(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, uint64_t key, uint32_t frame, bool agents) {
     int victim = -1;
     uint64_t best_tick = UINT64_MAX;
     for (int i = 0; i < PB_CKPT_SLOTS; i++) {
@@ -377,6 +484,7 @@ static void save_ckpt(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, u
     [enc setTexture:e->sim_a[slot] atIndex:0];
     [enc setTexture:e->ckpt_tex[victim] atIndex:1];
     dispatch2d(enc, e->p.sim_copy, e->sim_w, e->sim_h);
+    if (agents) copy_buffer(e, enc, e->agents[slot], e->ckpt_agents[victim]);
     e->ckpt_meta[victim].key = key;
     e->ckpt_meta[victim].frame = frame;
     e->ckpt_meta[victim].lru_tick = ++e->sim_lru_clock;
@@ -616,7 +724,8 @@ static int sim_slot_for(PbEngine *e, uint64_t key) {
 static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> cb, const FrameU *u, uint32_t cslot, bool timed) {
     uint64_t key = sim_key_of(u);
     int slot = sim_slot_for(e, key);
-    if (!ensure_sim_targets(e, slot)) return nil;
+    bool agents = u->gen_kind == PB_GEN_PHYSARUM;
+    if (!ensure_sim_targets(e, slot) || (agents && !ensure_agents(e, slot))) return nil;
     PbSimMeta *m = &e->sim[slot];
     uint32_t target = u->local_frame, fps = u->fps ? u->fps : 60;
     bool live = m->valid && m->key == key;
@@ -634,6 +743,11 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> cb, cons
     }
     if (best >= 0 && (!resume || e->ckpt_meta[best].frame > m->frame)) {
         blit_tex(cb, e->ckpt_tex[best], e->sim_a[slot]);
+        if (agents) {
+            id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+            [b copyFromBuffer:e->ckpt_agents[best] sourceOffset:0 toBuffer:e->agents[slot] destinationOffset:0 size:PB_AGENTS * 16u];
+            [b endEncoding];
+        }
         e->ckpt_meta[best].lru_tick = ++e->sim_lru_clock;
         start = e->ckpt_meta[best].frame + 1;
     }
@@ -650,6 +764,11 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> cb, cons
         su.dt = 1.0f / (float)fps;
         su.frame = s;
         su.local_frame = s;
+        if (agents) {
+            step_physarum(e, enc, slot, &su);
+            if (s % PB_CKPT_STRIDE == 0u) save_ckpt(e, enc, slot, key, s, true);
+            continue;
+        }
         uint32_t is_init = s == 0u;
         [enc setComputePipelineState:ps];
         [enc setBytes:&su length:sizeof su atIndex:0];
@@ -659,10 +778,8 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> cb, cons
         [enc setTexture:e->sim_b[slot] atIndex:1];
         if (u->gen_kind == PB_GEN_VENATION) dispatch_tiled16(enc, e->sim_w, e->sim_h);
         else dispatch2d(enc, ps, e->sim_w, e->sim_h);
-        id<MTLTexture> tmp = e->sim_a[slot];
-        e->sim_a[slot] = e->sim_b[slot];
-        e->sim_b[slot] = tmp;
-        if (s % PB_CKPT_STRIDE == 0u) save_ckpt(e, enc, slot, key, s);
+        swap_sim(e, slot);
+        if (s % PB_CKPT_STRIDE == 0u) save_ckpt(e, enc, slot, key, s, false);
     }
     [enc endEncoding];
     m->key = key;
@@ -682,7 +799,7 @@ static void encode_generator(PbEngine *e, id<MTLComputeCommandEncoder> enc, cons
     [enc setBytes:fields + u->field_first length:(PB_MAX_FIELDS / 2) * sizeof(FieldInst) atIndex:3];
     for (int i = 0; i < 4; i++) [enc setTexture:g[i] atIndex:i];
     if (sim) [enc setTexture:sim atIndex:4];
-    if (u->gen_kind == PB_GEN_CELLS || u->gen_kind == PB_GEN_FERN || u->gen_kind == PB_GEN_VENATION) dispatch_tiled16(enc, e->width, e->height);
+    if (u->gen_kind == PB_GEN_CELLS || u->gen_kind == PB_GEN_VORONOI || u->gen_kind == PB_GEN_FERN || u->gen_kind == PB_GEN_VENATION) dispatch_tiled16(enc, e->width, e->height);
     else dispatch2d(enc, ps, e->width, e->height);
 }
 
@@ -723,6 +840,8 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     bool blending = u.trans_kind != 0u;
     if (blending) { if (!ensure_layer_b(e)) return nil; } else release_layer_b(e);
 
+    if (!ensure_output(e, blit_slot)) return nil;
+
     uint32_t W = e->width, H = e->height;
     uint32_t hw = (uint32_t)e->dof_in.width, hh = (uint32_t)e->dof_in.height;
     uint32_t qw = (uint32_t)e->hal_a.width, qh = (uint32_t)e->hal_a.height;
@@ -733,7 +852,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
 
     // Shot A: simulation replay if any, then generator -> g[0..3]
     id<MTLTexture> sim = nil;
-    if (u.gen_kind == PB_GEN_LAMINAR || u.gen_kind == PB_GEN_VENATION) {
+    if (is_simulated(u.gen_kind)) {
         if (!(sim = advance_class_b(e, cb, &u, cslot, true))) return nil;
         u.sim_width = (float)e->sim_w;
         u.sim_height = (float)e->sim_h;
@@ -747,7 +866,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     // Shot B into the second G-buffer, then an in-place merge of B into A
     if (blending) {
         sim = nil;
-        if (ub.gen_kind == PB_GEN_LAMINAR || ub.gen_kind == PB_GEN_VENATION) {
+        if (is_simulated(ub.gen_kind)) {
             bool a_simulates = (e->pass_mask[cslot] & (1u << PB_PASS_SIM)) != 0;
             if (!(sim = advance_class_b(e, cb, &ub, cslot, !a_simulates))) return nil;
             ub.sim_width = (float)e->sim_w;
@@ -768,6 +887,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
         [enc endEncoding];
     }
     id<MTLTexture> velocity = blending ? e->g3m : e->g[3];
+    e->velocity = velocity;
 
     // Pass 1: Optics v2 (quarter-res smooth OPD/density pyramid + Bright/Phase/Dark/DIC)
     {
@@ -875,7 +995,8 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     e->ring = (e->ring + 1) % PB_DISPLAY_RING;
     {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_FINISH, cslot);
-        [enc setComputePipelineState:e->p.finish];
+        id<MTLComputePipelineState> finish = e->p.finish[e->output];
+        [enc setComputePipelineState:finish];
         [enc setBytes:&u length:sizeof u atIndex:0];
         [enc setTexture:e->dofc atIndex:0];
         [enc setTexture:e->hal_a atIndex:1];
@@ -886,8 +1007,8 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
         [enc setTexture:e->g[1] atIndex:6];
         [enc setTexture:e->g[2] atIndex:7];
         [enc setTexture:velocity atIndex:8];
-        [enc setTexture:e->disp[e->ring] atIndex:9];
-        [enc setTexture:e->exportt atIndex:10];
+        if (e->output == PB_OUT_DISPLAY) [enc setTexture:e->disp[e->ring] atIndex:9];
+        else [enc setTexture:e->exportt atIndex:10];
         [enc setTexture:e->lut[u.lut_b] atIndex:11];
         OverlayInst no_overlay = {0};
         if (f->overlay_n) [enc setBytes:f->overlays length:f->overlay_n * sizeof(OverlayInst) atIndex:1];
@@ -896,7 +1017,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
             // each element's texture sits at its own index: the shader never sees film slots
             if (f->overlays[i].kind == 0u && f->overlays[i].slot < PB_MAX_TEXTS) [enc setTexture:e->text[f->overlays[i].slot] atIndex:12 + i];
         }
-        dispatch2d(enc, e->p.finish, W, H);
+        dispatch2d(enc, finish, W, H);
         [enc endEncoding];
     }
 
@@ -1005,25 +1126,35 @@ uint64_t pb_engine_stats(uint64_t h, float *out, size_t n) {
 
 uint64_t pb_engine_present(uint64_t h, uint64_t host, uint64_t slot) {
     PbEngine *e = engine_of(h);
-    if (!e || host == 0) return 0;
+    if (!e || host == 0 || e->output != PB_OUT_DISPLAY) return 0;
     id<MTLTexture> t = e->disp[e->last_disp];
     return blood_mac_set_external_texture(host, slot, 0, (uint64_t)(uintptr_t)(__bridge void *)t, 3);
+}
+
+// Copies one 8- or 4-byte-per-pixel texture into readback buffer 0 and returns its bytes.
+static const void *fetch(PbEngine *e, id<MTLTexture> t, NSUInteger bpp) {
+    if (!t) return NULL;
+    NSUInteger W = e->width, H = e->height;
+    if (!e->readback[0]) e->readback[0] = [e->device newBufferWithLength:W * H * 8u options:MTLResourceStorageModeShared];
+    if (!e->readback[0]) return NULL;
+    id<MTLCommandBuffer> cb = [e->queue commandBuffer];
+    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+    [b copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+            sourceSize:MTLSizeMake(W, H, 1) toBuffer:e->readback[0] destinationOffset:0
+   destinationBytesPerRow:W * bpp destinationBytesPerImage:W * H * bpp];
+    [b endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    return finished_ok(e, cb) ? e->readback[0].contents : NULL;
 }
 
 uint64_t pb_engine_readback_rgb16(uint64_t h, uint16_t *dst, size_t count) {
     PbEngine *e = engine_of(h);
     size_t W = e ? e->width : 0, H = e ? e->height : 0;
-    if (!e || count != W * H * 3) return 0;
+    if (!e || count != W * H * 3 || e->output != PB_OUT_EXPORT) return 0;
     @autoreleasepool {
-        id<MTLCommandBuffer> cb = [e->queue commandBuffer];
-        id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
-        [b copyFromTexture:e->exportt sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                sourceSize:MTLSizeMake(W, H, 1) toBuffer:e->readback[0] destinationOffset:0
-       destinationBytesPerRow:W * 8 destinationBytesPerImage:W * H * 8];
-        [b endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
-        const uint16_t *src = (const uint16_t *)e->readback[0].contents;
+        const uint16_t *src = fetch(e, e->exportt, 8);
+        if (!src) return 0;
         size_t px = W * H;
         for (size_t i = 0; i < px; i++) {
             dst[i * 3 + 0] = src[i * 4 + 0];
@@ -1032,6 +1163,29 @@ uint64_t pb_engine_readback_rgb16(uint64_t h, uint16_t *dst, size_t count) {
         }
         return count;
     }
+}
+
+// Half floats of the last frame, untouched: plane 0..2 = G-buffer (rgba), 3 = velocity (rg),
+// 4 = scene-linear picture (rgba, `PB_OUT_LINEAR` only). Returns the number of components.
+uint64_t pb_engine_readback_half(uint64_t h, uint64_t plane, uint16_t *dst, size_t count) {
+    PbEngine *e = engine_of(h);
+    if (!e || plane > 4 || (plane == 4 && e->output != PB_OUT_LINEAR)) return 0;
+    size_t n = plane == 3 ? 2 : 4, px = (size_t)e->width * e->height;
+    if (count != px * n) return 0;
+    @autoreleasepool {
+        id<MTLTexture> t = plane == 4 ? e->exportt : plane == 3 ? e->velocity : e->g[plane];
+        const void *src = fetch(e, t, n * 2);
+        if (!src) return 0;
+        memcpy(dst, src, px * n * 2);
+        return n;
+    }
+}
+
+uint64_t pb_engine_set_output(uint64_t h, uint64_t kind) {
+    PbEngine *e = engine_of(h);
+    if (!e || kind >= PB_OUT_COUNT) return 0;
+    e->output = (int)kind;
+    return 1;
 }
 
 uint64_t pb_engine_width(uint64_t h) { PbEngine *e = engine_of(h); return e ? e->width : 0; }
@@ -1056,3 +1210,27 @@ uint64_t pb_gpu_allocated(uint64_t h) {
     return e ? (uint64_t)e->device.currentAllocatedSize : 0;
 }
 
+
+// Share of the GPU in use right now, all processes together, in percent (UINT64_MAX if unknown).
+uint64_t pb_gpu_busy(void) {
+    io_iterator_t it = IO_OBJECT_NULL;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &it) != KERN_SUCCESS) return UINT64_MAX;
+    uint64_t busy = UINT64_MAX;
+    io_object_t dev;
+    while ((dev = IOIteratorNext(it)) != IO_OBJECT_NULL) {
+        NSDictionary *st = CFBridgingRelease(IORegistryEntryCreateCFProperty(dev, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0));
+        NSNumber *n = [st isKindOfClass:NSDictionary.class] ? st[@"Device Utilization %"] : nil;
+        if (n && (busy == UINT64_MAX || n.unsignedLongLongValue > busy)) busy = n.unsignedLongLongValue;
+        IOObjectRelease(dev);
+    }
+    IOObjectRelease(it);
+    return busy;
+}
+
+// One-minute load average in hundredths, per logical core.
+uint64_t pb_cpu_load(void) {
+    double l[1] = {0};
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    if (getloadavg(l, 1) != 1 || cores < 1) return 0;
+    return (uint64_t)(l[0] * 100.0 / (double)cores);
+}

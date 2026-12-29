@@ -1,0 +1,477 @@
+/// `pblood mcp`: the film editor as a Model Context Protocol server on stdio. An agent writes a
+/// film, looks at frames, corrects it, checks its determinism and exports it, without any code.
+///
+/// Films are read and written inside the working folder, exports land in `out/`. A long export
+/// runs in its own process: `export_film` answers when it is done or after `wait_seconds`,
+/// whichever comes first, and `export_status` picks it up from there.
+namespace pblood.agent
+
+const PREVIEW_W: u64 = 640
+const PREVIEW_H: u64 = 360
+const MAX_SIDE: u64 = 4096
+const JPEG_QUALITY: u32 = 88
+
+struct Job { id: u64, out: str, log: str, child: std.sys.IoChild, exit: Option<std.sys.Exit> = .None }
+
+struct State {
+    engine: Option<pblood.engine.Engine> = .None
+    jobs: Vec<Job>
+}
+
+struct Arg { name: str, kind: str, note: str, required: bool = false }
+
+priv fn schema(args: [Arg]) -> mcp.Schema fails { mcp.Error } {
+    let props = ""
+    let need = ""
+    for a in args {
+        if !props.is_empty() { props.push(",") }
+        let extra = if a.kind == "array" { ",\"items\":{}" } else { "" }
+        props.push("${std.json.encode(a.name)}:{\"type\":\"${a.kind}\"$extra,\"description\":${std.json.encode(a.note)}}")
+        if a.required { if !need.is_empty() { need.push(",") }; need.push(std.json.encode(a.name)) }
+    }
+    mcp.Schema.parse("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{$props},\"required\":[$need]}")?
+}
+
+priv fn words(xs: [str]) -> str {
+    let s = ""
+    for x in xs { if !s.is_empty() { s.push(", ") }; s.push(x) }
+    s
+}
+
+/// Every name a film may use, from the engine's own tables.
+priv fn instructions() -> str {
+    let gens: Vec<str> = []
+    for i in 0u32..7 {
+        let g = pblood.contract.Generator.from_id(i)
+        gens.push(if g.simulated() { "${g.label()} (simulated)" } else { g.label() })
+    }
+    let modes: Vec<str> = []
+    for i in 0u32..4 { modes.push(pblood.contract.Mode.from_id(i).label()) }
+    let trans: Vec<str> = []
+    for k in [pblood.contract.TransitionKind.Cut, .Dissolve, .DepthMask, .NoiseDissolve, .FocusWhip, .Transfer] { trans.push(k.label()) }
+    let params: Vec<str> = []
+    for p in pblood.shots.Param.all() { params.push(p.label()) }
+    let s = "Procedural-Blood renders films of procedural microscopy from a JSON description. Work in a loop: create_film, contact_sheet or render_frame to look, set_shot / add_transition / set_keyframes to correct, verify, export_film. Shots are numbered from 0; times are seconds inside the shot. Every edit is validated before it is saved.\n"
+    s.push("Generators: ${words(gens)}. Simulated ones grow from the start of the shot (give them 5 s or more) and cannot animate density, scale or wobble, nor use speed.\n")
+    s.push("Modes: ${words(modes)}.\nTransitions: ${words(trans)}. A transition belongs to the incoming shot, starts on the cut and lasts at most as long as that shot; the first shot has none.\n")
+    s.push("Keyframe params: ${words(params)}.\nEases: linear, smoothstep, quad_out, quad_in_out, cubic_in, cubic_out, cubic_in_out, expo_in, expo_out, expo_in_out, circ_in_out, bezier(x1, y1, x2, y2).\n")
+    s.push("Shot fields: generator, mode, seconds, seed, focus_from, focus_to (focal plane, 0..1), rack_at, rack_for, rack_ease, zoom_from, zoom_to, pan_x, pan_y, roll, density (0..1), scale, wobble, flow, lut (path of a .cube), caption, scale_bar (micrometres), reticle, ")
+    s.push("titles [{text, at, hold, x, y, size, align}], audio [{param, band: sub|bass|mid|high|onset, amount}], fields [{kind: radial|linear|wave|noise, target: size|opacity|reveal, invert, seed, x, y, radius, soft, angle, freq, speed, amount}], speed [{at, rate}], transition, tracks. Omitted fields have sensible defaults.")
+    s
+}
+
+priv fn film_arg() -> Arg { Arg { name: "film", kind: "string", note: "Film file, relative to the project, e.g. films/my_film.json", required: true } }
+priv fn index_arg() -> Arg { Arg { name: "index", kind: "integer", note: "Shot number, from 0", required: true } }
+
+priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
+    let look = mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(false) }
+    let edit = mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(false), idempotent_hint: .Some(true), open_world_hint: .Some(false) }
+    let drop = mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(true), idempotent_hint: .Some(false), open_world_hint: .Some(false) }
+    [
+        mcp.Tool.new("inspect_film", "Timeline (first frame, length, transition and animated parameters of each shot) and JSON source of a film.", schema([film_arg()])?).with_annotations(look.clone()),
+        mcp.Tool.new("create_film", "Writes a new film. Refuses to replace an existing file.", schema([
+            film_arg(),
+            Arg { name: "shots", kind: "array", note: "One object per shot, see the server instructions for the fields", required: true },
+            Arg { name: "name", kind: "string", note: "Film name, used for its exports; default: the file name" },
+            Arg { name: "fps", kind: "integer", note: "Frames per second, default 60" },
+            Arg { name: "seed", kind: "integer", note: "Film seed, default 1" },
+            Arg { name: "lut", kind: "string", note: "Path of a .cube LUT for the whole film, e.g. looks/petrol_emerald.cube" },
+            Arg { name: "audio", kind: "string", note: "\"synth\" for a score made from the edit, or the path of a WAV file" },
+        ])?).with_annotations(edit.clone()),
+        mcp.Tool.new("set_shot", "Changes the given fields of a shot and leaves the others alone (null restores a default). Appends a shot when index is the number of shots.", schema([
+            film_arg(), index_arg(),
+            Arg { name: "shot", kind: "object", note: "Fields to change, e.g. {\"mode\": \"dic\", \"seconds\": 6}", required: true },
+        ])?).with_annotations(edit.clone()),
+        mcp.Tool.new("remove_shot", "Removes a shot; the following ones move up.", schema([film_arg(), index_arg()])?).with_annotations(drop),
+        mcp.Tool.new("add_transition", "Sets how a shot takes over from the previous one (kind cut removes it).", schema([
+            film_arg(), index_arg(),
+            Arg { name: "kind", kind: "string", note: "cut, dissolve, depth, noise, focus_whip or transfer", required: true },
+            Arg { name: "seconds", kind: "number", note: "Length, default 1" },
+            Arg { name: "ease", kind: "string", note: "Default cubic_in_out" },
+            Arg { name: "soft", kind: "number", note: "Softness of the depth and noise masks, default 0.16" },
+        ])?).with_annotations(edit.clone()),
+        mcp.Tool.new("set_keyframes", "Replaces the keyframes of one parameter of a shot; an empty list removes them.", schema([
+            film_arg(), index_arg(),
+            Arg { name: "param", kind: "string", note: "Parameter to animate, e.g. exposure or focus", required: true },
+            Arg { name: "keys", kind: "array", note: "[{\"t\": seconds, \"v\": value, \"ease\": name}] in increasing time", required: true },
+        ])?).with_annotations(edit),
+        mcp.Tool.new("render_frame", "Renders one frame and returns it as an image.", schema([
+            film_arg(),
+            Arg { name: "frame", kind: "integer", note: "Global frame number; or use seconds" },
+            Arg { name: "seconds", kind: "number", note: "Film time; ignored if frame is given" },
+            Arg { name: "width", kind: "integer", note: "Default 960" },
+            Arg { name: "height", kind: "integer", note: "Default 540" },
+            Arg { name: "view", kind: "string", note: "final (default), density, normal, depth, velocity or false_color" },
+        ])?).with_annotations(look.clone()),
+        mcp.Tool.new("contact_sheet", "Renders evenly spaced frames on one sheet, to judge the whole film at a glance.", schema([
+            film_arg(),
+            Arg { name: "count", kind: "integer", note: "Number of frames, 1 to 36, default 12" },
+            Arg { name: "columns", kind: "integer", note: "1 to 6, default 4" },
+            Arg { name: "from", kind: "integer", note: "First frame of the span, default 0" },
+            Arg { name: "to", kind: "integer", note: "Last frame of the span, default the end" },
+        ])?).with_annotations(look.clone()),
+        mcp.Tool.new("verify", "Renders frames forwards then backwards at 640x360 and compares them bit for bit.", schema([
+            film_arg(),
+            Arg { name: "from", kind: "integer", note: "First frame, default 0" },
+            Arg { name: "to", kind: "integer", note: "Last frame, default the end" },
+            Arg { name: "step", kind: "integer", note: "Checks one frame out of this many, default 10; 1 checks them all" },
+        ])?).with_annotations(look),
+        mcp.Tool.new("export_film", "Exports the film into out/. Answers when it is finished or after wait_seconds, then use export_status.", schema([
+            film_arg(),
+            Arg { name: "format", kind: "string", note: "h264 (default), hevc, prores, ffv1, png16 or exr" },
+            Arg { name: "width", kind: "integer", note: "Default 1920" },
+            Arg { name: "height", kind: "integer", note: "Default 1080" },
+            Arg { name: "from", kind: "integer", note: "First frame, default 0" },
+            Arg { name: "to", kind: "integer", note: "Last frame, default the end" },
+            Arg { name: "verify", kind: "boolean", note: "Also check that every frame renders again bit for bit; doubles the time" },
+            Arg { name: "wait_seconds", kind: "integer", note: "0 to 600, default 45" },
+        ])?),
+        mcp.Tool.new("export_status", "Waits for an export started by export_film, or stops it.", schema([
+            Arg { name: "job", kind: "integer", note: "Number given by export_film", required: true },
+            Arg { name: "wait_seconds", kind: "integer", note: "0 to 600, default 45" },
+            Arg { name: "cancel", kind: "boolean", note: "Stops the export" },
+        ])?),
+    ]
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct FilmArgs { film: str }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct CreateArgs { film: str, shots: std.json.Value, name: str = "", fps: u32 = 60, seed: u32 = 1, lut: str = "", audio: str = "" }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct ShotArgs { film: str, index: u64, shot: std.json.Value }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct IndexArgs { film: str, index: u64 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct TransitionArgs { film: str, index: u64, kind: str, seconds: f64 = 1.0, ease: str = "cubic_in_out", soft: f32 = 0.16 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct KeysArgs { film: str, index: u64, param: str, keys: std.json.Value }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct FrameArgs { film: str, frame: Option<u64> = .None, seconds: f64 = 0.0, width: u64 = 960, height: u64 = 540, view: str = "final" }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct SheetArgs { film: str, count: u64 = 12, columns: u64 = 4, from: u64 = 0, to: Option<u64> = .None }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct VerifyArgs { film: str, from: u64 = 0, to: Option<u64> = .None, step: u64 = 10 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct ExportArgs { film: str, format: str = "h264", width: u64 = 1920, height: u64 = 1080, from: u64 = 0, to: Option<u64> = .None, verify: bool = false, wait_seconds: u64 = 45 }
+
+@derive(std.Json, Copy) @std.Json(deny_unknown_fields)
+struct StatusArgs { job: u64, wait_seconds: u64 = 45, cancel: bool = false }
+
+@derive(std.Json)
+struct ShotInfo { index: u64, generator: str, mode: str, first_frame: u64, frames: u64, seconds: f64, transition: str, transition_seconds: f64, animated: Vec<str> }
+
+@derive(std.Json)
+struct FilmInfo { film: str, name: str, fps: u32, frames: u64, seconds: f64, shots: Vec<ShotInfo>, source: std.json.Value }
+
+priv fn args<T: std.Json>(c: mcp.Tool.Call) -> T fails { Refused } {
+    c.decode<T>() catch { e => fail Refused { msg: "bad arguments: $e" } }
+}
+
+priv fn read_film(path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    check_path(path, "", ".json")?
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail Refused { msg: "cannot read $path ($kind)" },
+        std.Malformed { .. } => fail Refused { msg: "$path is not UTF-8" },
+    }
+}
+
+priv fn load(path: str) -> pblood.shots.Film needs { std.sys.Fs } fails { Refused } {
+    let text = read_film(path)?
+    pblood.shots.decode_film(text) catch { pblood.shots.SpecError { msg } => fail Refused { msg: "$path: $msg" } }
+}
+
+/// Saves an edited film and answers with its new timeline.
+priv fn save(path: str, text: str) -> mcp.Tool.Result needs { std.sys.Fs } fails { Refused, mcp.Error } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { kind, .. } => fail Refused { msg: "cannot write $path ($kind)" } }
+    inspect(path)?
+}
+
+priv fn inspect(path: str) -> mcp.Tool.Result needs { std.sys.Fs } fails { Refused, mcp.Error } {
+    let text = read_film(path)?
+    let f = pblood.shots.decode_film(text) catch { pblood.shots.SpecError { msg } => fail Refused { msg: "$path: $msg" } }
+    let shots: Vec<ShotInfo> = []
+    let first: u64 = 0
+    for i in 0..f.shots.len() {
+        let animated: Vec<str> = []
+        for t in f.shots[i].tracks { animated.push(t.param.label()) }
+        let n = f.clock().frames_for(f.shots[i].seconds)
+        let tr = f.shots[i].transition
+        shots.push(ShotInfo {
+            index: i, generator: f.shots[i].generator.label(), mode: f.shots[i].mode.label(), first_frame: first, frames: n,
+            seconds: f.shots[i].seconds, transition: tr.kind.label(), transition_seconds: if tr.kind == .Cut { 0.0 } else { tr.seconds }, animated,
+        })
+        first += n
+    }
+    mcp.Tool.Result.structured(FilmInfo { film: path.clone(), name: f.name.clone(), fps: f.fps, frames: first, seconds: first.to_f64() / f.fps.to_f64(), shots, source: parsed(text)? })?
+}
+
+priv fn create(a: CreateArgs) -> mcp.Tool.Result needs { std.sys.Fs } fails { Refused, mcp.Error } {
+    check_path(a.film, "", ".json")?
+    if std.sys.Fs.exists(a.film) ?? true { fail Refused { msg: "${a.film} already exists: edit it with set_shot, or choose another name" } }
+    let file = a.film.split("/")
+    let stem = file[file.len() - 1].clone()
+    let name = if a.name.is_empty() { stem[0..stem.len() - 5].clone() } else { a.name.clone() }
+    let keys: Vec<str> = ["name", "fps", "seed"]
+    let values: Vec<str> = [std.json.encode(name), "${a.fps}", "${a.seed}"]
+    if !a.lut.is_empty() { keys.push("lut"); values.push(std.json.encode(a.lut)) }
+    if !a.audio.is_empty() { keys.push("audio"); values.push(std.json.encode(a.audio)) }
+    keys.push("shots"); values.push(a.shots.encode())
+    let text = checked(object(keys, values))?
+    let dir = std.path.parent(a.film) catch { std.NotFound { .. } => "." }
+    if dir != "." { std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => fail Refused { msg: "cannot create $dir ($kind)" } } }
+    save(a.film, text)?
+}
+
+/// The engine at `w` x `h`, reopened only when the size changes, with `film` uploaded.
+priv fn ready(mut s: State, film: pblood.shots.Film, w: u64, h: u64) -> (pblood.engine.Engine, pblood.assets.Prepared) needs { pblood.engine.Native, std.sys.Fs } fails { Refused } {
+    if w < 16 || h < 16 || w > MAX_SIDE || h > MAX_SIDE || w % 2 == 1 || h % 2 == 1 { fail Refused { msg: "the size must be even, from 16 to $MAX_SIDE: got ${w}x$h" } }
+    if s.engine is .Some(e) { if e.width != w || e.height != h { e.close(); s.engine = .None } }
+    let e = if s.engine is .Some(e) { e } else {
+        pblood.assets.open_engine(w, h, true) catch {
+            pblood.engine.EngineError { msg } => fail Refused { msg: "engine: $msg" },
+            color.CurveError { .. } => fail Refused { msg: "engine: built-in LUT" },
+        }
+    }
+    s.engine = .Some(e)
+    let p = pblood.assets.prepare(e, film) catch {
+        pblood.engine.EngineError { msg } => fail Refused { msg },
+        std.sys.IoError { path, kind } => fail Refused { msg: "cannot read $path ($kind)" },
+        std.Malformed { .. } => fail Refused { msg: "a LUT is not UTF-8" },
+        color.CubeError { line, kind } => fail Refused { msg: "bad LUT, line $line: $kind" },
+        color.CurveError { .. } => fail Refused { msg: "built-in LUT" },
+        audio.Error { detail } => fail Refused { msg: "soundtrack: $detail" },
+    }
+    (e, p)
+}
+
+/// Renders `frame` and returns it as 8-bit RGBA.
+priv fn picture(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, view: pblood.contract.DebugView) -> image.Image needs { pblood.engine.Native } fails { Refused } {
+    if !e.render(pblood.shots.compose(film, a, frame, e.width, e.height, pblood.shots.Overrides { debug_view: view })) {
+        fail Refused { msg: "frame $frame: ${e.last_error()}" }
+    }
+    let px = e.readback()
+    let n = e.width * e.height
+    let out: Vec<u8> = Vec.filled(n * 4, 255)
+    for i in 0..n { for c in 0..3 { out[i * 4 + c] = ((px[i * 3 + c].to_u32() * 255 + 32767) / 65535).to_u8() } }
+    image.Image { w: e.width.to_u32(), h: e.height.to_u32(), pixels: out }
+}
+
+priv fn shown(img: image.Image, note: str) -> mcp.Tool.Result fails { Refused } {
+    let jpg = image.jpeg_encode(img, JPEG_QUALITY) catch { _ => fail Refused { msg: "cannot encode the image" } }
+    mcp.Tool.Result { content: [.Image { data_base64: std.enc.base64_str(jpg, .Standard), mime_type: "image/jpeg" }, .Text { text: note.clone() }] }
+}
+
+priv fn describe(f: pblood.shots.Film, frame: u64) -> str {
+    let c = f.cursor(frame)
+    let mix = if f.transition_at(c) is .Some(p) { ", ${f.shots[c.shot].transition.kind.label()} from shot ${c.shot - 1} at ${(p * 100.0).round().to_i64()} %" } else { "" }
+    "frame $frame: shot ${c.shot} (${f.shots[c.shot].generator.label()}), ${pblood.stats.f2(c.local_t.to_f32())} s$mix"
+}
+
+priv fn view_named(s: str) -> pblood.contract.DebugView fails { Refused } {
+    if s == "final" { .Final } else if s == "density" { .Density } else if s == "normal" { .NormalOpd } else if s == "depth" { .DepthCoc }
+    else if s == "velocity" { .Velocity } else if s == "false_color" { .FalseColor }
+    else { fail Refused { msg: "unknown view '$s' (final, density, normal, depth, velocity, false_color)" } }
+}
+
+priv fn render_frame(mut s: State, a: FrameArgs) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs } fails { Refused } {
+    let f = load(a.film)?
+    let view = view_named(a.view)?
+    let frame = a.frame ?? (std.num.max(a.seconds, 0.0) * f.fps.to_f64() + 0.5).to_u64()
+    if frame >= f.total_frames() { fail Refused { msg: "frame $frame is past the end: the film has ${f.total_frames()} frames" } }
+    let (e, p) = ready(mut s, f, a.width, a.height)?
+    shown(picture(e, f, p.assets, frame, view)?, describe(f, frame))?
+}
+
+priv fn span(f: pblood.shots.Film, from: u64, to: Option<u64>) -> u64 fails { Refused } {
+    let last = std.num.min(to ?? std.u64.MAX, f.total_frames() - 1)
+    if from > last { fail Refused { msg: "empty span: from $from to $last (the film has ${f.total_frames()} frames)" } }
+    last
+}
+
+priv fn contact_sheet(mut s: State, a: SheetArgs, mut p: Progress) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { Refused, mcp.stdio.Error } {
+    let f = load(a.film)?
+    let last = span(f, a.from, a.to)?
+    if a.count == 0 || a.count > 36 || a.columns == 0 || a.columns > 6 { fail Refused { msg: "count must be 1 to 36 and columns 1 to 6" } }
+    let (e, r) = ready(mut s, f, PREVIEW_W, PREVIEW_H)?
+    let count = std.num.min(a.count, last + 1 - a.from)
+    let cols = std.num.min(a.columns, count)
+    let cw = PREVIEW_W / 2
+    let ch = PREVIEW_H / 2
+    let gap: u64 = 4
+    let w = cols * (cw + gap) + gap
+    let h = ((count + cols - 1) / cols) * (ch + gap) + gap
+    let sheet: Vec<u8> = Vec.filled(w * h * 4, 255)
+    let note = "Left to right, top to bottom:"
+    for i in 0..count {
+        // the middle of each of `count` equal parts of the span
+        let frame = a.from + ((2 * i + 1) * (last + 1 - a.from)) / (2 * count)
+        let img = image.resize(picture(e, f, r.assets, frame, .Final)?, cw.to_u32(), ch.to_u32()) catch { _ => fail Refused { msg: "cannot resize" } }
+        let x0 = gap + (i % cols) * (cw + gap)
+        let y0 = gap + (i / cols) * (ch + gap)
+        for y in 0..ch { for x in 0..cw * 4 { sheet[((y0 + y) * w + x0) * 4 + x] = img.pixels[y * cw * 4 + x] } }
+        note.push("\n${i + 1}. ${describe(f, frame)}")
+        p.tell(i + 1, count)?
+    }
+    shown(image.Image { w: w.to_u32(), h: h.to_u32(), pixels: sheet }, note)?
+}
+
+priv fn verify(mut s: State, a: VerifyArgs, mut p: Progress) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { Refused, mcp.stdio.Error } {
+    let f = load(a.film)?
+    let last = span(f, a.from, a.to)?
+    if a.step == 0 { fail Refused { msg: "step must be at least 1" } }
+    let (e, r) = ready(mut s, f, PREVIEW_W, PREVIEW_H)?
+    let bytes = e.width * e.height * 6
+    let raw: Vec<u8> = Vec.filled(bytes, 0)
+    let hashes: Vec<[u8; 32]> = []
+    let n = (last - a.from) / a.step + 1
+    let bad: Vec<str> = []
+    for i in 0..2 * n {
+        let k = if i < n { i } else { 2 * n - 1 - i }
+        let frame = a.from + k * a.step
+        if !e.render_async(pblood.shots.compose(f, r.assets, frame, e.width, e.height, pblood.shots.Overrides {}), 0)
+            || e.readback_rgb48_wait(0, mut raw.items.slice_mut(0, bytes)) != bytes { fail Refused { msg: "frame $frame: ${e.last_error()}" } }
+        let h = std.hash.blake3(raw)
+        if i < n { hashes.push(h) } else if h != hashes[k] { bad.push("$frame") }
+        p.tell(i + 1, 2 * n)?
+    }
+    if bad.len() > 0 { fail Refused { msg: "NOT deterministic: ${bad.len()} of $n frames differ (${words(bad)})" } }
+    mcp.Tool.Result.text("Deterministic: $n frames (from ${a.from} to $last, one in ${a.step}) are identical bit for bit when rendered backwards.")
+}
+
+priv fn export(mut s: State, a: ExportArgs, mut p: Progress) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, mcp.stdio.Error } {
+    let f = load(a.film)?
+    let last = span(f, a.from, a.to)?
+    let fmt = pblood.export.Format.parse(a.format) ?? fail Refused { msg: "unknown format '${a.format}' (h264, hevc, prores, ffv1, png16, exr)" }
+    if a.width < 16 || a.height < 16 || a.width > MAX_SIDE || a.height > MAX_SIDE || a.width % 2 == 1 || a.height % 2 == 1 { fail Refused { msg: "the size must be even, from 16 to $MAX_SIDE" } }
+    // the name comes from the film file: keep it to one plain folder entry
+    let name = ""
+    for b in std.bytes.of_str(f.name) { name.push(if std.text.is_ascii_alnum(b) || b == 45 || b == 95 { std.text.from_utf8([b]) ?? "_" } else { "_" }) }
+    let out = "out/${name}_${a.width}x${a.height}_${fmt.label()}${fmt.ext()}"
+    for j in s.jobs { if j.out == out && j.exit is .None { fail Refused { msg: "job ${j.id} is already writing $out: use export_status" } } }
+    let id = s.jobs.len() + 1
+    let log = "out/${name}_export_$id.log"
+    std.sys.Fs.make_dir_all("out") catch { e => fail not_started(e) }
+    let cmd = std.sys.command(std.sys.Process.self_path() catch { e => fail not_started(e) })
+    let size = "${a.width}x${a.height}"
+    for x in ["render", "--progress", "--film", a.film.clone(), "--format", a.format.clone(), "--size", size, "--from", "${a.from}", "--to", "$last", "--out", out.clone()] { cmd.args.push(x.clone()) }
+    if a.verify { cmd.args.push("--verify") }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone() }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }) catch { e => fail not_started(e) }
+    s.jobs.push_linear(Job { id, out, log, child })
+    wait(mut s, id, a.wait_seconds, mut p)?
+}
+
+priv fn not_started(e: std.sys.IoError) -> Refused { Refused { msg: "cannot start the export: ${e.kind} ${e.path}" } }
+
+/// The last `progress N/M` line of a log and everything else.
+priv fn read_log(path: str) -> (u64, u64, str) needs { std.sys.Fs } {
+    let done: u64 = 0
+    let total: u64 = 0
+    let rest = ""
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return (0, 0, "") }
+    for l in text.split("\n") {
+        if l.starts_with("progress ") {
+            let w = l[9..].clone().split("/")
+            if w.len() == 2 { done = std.num.parse_u64(w[0]) ?? done; total = std.num.parse_u64(w[1]) ?? total }
+        } else if !l.is_empty() { rest.push("$l\n") }
+    }
+    (done, total, rest)
+}
+
+priv fn wait(mut s: State, id: u64, seconds: u64, mut p: Progress) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Stdio } fails { Refused, mcp.stdio.Error } {
+    if id == 0 || id > s.jobs.len() { fail Refused { msg: "no export job $id" } }
+    let i = id - 1
+    let until = std.perf.now_ns() + std.num.min(seconds, 600) * 1_000_000_000
+    while s.jobs[i].exit is .None {
+        s.jobs[i].exit = s.jobs[i].child.wait_within(500_000_000) catch { std.sys.IoError { kind, .. } => fail Refused { msg: "lost job $id ($kind)" } }
+        let (done, total, _) = read_log(s.jobs[i].log)
+        if total > 0 { p.tell(done, total)? }
+        if std.perf.now_ns() >= until { break }
+    }
+    let out = s.jobs[i].out.clone()
+    let (done, total, log) = read_log(s.jobs[i].log)
+    match s.jobs[i].exit {
+        .None => mcp.Tool.Result.text("Job $id is still running: $done of $total frames. Call export_status with job $id."),
+        .Some(.Code { code: 0 }) => mcp.Tool.Result.text("Job $id is done: $out\n$log"),
+        .Some(x) => fail Refused { msg: "export job $id failed ($x)\n$log" },
+    }
+}
+
+priv fn status(mut s: State, a: StatusArgs, mut p: Progress) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, mcp.stdio.Error } {
+    if a.cancel && a.job > 0 && a.job <= s.jobs.len() && s.jobs[a.job - 1].exit is .None {
+        stop(s.jobs[a.job - 1])
+        let _ = wait(mut s, a.job, 5, mut p) catch { Refused { .. } => return mcp.Tool.Result.text("Job ${a.job} stopped. What it had written is still in ${s.jobs[a.job - 1].out}."), e => fail e }
+    }
+    wait(mut s, a.job, a.wait_seconds, mut p)?
+}
+
+/// Ends an export. The FFmpeg it feeds then reaches the end of its input and closes its file.
+priv fn stop(j: Job) needs { std.sys.Process } { std.sys.Process.kill(j.child.pid().to_u64(), 15) ?? () }
+
+/// Stops the exports still running and lets the engine go.
+priv fn shut(move s: State) needs { pblood.engine.Native, std.sys.Process } {
+    if s.engine is .Some(e) { e.close() }
+    for j in move s.jobs { j.child.abort() }
+}
+
+/// Reports progress to the client while a tool works, if it asked for it.
+struct Progress { runner: mcp.stdio.Runner, session: mcp.Session, call: Option<mcp.CallId> = .None, last: u64 = 0 }
+
+priv fn Progress.tell(mut p: Progress, done: u64, total: u64) needs { std.sys.Stdio } fails { mcp.stdio.Error } {
+    let now = std.perf.now_ns()
+    if now - p.last < 500_000_000 { return }
+    p.last = now
+    if p.call is .Some(id) {
+        if p.session.notify_progress(id, mcp.Progress { progress: done.to_f64(), total: .Some(total.to_f64()) }) { let _ = p.runner.flush(mut p.session)? }
+    }
+}
+
+priv fn call(mut s: State, c: mcp.Tool.Call, mut p: Progress) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, mcp.Error, mcp.stdio.Error } {
+    if c.name == "inspect_film" { return inspect(args<FilmArgs>(c)?.film)? }
+    if c.name == "create_film" { return create(args<CreateArgs>(c)?)? }
+    if c.name == "set_shot" { let a = args<ShotArgs>(c)?; return save(a.film, apply(read_film(a.film)?, a.index, .Patch { json: a.shot.encode() })?)? }
+    if c.name == "remove_shot" { let a = args<IndexArgs>(c)?; return save(a.film, apply(read_film(a.film)?, a.index, .Remove)?)? }
+    if c.name == "set_keyframes" { let a = args<KeysArgs>(c)?; return save(a.film, apply(read_film(a.film)?, a.index, .Keys { param: a.param, json: a.keys.encode() })?)? }
+    if c.name == "add_transition" {
+        let a = args<TransitionArgs>(c)?
+        if a.index >= load(a.film)?.shots.len() { fail Refused { msg: "no shot ${a.index}" } }
+        let t = if a.kind == "cut" { "null" } else { std.json.encode(pblood.shots.TransitionSpec { kind: a.kind, seconds: a.seconds, ease: a.ease, soft: a.soft }) }
+        return save(a.film, apply(read_film(a.film)?, a.index, .Patch { json: object(["transition"], [t]) })?)?
+    }
+    if c.name == "render_frame" { return render_frame(mut s, args<FrameArgs>(c)?)? }
+    if c.name == "contact_sheet" { return contact_sheet(mut s, args<SheetArgs>(c)?, mut p)? }
+    if c.name == "verify" { return verify(mut s, args<VerifyArgs>(c)?, mut p)? }
+    if c.name == "export_film" { return export(mut s, args<ExportArgs>(c)?, mut p)? }
+    if c.name == "export_status" { return status(mut s, args<StatusArgs>(c)?, mut p)? }
+    fail Refused { msg: "unknown tool ${c.name}" }
+}
+
+/// Serves until the client closes stdin. Running exports are then stopped.
+pub fn serve(version: str) needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { mcp.Error, mcp.stdio.Error } {
+    let config = mcp.Session.Config.new("procedural-blood", version.clone())
+    config.instructions = .Some(instructions())
+    let p = Progress { runner: mcp.stdio.Runner.new(), session: mcp.Session.new(config, mcp.Catalog.new(mcp.Catalog.Spec { tools: tools()? })?)? }
+    let s = State { jobs: Vec.new_linear() }
+    defer shut(move s)
+    while p.runner.next(mut p.session)? is .Some(event) {
+        if event is .CallTool { call: c } {
+            p.call = .Some(c.id)
+            let answer = call(mut s, c, mut p) catch {
+                Refused { msg } => mcp.Tool.Result.error(msg),
+                mcp.Error { message, .. } => mcp.Tool.Result.error(message),
+                e => fail e,
+            }
+            let _ = p.session.reply_tool(c.id, answer)
+            let _ = p.runner.flush(mut p.session)?
+        }
+    }
+}

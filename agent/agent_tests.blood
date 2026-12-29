@@ -1,0 +1,56 @@
+namespace pblood.agent
+
+const FILM: str = "{\"name\":\"t\",\"shots\":[{\"generator\":\"cells\",\"seconds\":2.0},{\"generator\":\"laminar\",\"seconds\":3.0,\"seed\":4}]}"
+
+test "a patch keeps the other fields, null restores the default" {
+    let f = pblood.shots.decode_film(apply(FILM, 1, .Patch { json: "{\"mode\":\"dic\",\"seed\":null}" })?)?
+    assert f.shots.len() == 2 && f.shots[1].mode == .Dic && f.shots[1].seed == 1 && f.shots[1].seconds == 3.0
+    // fields the author left out are not written back
+    assert !apply(FILM, 0, .Patch { json: "{\"seed\":9}" })?.contains("zoom_to")
+}
+
+test "shots are appended at the end and removed anywhere" {
+    let more = apply(FILM, 2, .Patch { json: "{\"generator\":\"fern\"}" })?
+    assert pblood.shots.decode_film(more)?.shots.len() == 3
+    let less = pblood.shots.decode_film(apply(more, 0, .Remove)?)?
+    assert less.shots.len() == 2 && less.shots[0].generator == .Laminar
+}
+
+test "keyframes replace one track and leave the others" {
+    let a = apply(FILM, 0, .Keys { param: "exposure", json: "[{\"t\":0,\"v\":1}]" })?
+    let b = apply(a, 0, .Keys { param: "focus", json: "[{\"t\":0,\"v\":0.5}]" })?
+    let c = pblood.shots.decode_film(apply(b, 0, .Keys { param: "exposure", json: "[{\"t\":0,\"v\":2},{\"t\":1,\"v\":0}]" })?)?
+    assert c.shots[0].tracks.len() == 2 && c.shots[0].tracks[0].param == .Focus && c.shots[0].tracks[1].keys.len() == 2
+    let none = pblood.shots.decode_film(apply(b, 0, .Keys { param: "focus", json: "[]" })?)?
+    assert none.shots[0].tracks.len() == 1
+}
+
+test "an edit that breaks the film is refused" {
+    let edits: Vec<(u64, Edit)> = [
+        (7, .Remove),
+        (0, .Patch { json: "[1]" }),
+        (0, .Patch { json: "{\"generator\":\"nope\"}" }),
+        (0, .Patch { json: "{\"transition\":{\"kind\":\"noise\"}}" }),
+        (1, .Keys { param: "scale", json: "[{\"t\":0,\"v\":1}]" }),
+    ]
+    for (i, e) in edits {
+        let r = try apply(FILM, i, e)
+        assert r.is_err()
+    }
+}
+
+test "paths stay inside the project" {
+    check_path("films/a.json", "", ".json")?
+    for bad in ["", "/etc/a.json", "../a.json", "films/../../a.json", "films//a.json", "./a.json", "films/a.txt"] {
+        let r = try check_path(bad, "", ".json")
+        assert r.is_err()
+    }
+}
+
+test "every tool has a valid schema and the guide names every generator" {
+    let c = mcp.Catalog.new(mcp.Catalog.Spec { tools: tools()? })?
+    assert c.tools().len() == 11
+    let s = instructions()
+    for i in 0u32..7 { assert s.contains(pblood.contract.Generator.from_id(i).label()) }
+    assert s.contains("physarum (simulated)") && s.contains("focus_whip") && s.contains("dark_gain")
+}

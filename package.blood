@@ -1,6 +1,6 @@
 Package {
     name: "pblood"
-    version: "0.4.0"
+    version: "0.5.0"
     entry: "pblood.main"
 
     deps: [
@@ -14,13 +14,15 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "abi", source: .Blood }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
     ]
     ffi: .Some { value: Ffi {
         symbols: ["pb_*"]
         macos: Link {
             c_sources: ["native/pb_engine.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["Metal", "Foundation", "CoreText", "CoreGraphics"]
+            frameworks: ["Metal", "Foundation", "CoreText", "CoreGraphics", "IOKit"]
         }
     } }
 }

@@ -10,8 +10,8 @@
 //   2: gen_voronoi  (Class A) 3D volumetric trabecular Voronoi F2-F1 + GGX grazing light
 //   3: gen_vogel    (Class A) O(1) Fibonacci-lattice Vogel phyllotaxis -> double-spiral vortex
 //   4: gen_fern     (Class A) 16x16 tiled clothoid fern crozier + L-system pinnae + trichomes
-//   5: gen_venation (Class B) 16x16 tiled Space Colonization veins + advected trail feedback (a continuous
-//                            Physarum-like field, not an agent simulation)
+//   5: gen_venation (Class B) 16x16 tiled Space Colonization veins + advected trail feedback (a continuous field)
+//   6: gen_physarum (Class B) — Jones agents laying an integer-atomic trail
 //
 // G-buffer contract (`pblood.contract.Plane`):
 //   g0 rgba16f  absorbance tint rgb (premultiplied) + density a
@@ -60,6 +60,24 @@ inline float vnoise3(float3 x, uint seed) {
                mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y), u.z) * 2.0 - 1.0;
 }
 
+// `vnoise3` with its analytic gradient in x and y: (value, d/dx, d/dy)
+inline float3 vnoise3_g(float3 x, uint seed) {
+    float3 i = floor(x);
+    float3 f = x - i;
+    float3 u = f * f * (3.0 - 2.0 * f);
+    float2 du = 6.0 * f.xy * (1.0 - f.xy);
+    int3 b = int3(i);
+    float2 z00 = float2(h3(b, seed), h3(b + int3(0, 0, 1), seed));
+    float2 z10 = float2(h3(b + int3(1, 0, 0), seed), h3(b + int3(1, 0, 1), seed));
+    float2 z01 = float2(h3(b + int3(0, 1, 0), seed), h3(b + int3(0, 1, 1), seed));
+    float2 z11 = float2(h3(b + int3(1, 1, 0), seed), h3(b + int3(1, 1, 1), seed));
+    float a = mix(z00.x, z00.y, u.z), bx = mix(z10.x, z10.y, u.z);
+    float c = mix(z01.x, z01.y, u.z), d = mix(z11.x, z11.y, u.z);
+    float k = a - bx - c + d;
+    float v = a + (bx - a) * u.x + (c - a) * u.y + k * u.x * u.y;
+    return float3(v * 2.0 - 1.0, 2.0 * du.x * (bx - a + k * u.y), 2.0 * du.y * (c - a + k * u.x));
+}
+
 inline float fbm3(float3 x, uint seed, int oct) {
     float a = 0.5, s = 0.0;
     for (int i = 0; i < oct; i++) {
@@ -84,6 +102,25 @@ inline float2 field_of(float2 px, constant FrameU &u) {
 }
 
 inline float px_field(constant FrameU &u) { return 1.0 / (u.height * max(u.cam_zoom, 1e-3)); }
+
+// Bounds, in field units, of the pixel centres of a 16x16 tile
+struct TileBox { float2 lo, hi; };
+
+inline TileBox tile_box(uint2 tg, constant FrameU &u) {
+    float2 c = field_of(float2(tg * 16u) + 8.0, u);
+    float2 e = 7.5 * px_field(u) * (abs(cos(u.cam_roll)) + abs(sin(u.cam_roll)));
+    return {c - e, c + e};
+}
+
+// Capsules whose padded box touches a tile, one bit each: threads fill it in parallel, and pixels
+// walk the bits in segment order, so the result never depends on scheduling
+#define SEG_WORDS 16
+
+inline bool seg_touches(SegInst sg, float pad, TileBox b) {
+    float2 lo = min(float2(sg.ax, sg.ay), float2(sg.bx, sg.by)) - pad;
+    float2 hi = max(float2(sg.ax, sg.ay), float2(sg.bx, sg.by)) + pad;
+    return hi.x >= b.lo.x && lo.x <= b.hi.x && hi.y >= b.lo.y && lo.y <= b.hi.y;
+}
 
 inline float coc_px(float depth, constant FrameU &u) {
     return clamp((depth - u.focus) * u.aperture, -u.max_coc, u.max_coc);
@@ -166,6 +203,9 @@ struct CellSample {
     float emission;
 };
 
+// Outline of a cell: harmonics 2..5 of the angle, whose phases are constant per cell and frame
+struct Wobble { float4 c, s; };
+
 struct TileCell {
     float2 c;
     float2 noff;
@@ -176,22 +216,32 @@ struct TileCell {
     float w;
     float phase;
     float alpha;
-    uint wob_hash;
+    Wobble wob;
+    float2 gran;
     int2 id;
     uint seed;
 };
 
-inline float wobble_of(float ang, uint h, float t) {
-    float w = 0.0;
-    float amp = 0.55;
-    for (int k = 2; k <= 5; k++) {
-        uint hk = pcg(h + uint(k) * 0x9e3779b9u);
-        float ph = u01(hk) * 6.2831;
-        float sp = (u01(pcg(hk)) - 0.5) * 0.9;
-        w += amp * sin(float(k) * ang + ph + t * sp);
+inline Wobble wobble_of(uint h, float t) {
+    Wobble w;
+    float amp = 0.275;
+    for (int k = 0; k < 4; k++) {
+        uint hk = pcg(h + uint(k + 2) * 0x9e3779b9u);
+        float ph = u01(hk) * 6.2831 + t * (u01(pcg(hk)) - 0.5) * 0.9;
+        w.c[k] = amp * cos(ph);
+        w.s[k] = amp * sin(ph);
         amp *= 0.62;
     }
-    return w * 0.5;
+    return w;
+}
+
+// The outline at direction `e` (unit vector), by complex powers instead of atan2 and four sines
+inline float wobble_at(Wobble w, float2 e) {
+    float2 e2 = float2(e.x * e.x - e.y * e.y, 2.0 * e.x * e.y);
+    float2 e3 = float2(e2.x * e.x - e2.y * e.y, e2.x * e.y + e2.y * e.x);
+    float2 e4 = float2(e2.x * e2.x - e2.y * e2.y, 2.0 * e2.x * e2.y);
+    float2 e5 = float2(e4.x * e.x - e4.y * e.y, e4.x * e.y + e4.y * e.x);
+    return dot(float4(e2.y, e3.y, e4.y, e5.y), w.c) + dot(float4(e2.x, e3.x, e4.x, e5.x), w.s);
 }
 
 inline CellSample shade_cell(float d, float2 dp, float R, float nuc_d, float nuc_r, float w, float grain_mask, float coc) {
@@ -232,8 +282,7 @@ inline CellSample hero_cell(float2 p, CellInst c, constant FrameU &u) {
     float2 ax = float2(cos(c.axis), sin(c.axis));
     float sep = c.split * R * 0.85;
     float rl = R * (1.0 - 0.22 * c.split);
-    float ang = atan2(dp.y, dp.x);
-    float wob = wobble_of(ang, uint(c.phase * 1000.0) ^ u.seed, u.t * 1.2);
+    float wob = wobble_at(wobble_of(uint(c.phase * 1000.0) ^ u.seed, u.t * 1.2), dp / max(length(dp), 1e-6));
     float d1 = length(dp - ax * sep) - rl;
     float d2 = length(dp + ax * sep) - rl;
     float k = R * 0.6 * (1.0 - c.split * 0.85);
@@ -264,29 +313,17 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
     const float base_depths[LAYERS] = {0.90, 0.66, 0.41, 0.17};
     const float scales[LAYERS] = {9.0, 6.5, 4.6, 3.2};
 
-    threadgroup float2 tg_pmin;
-    threadgroup float2 tg_pmax;
-    threadgroup TileCell tg_cand[16];
-    threadgroup bool tg_valid[16];
-    threadgroup TileCell tg_list[4][16];
-    threadgroup uint tg_count[4];
+    threadgroup TileCell tg_cell[LAYERS * 16];
+    threadgroup atomic_uint tg_live[LAYERS];
     threadgroup uint tg_hero_idx[64];
     threadgroup uint tg_hero_n;
 
-    if (tid == 0) {
-        float2 p00 = field_of(float2(tg_id * 16u) + 0.5, u);
-        float2 p10 = field_of(float2(tg_id * 16u + uint2(15, 0)) + 0.5, u);
-        float2 p01 = field_of(float2(tg_id * 16u + uint2(0, 15)) + 0.5, u);
-        float2 p11 = field_of(float2(tg_id * 16u + uint2(15, 15)) + 0.5, u);
-        tg_pmin = min(min(p00, p10), min(p01, p11));
-        tg_pmax = max(max(p00, p10), max(p01, p11));
-        tg_hero_n = 0;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    float2 pmin = tg_pmin;
-    float2 pmax = tg_pmax;
+    TileBox box = tile_box(tg_id, u);
+    float2 pmin = box.lo;
+    float2 pmax = box.hi;
     float pxf = px_field(u);
+    if (tid < uint(LAYERS)) atomic_store_explicit(&tg_live[tid], 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
     if (tid == 0) {
         uint hn = min(u.cell_count, 64u);
@@ -302,7 +339,9 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
         tg_hero_n = out_n;
     }
 
-    for (int l = 0; l < LAYERS; l++) {
+    // 4 layers x 4x4 lattice cells around the tile, one per thread
+    if (tid < uint(LAYERS) * 16u) {
+        int l = int(tid >> 4u);
         float par = 1.0 - base_depths[l] * 0.6;
         float2 drift = float2(0.35, 0.12) * u.flow * u.t * par * (1.0 + 0.2 * float(l));
         uint lseed = u.seed * 7919u + uint(l) * 104729u;
@@ -312,54 +351,46 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
         float2 qmax = pmax * lsc * sc + drift;
         int2 base = int2(floor(0.5 * (qmin + qmax))) - int2(1, 1);
 
-        if (tid < 16u) {
-            int ix = int(tid & 3u);
-            int iy = int(tid >> 2u);
-            int2 id = base + int2(ix, iy);
-            bool ok = false;
-            TileCell tc;
-            float exist = h2(id, lseed ^ 0x51u);
-            if (exist <= u.density) {
-                float2 jit = h22(id, lseed);
-                float2 c = float2(id) + 0.5 + (jit - 0.5) * 0.7;
-                float phase = h2(id, lseed ^ 0x77u) * 6.2831;
-                c += 0.10 * float2(sin(u.t * 0.23 + phase) + 0.5 * sin(u.t * 0.53 + phase * 1.7),
-                                   cos(u.t * 0.19 + phase * 1.3) + 0.5 * sin(u.t * 0.41 + phase * 0.6));
-                FieldFx fx = field_fx(fields, u, (c - drift) / (lsc * sc));
-                float R = (0.30 + 0.16 * h2(id, lseed ^ 0x99u)) * fx.size;
-                float dj = (h2(id, lseed ^ 0x4242u) - 0.5) * 0.16;
-                float depth = clamp(base_depths[l] + dj, 0.04, 0.98);
-                float coc = coc_px(depth, u);
-                float w = sqrt(pow(pxf * 1.2, 2.0) + pow(abs(coc) * pxf, 2.0));
-                float reach = R * (1.0 + 0.25 * u.wobble) + 0.12 + w * sc * 3.0;
-                float2 cl = clamp(c, qmin, qmax);
-                if (fx.size * fx.alpha > 0.02 && length(c - cl) <= reach) {
-                    ok = true;
-                    tc.c = c;
-                    tc.noff = 0.18 * R * float2(cos(phase), sin(phase));
-                    tc.R = R;
-                    tc.nuc_r = R * (0.30 + 0.06 * sin(u.t * 0.3 + phase));
-                    tc.depth = depth;
-                    tc.coc = coc;
-                    tc.w = w;
-                    tc.phase = phase;
-                    tc.alpha = fx.alpha;
-                    tc.wob_hash = hash2u(id, lseed ^ 0x313u);
-                    tc.id = id;
-                    tc.seed = lseed;
-                }
+        int ix = int(tid & 3u);
+        int iy = int(tid >> 2u) & 3;
+        int2 id = base + int2(ix, iy);
+        TileCell tc;
+        float exist = h2(id, lseed ^ 0x51u);
+        if (exist <= u.density) {
+            float2 jit = h22(id, lseed);
+            float2 c = float2(id) + 0.5 + (jit - 0.5) * 0.7;
+            float phase = h2(id, lseed ^ 0x77u) * 6.2831;
+            c += 0.10 * float2(sin(u.t * 0.23 + phase) + 0.5 * sin(u.t * 0.53 + phase * 1.7),
+                               cos(u.t * 0.19 + phase * 1.3) + 0.5 * sin(u.t * 0.41 + phase * 0.6));
+            FieldFx fx = field_fx(fields, u, (c - drift) / (lsc * sc));
+            float R = (0.30 + 0.16 * h2(id, lseed ^ 0x99u)) * fx.size;
+            float dj = (h2(id, lseed ^ 0x4242u) - 0.5) * 0.16;
+            float depth = clamp(base_depths[l] + dj, 0.04, 0.98);
+            float coc = coc_px(depth, u);
+            float w = sqrt(pow(pxf * 1.2, 2.0) + pow(abs(coc) * pxf, 2.0));
+            float mw = max(R * 0.037 / sc, w * 0.5);
+            float reach = R * (1.0 + 0.14 * abs(u.wobble)) + 5.0 * sc * sqrt(mw * mw + w * w);
+            float2 cl = clamp(c, qmin, qmax);
+            if (fx.size * fx.alpha > 0.02 && length(c - cl) <= reach) {
+                tc.c = c;
+                tc.noff = 0.18 * R * float2(cos(phase), sin(phase));
+                tc.R = R;
+                tc.nuc_r = R * (0.30 + 0.06 * sin(u.t * 0.3 + phase));
+                tc.depth = depth;
+                tc.coc = coc;
+                tc.w = w;
+                tc.phase = phase;
+                tc.alpha = fx.alpha;
+                tc.wob = wobble_of(hash2u(id, lseed ^ 0x313u), u.t * 1.4);
+                tc.gran = float2(sin(u.t * 0.7 + phase), cos(u.t * 0.6 + phase)) * 0.6;
+                tc.id = id;
+                tc.seed = lseed;
+                tg_cell[tid] = tc;
+                atomic_fetch_or_explicit(&tg_live[l], 1u << (tid & 15u), memory_order_relaxed);
             }
-            tg_valid[tid] = ok;
-            if (ok) tg_cand[tid] = tc;
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (tid == 0) {
-            uint cnt = 0;
-            for (uint k = 0; k < 16u; k++) if (tg_valid[k]) tg_list[l][cnt++] = tg_cand[k];
-            tg_count[l] = cnt;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
     if (gid.x >= uint(u.width) || gid.y >= uint(u.height)) return;
 
@@ -397,23 +428,26 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
         float inv_sc = 1.0 / sc;
         float2 q = p * lsc * sc + drift;
 
-        uint cnt = tg_count[l];
         float layer_a = 0.0;
-        for (uint k = 0; k < cnt; k++) {
-            TileCell tc = tg_list[l][k];
+        for (uint m = atomic_load_explicit(&tg_live[l], memory_order_relaxed); m != 0u; m &= m - 1u) {
+            threadgroup const TileCell &tc = tg_cell[l * 16 + int(ctz(m))];
             float2 dp = q - tc.c;
             float L = length(dp);
-            if (L > tc.R * (1.0 + 0.25 * u.wobble) + 0.12 + tc.w * sc * 3.0) continue;
-            float ang = atan2(dp.y, dp.x);
-            float wob = wobble_of(ang, tc.wob_hash, u.t * 1.4);
+            // the outline stays within 14 % of R; past 5 sigma the membrane is below 1e-10
+            float mw = max(tc.R * inv_sc * 0.037, tc.w * 0.5);
+            if ((L - tc.R * (1.0 + 0.14 * abs(u.wobble))) * inv_sc > 5.0 * sqrt(mw * mw + tc.w * tc.w)) continue;
+            float wob = wobble_at(tc.wob, dp / max(L, 1e-6));
             float Rw = tc.R * (1.0 + u.wobble * 0.22 * wob);
             float d = (L - Rw) * inv_sc;
             float nuc_d = (length(dp - tc.noff) - tc.nuc_r) * inv_sc;
-            float2 gq = dp * (34.0 / tc.R) + float2(sin(u.t * 0.7 + tc.phase), cos(u.t * 0.6 + tc.phase)) * 0.6;
-            float2 gid_g = floor(gq);
-            float2 gj = h22(int2(gid_g) + tc.id * 97, tc.seed ^ 0xabcu) * 0.6 + 0.2;
-            float gd = length(gq - gid_g - gj);
-            float gm = smoothstep(0.32, 0.12, gd) * step(0.45, h2(int2(gid_g) + tc.id * 53, tc.seed ^ 0xdefu));
+            float gm = 0.0;
+            if (d < tc.w) {
+                float2 gq = dp * (34.0 / tc.R) + tc.gran;
+                float2 gid_g = floor(gq);
+                float2 gj = h22(int2(gid_g) + tc.id * 97, tc.seed ^ 0xabcu) * 0.6 + 0.2;
+                float gd = length(gq - gid_g - gj);
+                gm = smoothstep(0.32, 0.12, gd) * step(0.45, h2(int2(gid_g) + tc.id * 53, tc.seed ^ 0xdefu));
+            }
             CellSample s = shade_cell(d, dp * inv_sc, Rw * inv_sc, nuc_d, tc.nuc_r * inv_sc, tc.w, gm, tc.coc);
             s.opd *= tc.alpha;
             float a = s.tint_a.a * tc.alpha;
@@ -459,25 +493,28 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
 // Generator 1: Laminar curl-noise flows & ribbons (Class B, ping-pong feedback + checkpoints)
 // ---------------------------------------------------------------------------------------------
 
-inline float laminar_psi(float2 p, float t, uint seed, float sc, float wob) {
-    float3 q = float3(p * (2.2 * sc), t * 0.16);
-    float n = fbm3(q, seed, 2) * (0.60 + 0.45 * wob);
+// Stream function and its gradient: (psi, dpsi/dx, dpsi/dy)
+inline float3 laminar_psi(float2 p, float t, uint seed, float sc, float wob) {
+    float k = 2.2 * sc;
+    float3 q = float3(p * k, t * 0.16);
+    float3 n1 = vnoise3_g(q, seed);
+    float3 n2 = vnoise3_g(q * 2.03 + float3(17.1, 9.7, 3.3), seed + 131u);
+    float3 n = float3(0.5 * n1.x + 0.25 * n2.x, (0.5 * n1.yz + 0.25 * 2.03 * n2.yz) * k) * ((0.60 + 0.45 * wob) * 0.54);
     // Gentle diagonal laminar stream + sinusoidal shear channels
-    float stream = p.y * 0.55 - p.x * 0.16 + 0.14 * sin(p.y * 4.2 + p.x * 1.4 - t * 0.35);
-    return stream + n * 0.54;
+    float a = p.y * 4.2 + p.x * 1.4 - t * 0.35;
+    float ca = 0.14 * cos(a);
+    return n + float3(p.y * 0.55 - p.x * 0.16 + 0.14 * sin(a), ca * 1.4 - 0.16, ca * 4.2 + 0.55);
 }
 
+// Divergence-free velocity (dPsi/dy, -dPsi/dx)
+inline float2 laminar_vel(float3 psi, float flow) { return float2(psi.z, -psi.y) * (0.18 + 0.36 * flow); }
+
 inline float2 laminar_curl(float2 p, float t, uint seed, float sc, float wob, float flow) {
-    const float eps = 0.008;
-    float px = laminar_psi(p + float2(eps, 0.0), t, seed, sc, wob) - laminar_psi(p - float2(eps, 0.0), t, seed, sc, wob);
-    float py = laminar_psi(p + float2(0.0, eps), t, seed, sc, wob) - laminar_psi(p - float2(0.0, eps), t, seed, sc, wob);
-    // Divergence-free curl: (dPsi/dy, -dPsi/dx)
-    return float2(py, -px) / (2.0 * eps) * (0.18 + 0.36 * flow);
+    return laminar_vel(laminar_psi(p, t, seed, sc, wob), flow);
 }
 
 // Injects crisp organic silk ribbons along laminar streamlines
-inline float4 laminar_emit(float2 p, float t, uint seed, float sc, float wob, float dens) {
-    float psi = laminar_psi(p, t, seed, sc, wob);
+inline float4 laminar_emit(float2 p, float t, float psi, uint seed, float dens) {
     float f1 = abs(sin(psi * 18.0));
     float f2 = abs(sin(psi * 39.0 + 1.3));
     float rib1 = pow(1.0 - f1, 9.0);
@@ -512,14 +549,16 @@ kernel void sim_laminar_step(constant FrameU &u [[buffer(0)]],
     float aspect = float(sw) / float(sh);
     float2 p = (uv - 0.5) * float2(aspect, 1.0) * 1.35;
 
+    float3 psi = laminar_psi(p, u.t, u.seed, u.scale, u.wobble);
+    float4 em = laminar_emit(p, u.t, psi.x, u.seed, u.density);
     if (is_init != 0u) {
-        float4 e0 = laminar_emit(p, 0.0, u.seed, u.scale, u.wobble, u.density);
+        float4 e0 = em;
         next.write(half4(e0), gid);
         return;
     }
 
     // RK2 midpoint semi-Lagrangian backtrace (sharp filaments with low numerical diffusion)
-    float2 v1 = laminar_curl(p, u.t, u.seed, u.scale, u.wobble, u.flow);
+    float2 v1 = laminar_vel(psi, u.flow);
     float2 p_mid = p - 0.5 * u.dt * v1;
     float2 v2 = laminar_curl(p_mid, u.t - 0.5 * u.dt, u.seed, u.scale, u.wobble, u.flow);
     float2 p_src = p - u.dt * v2;
@@ -532,7 +571,6 @@ kernel void sim_laminar_step(constant FrameU &u [[buffer(0)]],
     adv *= (0.986 * edge);
 
     // Continuous subtle emitter injection along curl streamlines + upstream inflow
-    float4 em = laminar_emit(p, u.t, u.seed, u.scale, u.wobble, u.density);
     float inj = 0.038 + 0.045 * smoothstep(0.25, 0.0, uv.x);
     float4 state;
     state.x = clamp(max(adv.x, em.x * 0.45) + em.x * inj, 0.0, 1.6);
@@ -566,7 +604,8 @@ kernel void gen_laminar(constant FrameU &u [[buffer(0)]],
     float3 n = normalize(float3(-(hr - hl) * 2.8, -(hu - hd) * 2.8, 1.0));
 
     // Analytical high-frequency micro-filaments keep 4K razor-sharp over the 1080p sim grid
-    float psi = laminar_psi(p, u.t, u.seed, u.scale, u.wobble);
+    float3 psi_g = laminar_psi(p, u.t, u.seed, u.scale, u.wobble);
+    float psi = psi_g.x;
     float micro = pow(1.0 - abs(sin(psi * 58.0 + st.z * 6.2831)), 8.0) * st.x;
     // Falloffs act on the display only: the simulation's state must not depend on them
     FieldFx fx = field_fx(fields, u, p);
@@ -580,7 +619,7 @@ kernel void gen_laminar(constant FrameU &u [[buffer(0)]],
 
     // Depth varies smoothly across stream sheets so macro rack focus glides across ribbons
     float depth = clamp(0.48 + 0.32 * sin(psi * 3.1 + p.y * 1.4) - st.y * 0.14, 0.08, 0.92);
-    float2 vfield = laminar_curl(p, u.t, u.seed, u.scale, u.wobble, u.flow);
+    float2 vfield = laminar_vel(psi_g, u.flow);
     float2 vpx = vfield * u.cam_zoom * u.height * u.dt;
 
     g0.write(half4(half3(tint * alpha), half(alpha)), gid);
@@ -600,6 +639,26 @@ struct Voro3Hit {
     float id;       // cell hash in [0, 1]
 };
 
+// Position (relative to the corner of cell `g`'s lattice origin) and id of the site in cell `cid`
+inline float4 voro_site(int3 cid, float3 g, uint seed, float t) {
+    float3 o = 0.5 + 0.38 * sin(t * 0.32 + TAU * h33(cid, seed));
+    return float4(g + o, h3(cid, seed ^ 0x33u));
+}
+
+// Wall and normal from the offsets to the two nearest sites
+inline Voro3Hit voro_hit(float3 r1, float3 r2, float id) {
+    Voro3Hit h;
+    float3 diff = r2 - r1;
+    float dlen = max(length(diff), 1e-5);
+    // Exact perpendicular distance to the Voronoi bisector plane
+    h.border = dot(0.5 * (r1 + r2), diff / dlen);
+    h.f1 = length(r1);
+    h.normal = normalize(float3(diff.xy / dlen, abs(diff.z / dlen) + 0.35));
+    h.id = id;
+    return h;
+}
+
+// Untiled search, for tiles that cover too many cells (extreme zoom out)
 inline Voro3Hit voronoi3d(float3 x, uint seed, float t) {
     float3 n = floor(x);
     float3 f = x - n;
@@ -610,29 +669,13 @@ inline Voro3Hit voronoi3d(float3 x, uint seed, float t) {
     for (int j = -1; j <= 1; j++)
     for (int i = -1; i <= 1; i++) {
         float3 g = float3(i, j, k);
-        int3 cid = int3(n + g);
-        float3 o = h33(cid, seed);
-        o = 0.5 + 0.38 * sin(t * 0.32 + TAU * o);
-        float3 r = g + o - f;
+        float4 c = voro_site(int3(n + g), g, seed, t);
+        float3 r = c.xyz - f;
         float d = dot(r, r);
-        if (d < d1) {
-            d2 = d1; r2 = r1;
-            d1 = d; r1 = r;
-            id1 = h3(cid, seed ^ 0x33u);
-        } else if (d < d2) {
-            d2 = d; r2 = r;
-        }
+        if (d < d1) { d2 = d1; r2 = r1; d1 = d; r1 = r; id1 = c.w; }
+        else if (d < d2) { d2 = d; r2 = r; }
     }
-    Voro3Hit h;
-    float s1 = sqrt(d1);
-    // Exact perpendicular distance to the Voronoi bisector plane
-    float3 diff = r2 - r1;
-    float dlen = max(length(diff), 1e-5);
-    h.border = dot(0.5 * (r1 + r2), diff / dlen);
-    h.f1 = s1;
-    h.normal = normalize(float3(diff.xy / dlen, abs(diff.z / dlen) + 0.35));
-    h.id = id1;
-    return h;
+    return voro_hit(r1, r2, id1);
 }
 
 inline float ggx_spec(float3 n, float3 l, float3 v, float rough) {
@@ -658,20 +701,69 @@ kernel void gen_voronoi(constant FrameU &u [[buffer(0)]],
                         texture2d<half, access::write> g1 [[texture(1)]],
                         texture2d<half, access::write> g2 [[texture(2)]],
                         texture2d<half, access::write> g3 [[texture(3)]],
-                        uint2 gid [[thread_position_in_grid]]) {
-    uint W = uint(u.width), H = uint(u.height);
-    if (gid.x >= W || gid.y >= H) return;
-    float2 p = field_of(float2(gid) + 0.5, u);
+                        uint2 gid [[thread_position_in_grid]],
+                        uint2 tg_id [[threadgroup_position_in_grid]],
+                        uint tid [[thread_index_in_threadgroup]]) {
     float sc = 4.4 * u.scale;
+    // 3 volumetric 3D trabecular slabs with true 3D perspective parallax + Beer-Lambert occlusion
+    const int SLABS = 3;
+    const float slab_z[SLABS] = {0.82, 0.50, 0.20};
+
+    // Each 16x16 tile lists, per slab, the only sites that can be the nearest or second nearest of
+    // one of its pixels. With c the tile centre and e its half diagonal, F2 <= F2(c) + e inside the
+    // tile, so a site farther than F2(c) + 2e from c can never matter.
+    const int MAX_SITES = 108;
+    threadgroup float4 tg_site[SLABS][MAX_SITES];
+    threadgroup uchar tg_keep[SLABS][MAX_SITES];
+    threadgroup int tg_n[SLABS];
+    int2 lo[SLABS];
+    int2 dim[SLABS];
+    float3 centre[SLABS];
+    TileBox box = tile_box(tg_id, u);
+    float half_diag[SLABS];
+    for (int s = 0; s < SLABS; s++) {
+        float k = (0.78 + 0.44 * (1.0 - slab_z[s])) * sc;
+        float2 drift = float2(0.08, 0.03) * u.flow * u.t * sc;
+        float2 qa = box.lo * k + drift, qb = box.hi * k + drift;
+        lo[s] = int2(floor(qa)) - 1;
+        dim[s] = int2(floor(qb)) + 1 - lo[s] + 1;
+        centre[s] = float3(0.5 * (qa + qb), slab_z[s] * 2.6 + u.t * 0.14 * u.flow + float(s) * 3.7);
+        half_diag[s] = 0.5 * length(qb - qa) + 1e-4;
+        int n = dim[s].x * dim[s].y * 3;
+        if (n > MAX_SITES) continue;
+        int zc = int(floor(centre[s].z));
+        for (int i = int(tid); i < n; i += 256) {
+            int3 g = int3(i % dim[s].x, (i / dim[s].x) % dim[s].y, i / (dim[s].x * dim[s].y) - 1);
+            tg_site[s][i] = voro_site(int3(lo[s] + g.xy, zc + g.z), float3(g), u.seed + uint(s) * 19u, u.t);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < uint(SLABS)) {
+        int s = int(tid);
+        int n = dim[s].x * dim[s].y * 3, kept = 0;
+        if (n > MAX_SITES) kept = -1;
+        else {
+            float3 c = float3(centre[s].xy - float2(lo[s]), fract(centre[s].z));
+            float d1 = 1e6, d2 = 1e6;
+            for (int i = 0; i < n; i++) {
+                float d = distance(tg_site[s][i].xyz, c);
+                if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+            }
+            for (int i = 0; i < n; i++)
+                if (distance(tg_site[s][i].xyz, c) <= d2 + 2.0 * half_diag[s]) tg_keep[s][kept++] = uchar(i);
+        }
+        tg_n[s] = kept;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (gid.x >= uint(u.width) || gid.y >= uint(u.height)) return;
+    float2 p = field_of(float2(gid) + 0.5, u);
     float az = 0.65 + 0.18 * sin(u.t * 0.22);
     float3 L = normalize(float3(cos(az), sin(az), 0.28));
     float3 V = float3(0.0, 0.0, 1.0);
 
     FieldFx fx = field_fx(fields, u, p);
 
-    // 3 volumetric 3D trabecular slabs with true 3D perspective parallax + Beer-Lambert occlusion
-    const int SLABS = 3;
-    const float slab_z[SLABS] = {0.82, 0.50, 0.20};
     float3 tint = float3(0.0);
     float alpha = 0.0, opd = 0.0, emission = 0.0;
     float3 normal = float3(0.0, 0.0, 1.0);
@@ -683,7 +775,23 @@ kernel void gen_voronoi(constant FrameU &u [[buffer(0)]],
         float par = 0.78 + 0.44 * (1.0 - z);
         float3 q = float3(p * par * sc + float2(0.08, 0.03) * u.flow * u.t * sc,
                           z * 2.6 + u.t * 0.14 * u.flow + float(s) * 3.7);
-        Voro3Hit vh = voronoi3d(q, u.seed + uint(s) * 19u, u.t);
+        Voro3Hit vh;
+        int kept = tg_n[s];
+        if (kept < 0) vh = voronoi3d(q, u.seed + uint(s) * 19u, u.t);
+        else {
+            float3 f = float3(q.xy - float2(lo[s]), fract(q.z));
+            float d1 = 1e6, d2 = 1e6;
+            float3 r1 = float3(0.0), r2 = float3(0.0, 0.0, 1.0);
+            float id = 0.0;
+            for (int i = 0; i < kept; i++) {
+                float4 c = tg_site[s][tg_keep[s][i]];
+                float3 r = c.xyz - f;
+                float d = dot(r, r);
+                if (d < d1) { d2 = d1; r2 = r1; d1 = d; r1 = r; id = c.w; }
+                else if (d < d2) { d2 = d; r2 = r; }
+            }
+            vh = voro_hit(r1, r2, id);
+        }
 
         // Trabecular membrane walls (brightest near F2-F1 = 0) + subtle translucent pore lumen
         float wall_w = max((0.14 + 0.05 * u.wobble) * fx.size, 0.016);
@@ -886,48 +994,17 @@ kernel void gen_fern(constant FrameU &u [[buffer(0)]],
                      uint2 gid [[thread_position_in_grid]],
                      uint2 tg_id [[threadgroup_position_in_grid]],
                      uint tid [[thread_index_in_threadgroup]]) {
-    const uint MAX_TILE_SEGS = 40u;
-    threadgroup float2 tg_pmin;
-    threadgroup float2 tg_pmax;
-    threadgroup uchar tg_hit[512];
-    threadgroup uint tg_idx[MAX_TILE_SEGS];
-    threadgroup uint tg_cnt;
-
-    if (tid == 0) {
-        float2 p00 = field_of(float2(tg_id * 16u) + 0.5, u);
-        float2 p10 = field_of(float2(tg_id * 16u + uint2(15, 0)) + 0.5, u);
-        float2 p01 = field_of(float2(tg_id * 16u + uint2(0, 15)) + 0.5, u);
-        float2 p11 = field_of(float2(tg_id * 16u + uint2(15, 15)) + 0.5, u);
-        tg_pmin = min(min(p00, p10), min(p01, p11));
-        tg_pmax = max(max(p00, p10), max(p01, p11));
-        tg_cnt = 0;
-    }
+    threadgroup atomic_uint tg_mask[SEG_WORDS];
+    if (tid < SEG_WORDS) atomic_store_explicit(&tg_mask[tid], 0u, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    float2 pmin = tg_pmin;
-    float2 pmax = tg_pmax;
+    TileBox box = tile_box(tg_id, u);
     float pxf = px_field(u);
-    uint nseg = min(u.seg_count, 512u);
-
-    // 256 threads check up to 512 segments against the tile AABB in parallel (2 per thread)
-    for (uint s = tid; s < nseg; s += 256u) {
+    for (uint s = tid; s < min(u.seg_count, 512u); s += 256u) {
         SegInst sg = segs[s];
         float coc = coc_px(sg.depth, u);
-        float w = sqrt(pow(pxf * 1.4, 2.0) + pow(abs(coc) * pxf, 2.0));
+        float w = pxf * sqrt(1.96 + coc * coc);
         float pad = max(sg.r0, sg.r1) + w * 3.5 + 0.012;
-        float2 smin_p = min(float2(sg.ax, sg.ay), float2(sg.bx, sg.by)) - pad;
-        float2 smax_p = max(float2(sg.ax, sg.ay), float2(sg.bx, sg.by)) + pad;
-        bool overlap = (smax_p.x >= pmin.x && smin_p.x <= pmax.x && smax_p.y >= pmin.y && smin_p.y <= pmax.y);
-        tg_hit[s] = overlap ? 1 : 0;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    if (tid == 0) {
-        uint c = 0;
-        for (uint s = 0; s < nseg && c < MAX_TILE_SEGS; s++) {
-            if (tg_hit[s] != 0) tg_idx[c++] = s;
-        }
-        tg_cnt = c;
+        if (seg_touches(sg, pad, box)) atomic_fetch_or_explicit(&tg_mask[s >> 5u], 1u << (s & 31u), memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -943,9 +1020,9 @@ kernel void gen_fern(constant FrameU &u [[buffer(0)]],
     float hair_a = 0.0, hair_opd = 0.0, hair_em = 0.0;
     float hair_depth = 0.5;
 
-    uint cnt = tg_cnt;
-    for (uint k = 0; k < cnt; k++) {
-        SegInst sg = segs[tg_idx[k]];
+    for (uint wi = 0; wi < SEG_WORDS; wi++)
+    for (uint m = atomic_load_explicit(&tg_mask[wi], memory_order_relaxed); m != 0u; m &= m - 1u) {
+        SegInst sg = segs[wi * 32u + ctz(m)];
         float grow_f = u.field_count > 0u ? field_fx(fields, u, 0.5 * float2(sg.ax + sg.bx, sg.ay + sg.by)).size : 1.0;
         if (grow_f < 0.02) continue;
         CapHit ch = sd_tapered_capsule(p, float2(sg.ax, sg.ay), float2(sg.bx, sg.by), sg.r0 * grow_f, sg.r1 * grow_f);
@@ -1020,44 +1097,22 @@ kernel void sim_venation_step(constant FrameU &u [[buffer(0)]],
                               uint2 gid [[thread_position_in_grid]],
                               uint2 tg_id [[threadgroup_position_in_grid]],
                               uint tid [[thread_index_in_threadgroup]]) {
-    const uint MAX_TILE_SEGS = 48u;
-    threadgroup float2 tg_pmin;
-    threadgroup float2 tg_pmax;
-    threadgroup uchar tg_hit[512];
-    threadgroup uint tg_idx[MAX_TILE_SEGS];
-    threadgroup uint tg_cnt;
-
+    threadgroup atomic_uint tg_mask[SEG_WORDS];
+    if (tid < SEG_WORDS) atomic_store_explicit(&tg_mask[tid], 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
     float sw = max(u.sim_width, 1.0);
     float sh = max(u.sim_height, 1.0);
     float aspect = sw / sh;
     float domain_sc = 1.15;
-
-    if (tid == 0) {
-        float2 uv0 = (float2(tg_id * 16u) + 0.5) / float2(sw, sh);
-        float2 uv1 = (float2(tg_id * 16u + uint2(15, 15)) + 0.5) / float2(sw, sh);
-        tg_pmin = (uv0 - 0.5) * float2(aspect, 1.0) * domain_sc;
-        tg_pmax = (uv1 - 0.5) * float2(aspect, 1.0) * domain_sc;
-        tg_cnt = 0;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    float2 pmin = tg_pmin;
-    float2 pmax = tg_pmax;
-    uint nseg = min(u.seg_count, 512u);
-
-    for (uint s = tid; s < nseg; s += 256u) {
+    float2 dom = float2(aspect, 1.0) * domain_sc;
+    TileBox box = {((float2(tg_id * 16u) + 0.5) / float2(sw, sh) - 0.5) * dom,
+                   ((float2(tg_id * 16u) + 15.5) / float2(sw, sh) - 0.5) * dom};
+    float front = clamp(0.18 + u.t / 2.6, 0.0, 1.15);
+    for (uint s = tid; s < min(u.seg_count, 512u); s += 256u) {
         SegInst sg = segs[s];
-        float pad = max(sg.r0, sg.r1) + 0.048;
-        float2 smin_p = min(float2(sg.ax, sg.ay), float2(sg.bx, sg.by)) - pad;
-        float2 smax_p = max(float2(sg.ax, sg.ay), float2(sg.bx, sg.by)) + pad;
-        tg_hit[s] = (smax_p.x >= pmin.x && smin_p.x <= pmax.x && smax_p.y >= pmin.y && smin_p.y <= pmax.y) ? 1 : 0;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    if (tid == 0) {
-        uint c = 0;
-        for (uint s = 0; s < nseg && c < MAX_TILE_SEGS; s++) if (tg_hit[s] != 0) tg_idx[c++] = s;
-        tg_cnt = c;
+        if (sg.kind > front) continue;
+        float pad = max(sg.r0, sg.r1) * 1.1 + 0.048;
+        if (seg_touches(sg, pad, box)) atomic_fetch_or_explicit(&tg_mask[s >> 5u], 1u << (s & 31u), memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -1087,12 +1142,10 @@ kernel void sim_venation_step(constant FrameU &u [[buffer(0)]],
     float trail = clamp(diff.x * 0.962 + 0.014 * smoothstep(0.24, 0.72, diff.x) * (1.0 - diff.x), 0.0, 1.2);
     float glow = diff.y * 0.950;
 
-    // Growth front starts partially sprouted (0.18) and sweeps to leaf apex over ~2.6 s
-    float front = clamp(0.18 + u.t / 2.6, 0.0, 1.15);
     float dep = 0.0, tip_glow = 0.0;
-    uint cnt = tg_cnt;
-    for (uint k = 0; k < cnt; k++) {
-        SegInst sg = segs[tg_idx[k]];
+    for (uint wi = 0; wi < SEG_WORDS; wi++)
+    for (uint m = atomic_load_explicit(&tg_mask[wi], memory_order_relaxed); m != 0u; m &= m - 1u) {
+        SegInst sg = segs[wi * 32u + ctz(m)];
         if (sg.kind > front) continue;
         float grow = clamp((front - sg.kind) / 0.09, 0.0, 1.0);
         float2 b_cur = mix(float2(sg.ax, sg.ay), float2(sg.bx, sg.by), grow);
@@ -1122,44 +1175,20 @@ kernel void gen_venation(constant FrameU &u [[buffer(0)]],
                          uint2 gid [[thread_position_in_grid]],
                          uint2 tg_id [[threadgroup_position_in_grid]],
                          uint tid [[thread_index_in_threadgroup]]) {
-    const uint MAX_TILE_SEGS = 36u;
-    threadgroup float2 tg_pmin;
-    threadgroup float2 tg_pmax;
-    threadgroup uchar tg_hit[512];
-    threadgroup uint tg_idx[MAX_TILE_SEGS];
-    threadgroup uint tg_cnt;
-
-    if (tid == 0) {
-        float2 p00 = field_of(float2(tg_id * 16u) + 0.5, u);
-        float2 p10 = field_of(float2(tg_id * 16u + uint2(15, 0)) + 0.5, u);
-        float2 p01 = field_of(float2(tg_id * 16u + uint2(0, 15)) + 0.5, u);
-        float2 p11 = field_of(float2(tg_id * 16u + uint2(15, 15)) + 0.5, u);
-        tg_pmin = min(min(p00, p10), min(p01, p11));
-        tg_pmax = max(max(p00, p10), max(p01, p11));
-        tg_cnt = 0;
-    }
+    threadgroup atomic_uint tg_mask[SEG_WORDS];
+    if (tid < SEG_WORDS) atomic_store_explicit(&tg_mask[tid], 0u, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    float2 pmin = tg_pmin;
-    float2 pmax = tg_pmax;
+    TileBox box = tile_box(tg_id, u);
     float pxf = px_field(u);
-    uint nseg = min(u.seg_count, 512u);
-
-    for (uint s = tid; s < nseg; s += 256u) {
+    // Growth front: starts partially sprouted, sweeps to the apex in about 2.6 s
+    float front = clamp(0.18 + u.t / 2.6, 0.0, 1.15);
+    for (uint s = tid; s < min(u.seg_count, 512u); s += 256u) {
         SegInst sg = segs[s];
+        if (sg.kind > front) continue;
         float coc = coc_px(sg.depth, u);
-        float w = sqrt(pow(pxf * 1.4, 2.0) + pow(abs(coc) * pxf, 2.0));
+        float w = pxf * sqrt(1.96 + coc * coc);
         float pad = max(sg.r0, sg.r1) + w * 3.0 + 0.008;
-        float2 smin_p = min(float2(sg.ax, sg.ay), float2(sg.bx, sg.by)) - pad;
-        float2 smax_p = max(float2(sg.ax, sg.ay), float2(sg.bx, sg.by)) + pad;
-        tg_hit[s] = (smax_p.x >= pmin.x && smin_p.x <= pmax.x && smax_p.y >= pmin.y && smin_p.y <= pmax.y) ? 1 : 0;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    if (tid == 0) {
-        uint c = 0;
-        for (uint s = 0; s < nseg && c < MAX_TILE_SEGS; s++) if (tg_hit[s] != 0) tg_idx[c++] = s;
-        tg_cnt = c;
+        if (seg_touches(sg, pad, box)) atomic_fetch_or_explicit(&tg_mask[s >> 5u], 1u << (s & 31u), memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -1171,14 +1200,13 @@ kernel void gen_venation(constant FrameU &u [[buffer(0)]],
     float4 pst = float4(sim.sample(lin_clamp, suv));
 
     // Crisp Space Colonization veins revealed by growth front
-    float front = clamp(0.18 + u.t / 2.6, 0.0, 1.15);
     float d_vein = 1e6;
     float v_r = 0.004, v_depth = 0.45, v_birth = 0.0;
     float2 v_dp = float2(0.0);
 
-    uint cnt = tg_cnt;
-    for (uint k = 0; k < cnt; k++) {
-        SegInst sg = segs[tg_idx[k]];
+    for (uint wi = 0; wi < SEG_WORDS; wi++)
+    for (uint m = atomic_load_explicit(&tg_mask[wi], memory_order_relaxed); m != 0u; m &= m - 1u) {
+        SegInst sg = segs[wi * 32u + ctz(m)];
         if (sg.kind > front) continue;
         float grow = clamp((front - sg.kind) / 0.09, 0.0, 1.0);
         float2 b_cur = mix(float2(sg.ax, sg.ay), float2(sg.bx, sg.by), grow);
@@ -1234,6 +1262,190 @@ kernel void gen_venation(constant FrameU &u [[buffer(0)]],
     g1.write(half4(half3(normal), half(opd)), gid);
     g2.write(half4(half(depth), half(coc_px(depth, u)), half(emission), half(0.25)), gid);
     g3.write(half4(half2(vpx), 0.0h, 0.0h), gid);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Generator 6: Physarum polycephalum (Class B, 2^18 agents after Jones 2010)
+//
+// Agents smell the trail ahead of them, turn towards it, move and lay more of it. Deposits are
+// integer atomics, so their sum does not depend on the order in which threads run: the simulation
+// is bit-exact. State texture: x = trail, y = matured veins (slow average), z = agents passing,
+// w = nutrients (constant).
+// ---------------------------------------------------------------------------------------------
+
+struct Agent { float x, y, heading; uint rnd; };
+
+constant float PHYS_DOMAIN = 1.25;
+constant int2 PHYS_FOOD = int2(6, 4);
+constant uint PHYS_COLONIES = 5u;
+constant float PHYS_ASLEEP = 1000.0;
+
+// Nutrient `i`, on a jittered grid (`physarum_sites` in shots/transfer.blood)
+inline float2 phys_food(uint i, float aspect, uint seed) {
+    int2 c = int2(int(i) % PHYS_FOOD.x, int(i) / PHYS_FOOD.x);
+    float2 j = float2(h2(c, seed ^ 0x3f1u), h2(c, seed ^ 0x6b5u));
+    return ((float2(c) + 0.15 + 0.7 * j) / float2(PHYS_FOOD) - 0.5) * float2(aspect, 1.0);
+}
+
+kernel void phys_init(constant FrameU &u [[buffer(0)]],
+                      device Agent *agents [[buffer(1)]],
+                      constant uint &count [[buffer(2)]],
+                      uint id [[thread_position_in_grid]]) {
+    float aspect = u.sim_width / u.sim_height;
+    uint r = pcg(id ^ (u.seed * 0x9e3779b9u));
+    float2 p = (float2(u01(r), u01(pcg(r))) - 0.5) * 0.99 * PHYS_DOMAIN * float2(aspect, 1.0);
+    float reach = 1e9;
+    for (uint k = 0; k < PHYS_COLONIES; k++) {
+        float2 d = p - phys_food(pcg(u.seed + k * 977u) % uint(PHYS_FOOD.x * PHYS_FOOD.y), aspect, u.seed);
+        reach = min(reach, length(d));
+    }
+    // Growth: an agent sleeps until the front, which leaves the colonies in uneven lobes, gets to
+    // it. While it sleeps, `heading` holds PHYS_ASLEEP + its waking time in seconds.
+    reach = max(reach * (1.0 + 0.55 * vnoise3(float3(p * 3.1, 4.2), u.seed ^ 0x2b7u)) - 0.05, 0.0);
+    float wake = reach / (0.10 + 0.20 * u.flow) + 0.25 * u01(pcg(r + 7u)) - 0.3;
+    // an agent beyond `density` never exists
+    agents[id] = {p.x, p.y, PHYS_ASLEEP + wake, float(id) < u.density * float(count) ? pcg(r + 1u) | 1u : 0u};
+}
+
+kernel void phys_clear(constant FrameU &u [[buffer(0)]],
+                       device uint *deposit [[buffer(3)]],
+                       texture2d<half, access::write> state [[texture(0)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    float2 res = float2(u.sim_width, u.sim_height);
+    float aspect = res.x / res.y;
+    float2 p = ((float2(gid) + 0.5) / res - 0.5) * float2(aspect, 1.0) * PHYS_DOMAIN;
+    float food = 0.0;
+    for (uint i = 0; i < uint(PHYS_FOOD.x * PHYS_FOOD.y); i++) {
+        float2 d = p - phys_food(i, aspect, u.seed);
+        food += exp(-dot(d, d) / (0.030 * 0.030)) + 0.12 * exp(-dot(d, d) / (0.13 * 0.13));
+    }
+    deposit[gid.y * uint(res.x) + gid.x] = 0u;
+    state.write(half4(0.0h, 0.0h, 0.0h, half(food)), gid);
+}
+
+// What an agent makes of the medium at `s`: attracted by the trail and the nutrients, driven away
+// once the trail is crowded. Without that last term a dense colony collapses on itself.
+inline float phys_taste(float4 s) {
+    const float CROWDED = 3.2;
+    return min(s.x, CROWDED) - 0.8 * max(s.x - CROWDED, 0.0) + 0.7 * s.w;
+}
+
+kernel void phys_move(constant FrameU &u [[buffer(0)]],
+                      device Agent *agents [[buffer(1)]],
+                      device atomic_uint *deposit [[buffer(3)]],
+                      texture2d<half, access::sample> state [[texture(0)]],
+                      uint id [[thread_position_in_grid]]) {
+    Agent g = agents[id];
+    if (g.rnd == 0u) return;
+    if (g.heading >= PHYS_ASLEEP) {
+        if (float(u.local_frame) / float(u.fps) < g.heading - PHYS_ASLEEP) return;
+        g.heading = u01(pcg(g.rnd)) * TAU;
+    }
+    float2 res = float2(u.sim_width, u.sim_height);
+    float2 dom = float2(res.x / res.y, 1.0) * PHYS_DOMAIN;
+    float2 p = float2(g.x, g.y);
+    const float SENSE = 0.42, TURN = 0.52;
+    float reach = 0.0125 / max(u.scale, 0.25);
+
+    float2 ahead = float2(cos(g.heading), sin(g.heading));
+    float2x2 left = float2x2(float2(cos(SENSE), sin(SENSE)), float2(-sin(SENSE), cos(SENSE)));
+    float2 dl = left * ahead, dr = ahead * left;
+    float4 f = float4(state.sample(lin_clamp, (p + ahead * reach) / dom + 0.5));
+    float4 l = float4(state.sample(lin_clamp, (p + dl * reach) / dom + 0.5));
+    float4 r = float4(state.sample(lin_clamp, (p + dr * reach) / dom + 0.5));
+    float sf = phys_taste(f), sl = phys_taste(l), sr = phys_taste(r);
+
+    uint rnd = pcg(g.rnd);
+    if (sf < sl && sf < sr) g.heading += (rnd & 0x80000000u) != 0u ? TURN : -TURN;
+    else if (sl > sf || sr > sf) g.heading += sl > sr ? TURN : -TURN;
+    g.heading += (u01(rnd) - 0.5) * 0.22 * u.wobble;
+
+    float2 next = p + float2(cos(g.heading), sin(g.heading)) * 0.00125 * (0.55 + 0.9 * u.flow);
+    if (any(abs(next) > 0.495 * dom)) {
+        // turned back at the edge of the dish
+        g.heading = atan2(-p.y, -p.x) + (u01(pcg(rnd)) - 0.5) * 2.0;
+        next = p;
+    }
+    g.heading -= TAU * round(g.heading / TAU);
+    g.x = next.x;
+    g.y = next.y;
+    g.rnd = max(rnd, 1u);
+    agents[id] = g;
+    uint2 c = uint2(clamp((next / dom + 0.5) * res, float2(0.0), res - 1.0));
+    atomic_fetch_add_explicit(&deposit[c.y * uint(res.x) + c.x], 1u, memory_order_relaxed);
+}
+
+kernel void phys_diffuse(constant FrameU &u [[buffer(0)]],
+                         device uint *deposit [[buffer(3)]],
+                         texture2d<half, access::read> prev [[texture(0)]],
+                         texture2d<half, access::write> next [[texture(1)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    int2 hi = int2(int(u.sim_width), int(u.sim_height)) - 1;
+    float sum = 0.0;
+    for (int j = -1; j <= 1; j++)
+    for (int i = -1; i <= 1; i++) sum += float(prev.read(uint2(clamp(int2(gid) + int2(i, j), int2(0), hi))).x);
+    float4 c = float4(prev.read(gid));
+    uint at = gid.y * uint(u.sim_width) + gid.x;
+    float dep = float(deposit[at]);
+    deposit[at] = 0u;
+    float trail = min(mix(c.x, sum / 9.0, 0.55) * 0.925 + dep * 0.16, 64.0);
+    float veins = mix(c.y, 1.0 - exp(-trail * 0.55), 0.03);
+    next.write(half4(half(trail), half(veins), half(mix(c.z, dep, 0.08)), half(c.w)), gid);
+}
+
+kernel void buffer_copy(device const uint4 *src [[buffer(0)]], device uint4 *dst [[buffer(1)]], uint id [[thread_position_in_grid]]) {
+    dst[id] = src[id];
+}
+
+// Cubic B-spline through four bilinear taps: the 1080-line state stays smooth at 4K
+inline float4 sample_smooth(texture2d<half, access::sample> t, float2 uv, float2 res) {
+    float2 x = uv * res - 0.5, i = floor(x), f = x - i;
+    float2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (4.0 + f * f * (3.0 * f - 6.0)) / 6.0;
+    float2 w3 = f * f * f / 6.0, w2 = 1.0 - w0 - w1 - w3;
+    float2 a = w0 + w1, b = w2 + w3;
+    float2 pa = (i - 0.5 + w1 / a) / res, pb = (i + 1.5 + w3 / b) / res;
+    return a.y * (a.x * float4(t.sample(lin_clamp, float2(pa.x, pa.y))) + b.x * float4(t.sample(lin_clamp, float2(pb.x, pa.y))))
+         + b.y * (a.x * float4(t.sample(lin_clamp, float2(pa.x, pb.y))) + b.x * float4(t.sample(lin_clamp, float2(pb.x, pb.y))));
+}
+
+kernel void gen_physarum(constant FrameU &u [[buffer(0)]],
+                         constant FieldInst *fields [[buffer(3)]],
+                         texture2d<half, access::write> g0 [[texture(0)]],
+                         texture2d<half, access::write> g1 [[texture(1)]],
+                         texture2d<half, access::write> g2 [[texture(2)]],
+                         texture2d<half, access::write> g3 [[texture(3)]],
+                         texture2d<half, access::sample> sim [[texture(4)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= uint(u.width) || gid.y >= uint(u.height)) return;
+    float2 p = field_of(float2(gid) + 0.5, u);
+    float2 res = float2(u.sim_width, u.sim_height);
+    float2 suv = p / (float2(res.x / res.y, 1.0) * PHYS_DOMAIN) + 0.5;
+    float2 o = 1.0 / res;
+    float4 st = sample_smooth(sim, suv, res);
+    float gx = sample_smooth(sim, suv + float2(o.x, 0.0), res).x - sample_smooth(sim, suv - float2(o.x, 0.0), res).x;
+    float gy = sample_smooth(sim, suv + float2(0.0, o.y), res).x - sample_smooth(sim, suv - float2(0.0, o.y), res).x;
+
+    // Falloffs act on the display only: the simulation's state must not depend on them
+    FieldFx fx = field_fx(fields, u, p);
+    float gate = clamp(fx.size, 0.0, 1.5) * fx.alpha;
+    float tube = (1.0 - exp(-st.x * 0.85)) * gate;     // living plasmodium
+    float vein = smoothstep(0.10, 0.75, st.y) * gate;  // matured transport veins
+    // Shuttle streaming: the cytoplasm pulses back and forth along the network
+    float beat = 0.5 + 0.5 * sin(u.t * 3.4 + 7.0 * vnoise3(float3(p * 2.6, 1.7), u.seed ^ 0x77u));
+    float food = clamp(st.w, 0.0, 1.0) * gate;
+
+    float alpha = clamp(tube * 0.62 + vein * 0.42 + food * 0.10, 0.0, 1.0);
+    float opd = tube * 0.50 + vein * 0.55 + food * 0.10;
+    float emission = tube * (0.06 + 0.10 * beat) + vein * (0.10 + 0.30 * beat) + clamp(st.z, 0.0, 1.0) * 0.12 * gate;
+    float3 tint = mix(float3(0.48, 0.80, 0.68), float3(0.92, 1.0, 0.86), vein);
+    float3 n = normalize(float3(-float2(gx, gy) * 0.55, 1.0));
+    // The sheet undulates, thick veins stand towards the lens
+    float depth = clamp(0.52 + 0.30 * vnoise3(float3(p * 1.7, u.t * 0.05), u.seed ^ 0x51u) - 0.16 * vein, 0.05, 0.95);
+
+    g0.write(half4(half3(tint * alpha), half(alpha)), gid);
+    g1.write(half4(half3(n), half(opd)), gid);
+    g2.write(half4(half(depth), half(coc_px(depth, u)), half(emission), half(0.25)), gid);
+    g3.write(half4(0.0h), gid);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1436,8 +1648,8 @@ kernel void optics(constant FrameU &u [[buffer(0)]],
     if (gid.x >= uint(u.width) || gid.y >= uint(u.height)) return;
     float2 inv = float2(u.inv_width, u.inv_height);
     float2 uv = (float2(gid) + 0.5) * inv;
-    float4 d0 = float4(g0.sample(lin_clamp, uv));
-    float4 d1 = float4(g1.sample(lin_clamp, uv));
+    float4 d0 = float4(g0.read(gid));
+    float4 d1 = float4(g1.read(gid));
     float2 lp = float2(opd_lp.sample(lin_clamp, uv).xy);
 
     OpticsIn x;
@@ -1445,7 +1657,7 @@ kernel void optics(constant FrameU &u [[buffer(0)]],
     x.phi = d1.w;
     x.phi_lp = lp.x;
     x.hp = max(d0.a - lp.y, 0.0);
-    x.g2 = float4(g2.sample(lin_clamp, uv));
+    x.g2 = float4(g2.read(gid));
     x.normal = d1.xyz;
     x.grad = float2(0.0);
     if (u.mode == 2u || u.mode_b == 2u) {
@@ -1525,11 +1737,12 @@ kernel void dof_blur(constant FrameU &u [[buffer(0)]],
 
     // a focus whip opens the lens far beyond the usual rack: keep its large discs smooth
     int TAPS = max_r > 14.0 * u.height / 1080.0 ? 72 : 28;
+    float2 dir = float2(1.0, 0.0);
     for (int i = 1; i < TAPS; i++) {
-        float fi = float(i);
-        float rn = sqrt(fi / float(TAPS));
-        float a = fi * GOLDEN;
-        float2 d = float2(cos(a), sin(a));
+        float rn = sqrt(float(i) / float(TAPS));
+        // one golden-angle turn per tap
+        dir = float2(dir.x * -0.73736888 - dir.y * 0.67549029, dir.x * 0.67549029 + dir.y * -0.73736888);
+        float2 d = dir;
         d -= rdir * (dot(d, rdir) * cat);
 
         float r = rn * near_r;
@@ -1748,6 +1961,12 @@ inline float2 overlay_cover(constant OverlayInst *ov, constant FrameU &u,
     return float2(out, plate);
 }
 
+// What `finish` writes: the viewer's linear display texture, the graded export, or the scene-linear
+// light before the film curve, grade, graphics and grain (EXR)
+constant bool OUT_DISPLAY [[function_constant(0)]];
+constant bool OUT_LINEAR [[function_constant(1)]];
+constant bool OUT_EXPORT = !OUT_DISPLAY;
+
 kernel void finish(constant FrameU &u [[buffer(0)]],
                    texture2d<half, access::sample> dofc [[texture(0)]],
                    texture2d<half, access::sample> hal4 [[texture(1)]],
@@ -1758,8 +1977,8 @@ kernel void finish(constant FrameU &u [[buffer(0)]],
                    texture2d<half, access::sample> g1 [[texture(6)]],
                    texture2d<half, access::sample> g2 [[texture(7)]],
                    texture2d<half, access::sample> g3 [[texture(8)]],
-                   texture2d<half, access::write> disp [[texture(9)]],
-                   texture2d<float, access::write> exportt [[texture(10)]],
+                   texture2d<half, access::write> disp [[texture(9), function_constant(OUT_DISPLAY)]],
+                   texture2d<float, access::write> exportt [[texture(10), function_constant(OUT_EXPORT)]],
                    texture3d<half, access::sample> lut_b [[texture(11)]],
                    array<texture2d<half, access::sample>, 16> texts [[texture(12)]],
                    constant OverlayInst *overlays [[buffer(1)]],
@@ -1788,8 +2007,8 @@ kernel void finish(constant FrameU &u [[buffer(0)]],
             dbg = false_color_ramp(luma(filmic(c)));
         }
         float3 enc_d = clamp(dbg, 0.0, 1.0);
-        exportt.write(float4(enc_d, 1.0), gid);
-        disp.write(half4(half3(srgb_decode(enc_d)), 1.0h), gid);
+        if (OUT_EXPORT) exportt.write(float4(enc_d, 1.0), gid);
+        if (OUT_DISPLAY) disp.write(half4(half3(srgb_decode(enc_d)), 1.0h), gid);
         return;
     }
 
@@ -1812,6 +2031,7 @@ kernel void finish(constant FrameU &u [[buffer(0)]],
     c += (h_tight * 0.65 * warm_tight + h_wide * 0.45 * warm_wide) * u.hal_gain;
 
     c *= exp2(u.exposure);
+    if (OUT_LINEAR) { exportt.write(float4(c, 1.0), gid); return; }
     float3 tm = filmic(c);
     float3 enc = srgb_encode(tm);
     enc = clamp((enc - 0.5) * u.contrast + 0.5, 0.0, 1.0);
@@ -1847,6 +2067,6 @@ kernel void finish(constant FrameU &u [[buffer(0)]],
     float amp = u.grain * (0.25 + 3.0 * y * (1.0 - y));
     enc = clamp(enc + (bn - 0.5) * amp, 0.0, 1.0);
 
-    exportt.write(float4(enc, 1.0), gid);
-    disp.write(half4(half3(srgb_decode(enc)), 1.0h), gid);
+    if (OUT_EXPORT) exportt.write(float4(enc, 1.0), gid);
+    if (OUT_DISPLAY) disp.write(half4(half3(srgb_decode(enc)), 1.0h), gid);
 }
