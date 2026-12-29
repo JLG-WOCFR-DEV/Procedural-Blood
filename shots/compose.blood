@@ -8,6 +8,7 @@ pub struct Overrides {
     pub mode: Option<pblood.contract.Mode> = .None
     pub generator: Option<pblood.contract.Generator> = .None
     pub focus: Option<f32> = .None
+    pub debug_view: pblood.contract.DebugView = .Final
 }
 
 pub struct FrameInputs {
@@ -27,6 +28,7 @@ pub fn blank_frame() -> pblood.contract.FrameU {
         hal_threshold: 1.0, hal_gain: 0.0, hal_radius: 0.0, hal_warmth: 0.0,
         exposure: 0.0, contrast: 1.0, grain: 0.0, vignette: 0.0, lut_mix: 0.0, lut_size: 33.0,
         noise_size: 64.0, grain_size: 1.0, density: 0.8, scale: 1.0, wobble: 1.0, flow: 0.0,
+        debug_view: 0, dic_angle: 0.785398, chrom_ab: 0.0, motion_blur: 0.0,
     }
 }
 
@@ -56,10 +58,11 @@ pub fn compose(f: Film, frame: u64, w: u64, h: u64, lut_size: u64, noise_size: u
     u.cam_roll = s.roll * t.to_f32() / s.seconds.to_f32()
     u.focus = ov.focus ?? s.focus_at(t)
     look.write(mut u)
-    // keep blur sizes resolution independent (tuned at 1080p)
+    // keep blur, aberration, and grain resolution independent (tuned at 1080p)
     let k = h.to_f32() / 1080.0
     u.aperture = u.aperture * k
     u.max_coc = u.max_coc * k
+    u.chrom_ab = u.chrom_ab * k
     u.lut_size = lut_size.to_f32()
     u.noise_size = noise_size.to_f32()
     u.grain_size = u.grain_size * std.num.max(k, 0.5)
@@ -67,6 +70,7 @@ pub fn compose(f: Film, frame: u64, w: u64, h: u64, lut_size: u64, noise_size: u
     u.scale = s.scale
     u.wobble = s.wobble
     u.flow = s.flow
+    u.debug_view = ov.debug_view.id()
     let cells: Vec<pblood.contract.CellInst> = if generator == .Cells {
         pblood.gen.cells.at(u.seed, t, pblood.gen.cells.Params {})
     } else { [] }

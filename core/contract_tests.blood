@@ -1,7 +1,7 @@
 namespace pblood.contract
 
 test "uniform and cell layouts are flat and 16-byte multiples" {
-    assert std.mem.size_of<FrameU>() == 160
+    assert std.mem.size_of<FrameU>() == 176
     assert std.mem.size_of<CellInst>() == 32
 }
 
@@ -9,12 +9,15 @@ test "metal header declares both structs" {
     let h = metal_header()
     assert h.contains("struct FrameU")
     assert h.contains("struct CellInst")
-    assert h.contains("static_assert(sizeof(FrameU) == 160")
+    assert h.contains("static_assert(sizeof(FrameU) == 176")
 }
 
-test "ids round-trip" {
+test "ids and labels round-trip" {
     assert Mode.from_id(Mode.DarkField.id()) == .DarkField
+    assert Mode.from_id(Mode.Dic.id()) == .Dic
+    assert Mode.parse("dic") == .Some(.Dic)
     assert Generator.from_id(Generator.Voronoi.id()) == .Voronoi
+    assert Generator.parse("voronoi") == .Some(.Voronoi)
+    assert DebugView.from_id(DebugView.FalseColor.id()) == .FalseColor
     assert Plane.all().len() == 4
 }
-

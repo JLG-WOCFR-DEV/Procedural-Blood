@@ -1,0 +1,22 @@
+namespace pblood.shots
+
+test "film json round-trips specimen_01 cleanly" {
+    let orig = specimen_01()
+    let txt = encode_film(orig)
+    let dec = decode_film(txt)?
+    assert dec.name == orig.name
+    assert dec.fps == orig.fps
+    assert dec.seed == orig.seed
+    assert dec.shots.len() == orig.shots.len()
+    assert dec.shots[0].mode == .PhaseContrast
+    assert dec.shots[1].mode == .DarkField
+    assert dec.shots[2].mode == .Dic
+    assert dec.shots[2].generator == .Voronoi
+}
+
+test "bad film json is rejected with SpecError" {
+    let bad = try decode_film("{ \"name\": \"x\", \"shots\": [] }")
+    assert bad.is_err()
+    let bad_mode = try decode_film("{ \"name\": \"x\", \"shots\": [{ \"mode\": \"nope\" }] }")
+    assert bad_mode.is_err()
+}

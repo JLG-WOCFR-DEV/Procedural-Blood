@@ -1,0 +1,109 @@
+/// Declarative JSON film format (`films/*.json`), allowing live hot-reload without recompiling.
+namespace pblood.shots
+
+@derive(Show)
+pub struct SpecError { pub msg: str }
+
+@derive(std.Json)
+pub struct ShotSpec {
+    pub generator: str = "cells"
+    pub mode: str = "phase"
+    pub seconds: f64 = 4.0
+    pub seed: u32 = 1
+    pub focus_from: f32 = 0.8
+    pub focus_to: f32 = 0.3
+    pub rack_at: f64 = 0.8
+    pub rack_for: f64 = 1.6
+    pub rack_ease: str = "cubic_in_out"
+    pub zoom_from: f32 = 1.0
+    pub zoom_to: f32 = 1.12
+    pub pan_x: f32 = 0.0
+    pub pan_y: f32 = 0.0
+    pub roll: f32 = 0.0
+    pub density: f32 = 0.82
+    pub scale: f32 = 1.0
+    pub wobble: f32 = 1.0
+    pub flow: f32 = 0.25
+}
+
+@derive(std.Json)
+pub struct FilmSpec {
+    pub name: str = "untitled"
+    pub fps: u32 = 60
+    pub seed: u32 = 1
+    pub lut: str = ""
+    pub shots: Vec<ShotSpec> = []
+}
+
+priv fn parse_ease(s: str) -> motion.Ease fails { SpecError } {
+    if s == "linear" { .Linear }
+    else if s == "smoothstep" { .Smoothstep }
+    else if s == "quad_out" { .QuadOut }
+    else if s == "quad_in_out" { .QuadInOut }
+    else if s == "cubic_in" { .CubicIn }
+    else if s == "cubic_out" { .CubicOut }
+    else if s == "cubic_in_out" { .CubicInOut }
+    else if s == "expo_in" { .ExpoIn }
+    else if s == "expo_out" { .ExpoOut }
+    else if s == "expo_in_out" { .ExpoInOut }
+    else if s == "circ_in_out" { .CircInOut }
+    else { fail SpecError { msg: "unknown rack_ease '$s'" } }
+}
+
+priv fn ease_label(e: motion.Ease) -> str {
+    match e {
+        .Linear => "linear",
+        .Smoothstep => "smoothstep",
+        .QuadOut => "quad_out",
+        .QuadInOut => "quad_in_out",
+        .CubicIn => "cubic_in",
+        .CubicOut => "cubic_out",
+        .CubicInOut => "cubic_in_out",
+        .ExpoIn => "expo_in",
+        .ExpoOut => "expo_out",
+        .ExpoInOut => "expo_in_out",
+        .CircInOut => "circ_in_out",
+        _ => "cubic_in_out",
+    }
+}
+
+pub fn decode_film(json: str) -> Film fails { SpecError } {
+    let sp = std.json.decode<FilmSpec>(json) catch { e => fail SpecError { msg: "bad film json: $e" } }
+    if sp.fps == 0 || sp.fps > 240 { fail SpecError { msg: "fps must be in 1..240" } }
+    if sp.shots.len() == 0 { fail SpecError { msg: "film must contain at least one shot" } }
+    let shots: Vec<Shot> = Vec.with_capacity(sp.shots.len())
+    for i in 0..sp.shots.len() {
+        let ss = sp.shots[i]
+        if ss.seconds <= 0.0 { fail SpecError { msg: "shot $i: seconds must be > 0" } }
+        let gen = pblood.contract.Generator.parse(ss.generator) ?? fail SpecError { msg: "shot $i: unknown generator '${ss.generator}'" }
+        let mode = pblood.contract.Mode.parse(ss.mode) ?? fail SpecError { msg: "shot $i: unknown mode '${ss.mode}'" }
+        let ease = parse_ease(ss.rack_ease)?
+        shots.push(Shot {
+            generator: gen, mode, seconds: ss.seconds, seed: ss.seed,
+            focus_from: ss.focus_from, focus_to: ss.focus_to, rack_at: ss.rack_at, rack_for: ss.rack_for, rack_ease: ease,
+            zoom_from: ss.zoom_from, zoom_to: ss.zoom_to, pan_x: ss.pan_x, pan_y: ss.pan_y, roll: ss.roll,
+            density: ss.density, scale: ss.scale, wobble: ss.wobble, flow: ss.flow,
+        })
+    }
+    Film { name: sp.name, fps: sp.fps, seed: sp.seed, lut: sp.lut, shots }
+}
+
+pub fn encode_film(f: Film) -> str {
+    let shots: Vec<ShotSpec> = Vec.with_capacity(f.shots.len())
+    for s in f.shots {
+        shots.push(ShotSpec {
+            generator: s.generator.label(), mode: s.mode.label(), seconds: s.seconds, seed: s.seed,
+            focus_from: s.focus_from, focus_to: s.focus_to, rack_at: s.rack_at, rack_for: s.rack_for, rack_ease: ease_label(s.rack_ease),
+            zoom_from: s.zoom_from, zoom_to: s.zoom_to, pan_x: s.pan_x, pan_y: s.pan_y, roll: s.roll,
+            density: s.density, scale: s.scale, wobble: s.wobble, flow: s.flow,
+        })
+    }
+    let sp = FilmSpec { name: f.name.clone(), fps: f.fps, seed: f.seed, lut: f.lut.clone(), shots }
+    let raw = std.json.encode(sp)
+    std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
+}
+
+pub fn load_film_file(path: str) -> Film needs { std.sys.Fs } fails { SpecError, std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    decode_film(text)?
+}

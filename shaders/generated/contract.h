@@ -42,8 +42,12 @@ struct FrameU {
     float scale;
     float wobble;
     float flow;
+    uint debug_view;
+    float dic_angle;
+    float chrom_ab;
+    float motion_blur;
 };
-static_assert(sizeof(FrameU) == 160, "FrameU: size");
+static_assert(sizeof(FrameU) == 176, "FrameU: size");
 static_assert(alignof(FrameU) == 4, "FrameU: align");
 static_assert(__builtin_offsetof(FrameU, width) == 0, "FrameU.width: offset");
 static_assert(__builtin_offsetof(FrameU, height) == 4, "FrameU.height: offset");
@@ -85,6 +89,10 @@ static_assert(__builtin_offsetof(FrameU, density) == 144, "FrameU.density: offse
 static_assert(__builtin_offsetof(FrameU, scale) == 148, "FrameU.scale: offset");
 static_assert(__builtin_offsetof(FrameU, wobble) == 152, "FrameU.wobble: offset");
 static_assert(__builtin_offsetof(FrameU, flow) == 156, "FrameU.flow: offset");
+static_assert(__builtin_offsetof(FrameU, debug_view) == 160, "FrameU.debug_view: offset");
+static_assert(__builtin_offsetof(FrameU, dic_angle) == 164, "FrameU.dic_angle: offset");
+static_assert(__builtin_offsetof(FrameU, chrom_ab) == 168, "FrameU.chrom_ab: offset");
+static_assert(__builtin_offsetof(FrameU, motion_blur) == 172, "FrameU.motion_blur: offset");
 
 struct CellInst {
     float x;

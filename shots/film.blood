@@ -31,6 +31,7 @@ pub struct Film {
     pub name: str
     pub fps: u32 = 60
     pub seed: u32 = 1
+    pub lut: str = ""
     pub shots: Vec<Shot>
 }
 
@@ -61,7 +62,6 @@ pub fn Film.cursor(f: Film, frame: u64) -> Cursor {
     let c = f.clock().at(frame)
     let win = timeline.ShotWindow.at(f.cuts_ns(), c.t_ns())
     let first = c.frame_at_ns(win.first_ns)
-    // shot index = number of cuts at or before this frame's window start
     let idx: u64 = 0
     for cut in f.cuts_ns() { if cut <= win.first_ns { idx += 1 } }
     let shot = std.num.min(idx, f.shots.len() - 1)
@@ -80,16 +80,17 @@ pub fn Shot.zoom_at(s: Shot, t: f64) -> f32 {
     s.zoom_from + (s.zoom_to - s.zoom_from) * k
 }
 
-/// The first test film: three shots covering both generators and all three microscope modes.
+/// The first test film: three shots covering both generators and microscope modes.
 pub fn specimen_01() -> Film {
     Film {
         name: "specimen_01"
         fps: 60
         seed: 1337
+        lut: ""
         shots: [
             Shot { generator: .Cells, mode: .PhaseContrast, seconds: 4.0, seed: 11, focus_from: 0.9, focus_to: 0.32, rack_at: 0.6, rack_for: 2.0, zoom_from: 1.0, zoom_to: 1.15 },
             Shot { generator: .Cells, mode: .DarkField, seconds: 4.0, seed: 23, focus_from: 0.28, focus_to: 0.7, rack_at: 1.4, rack_for: 1.8, zoom_from: 1.25, zoom_to: 1.4, pan_x: 0.12, pan_y: -0.05, flow: 0.35 },
-            Shot { generator: .Voronoi, mode: .PhaseContrast, seconds: 4.0, seed: 37, focus_from: 0.15, focus_to: 0.85, rack_at: 0.5, rack_for: 3.0, zoom_from: 1.0, zoom_to: 1.08, roll: 0.08, flow: 0.4, scale: 0.9 },
+            Shot { generator: .Voronoi, mode: .Dic, seconds: 4.0, seed: 37, focus_from: 0.15, focus_to: 0.85, rack_at: 0.5, rack_for: 3.0, zoom_from: 1.0, zoom_to: 1.08, roll: 0.08, flow: 0.4, scale: 0.9 },
         ]
     }
 }

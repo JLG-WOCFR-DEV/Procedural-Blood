@@ -1,13 +1,17 @@
 namespace pblood.app
 
-test "scrub clamps and overrides map to modes" {
+test "scrub clamps and overrides map to modes and debug views" {
     let s = State { total: 100 }
     update(mut s, Msg.Step { n: -5 }, 0)
     assert s.frame == 0
     update(mut s, Msg.Seek { f: 250.0 }, 0)
     assert s.frame == 99
-    update(mut s, Msg.Mode { m: 3 }, 0)
-    assert overrides(s).mode == .Some(pblood.contract.Mode.DarkField)
+    update(mut s, Msg.Mode { m: 4 }, 0)
+    assert overrides(s).mode == .Some(pblood.contract.Mode.Dic)
+    update(mut s, Msg.Debug { d: 3 }, 0)
+    assert overrides(s).debug_view == .DepthCoc
+    update(mut s, Msg.DebugNext, 0)
+    assert overrides(s).debug_view == .Velocity
     update(mut s, Msg.Focus { d: 0.1 }, 0)
     assert overrides(s).focus is .Some(_)
     update(mut s, Msg.FocusAuto, 0)

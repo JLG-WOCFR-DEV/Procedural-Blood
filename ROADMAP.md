@@ -68,13 +68,13 @@ avec 18 tests verts et 0 avertissement `blood lint`. L'audit du code et des rend
   - `g3` (`rg16f`) : vélocité écran (px/frame)
 - [x] Fenêtre native Metal `pkg/ui` zero-copy (`blood_mac_set_external_texture`), scrub frame par frame, HUD temps GPU/RAM.
 - [x] Vérification de déterminisme (`render --verify` en ordre inverse + cross-process BLAKE3).
-- [ ] **Durcissement Phase 0 (M2)** :
-  - Unifier l'exécution sur **1 `MTLCommandBuffer`** + `MTLCounterSampleBuffer` (supprimer le stall synchrone inter-passes).
-  - Double-buffering / ring asynchrone pour le viewer et l'export.
-  - Modes de précision explicites : `--strict` (`MTLMathModeSafe`, défaut en export) vs `--fast` (`MTLMathModeFast` en preview).
-  - **Registre de générateurs & graphe de passes** extensible dans `pb_engine.m` (buffers génériques d'instances/segments/particules + allocation paresseuse du G-Buffer B et des textures ping-pong).
-  - Fichier de film déclaratif (`films/*.json`, `@derive(std.Json)`) + **hot-reload instantané** (`pkg/watch`) des films, shaders `.metal` et LUT `.cube`.
-  - Vues d'inspection G-Buffer dans le viewer (`F1` final, `F2` `g0` densité, `F3` `g1` normales/OPD, `F4` `g2` depth/CoC, `F5` `g3` vélocité, `F6` false-color / clipping).
+- [x] **Durcissement Phase 0 (M2)** :
+  - [x] Exécution unifiée sur **1 `MTLCommandBuffer`** + `MTLCounterSampleBuffer` (suppression du stall synchrone inter-passes).
+  - [x] Double-buffering / ring asynchrone pour l'export (`render_async` + `readback_rgb48_wait`).
+  - [x] Modes de précision explicites : `--strict` (`MTLMathModeSafe`, défaut partout) vs `--fast` (`MTLMathModeFast`).
+  - [x] Fichier de film déclaratif (`films/specimen_01.json`, `@derive(std.Json)`) + **hot-reload automatique** (shaders `.metal`, film `.json`, LUT `.cube`) sans fermer la fenêtre, avec swap atomique des pipelines.
+  - [x] Vues d'inspection G-Buffer dans le viewer (`F1` final, `F2` `g0` densité, `F3` `g1` normales/OPD, `F4` `g2` depth/CoC, `F5` `g3` vélocité, `F6` false-color / clipping).
+  - [ ] Registre dynamique multi-générateurs + allocation paresseuse du G-Buffer B et des textures ping-pong (M3/M4).
 
 **Critères de sortie Phase 0** :
 - Hot-reload shader/film < 150 ms sans fermer la fenêtre.
@@ -90,16 +90,13 @@ avec 18 tests verts et 0 avertissement `blood lint`. L'audit du code et des rend
 - [x] **Halation** douce quart-résolution, courbe filmique ACES, contraste, vignettage.
 - [x] **Grain Blue Noise déterministe** (tuile 64×64 void-and-cluster générée en Blood + offset R2 par frame).
 - [x] **LUT 3D 33³ pétrole/émeraude** construite avec `pkg/color`, exportée `.cube` et vérifiée par round-trip.
-- [ ] **Refonte optique v2 (qualité cinéma)** :
-  - **Pyramide multi-échelle partagée** (1/2, 1/4, 1/8, 1/16, filtre de Karis anti-firefly) alimentant :
-    - le passe-bas de contraste de phase (suppression totale des anneaux pointillés de la v1) ;
-    - le passe-haut DarkField + *soft highlight roll-off* HDR (fin des disques blancs brûlés) ;
-    - une halation multi-octave physiquement crédible (halo court intense + voile rouge-orange large).
-  - **DoF bi-champ (*near* / *far*) demi-résolution** : séparation avant-plan/arrière-plan, vrai débordement des objets flous au premier plan, bokeh « œil de chat » (*cat-eye* optique en bord de champ) et nombre de taps adaptatif 1080p/4K.
-  - **Modes microscopie avancés** : **DIC (Nomarski)** (relief directionnel par cisaillement d'OPD) et **éclairage oblique**.
-  - **Flou de mouvement vectoriel** exploitant `g3` (vélocité) + cumul multi-sous-frames optionnel (`timeline.ShutterKernel`).
-  - **Aberration chromatique radiale** subtile (dispersion latérale R/G/B) et **LUT `.cube` par plan** avec crossfade fluide entre deux LUTs.
-  - **Incrustations scientifiques & films de lancement** (`pkg/svg` / overlay SDF) : barre d'échelle (`10 µm`), réticule de mise au point, métadonnées spécimen et cartons titre/fin optionnels, composités après ou avant le grain pellicule.
+- [~] **Refonte optique v2 (qualité cinéma)** :
+  - [x] **Pyramide multi-échelle partagée** (`opd_down` + blur séparable 1/4, Karis anti-firefly, halation 2 octaves 1/4 + 1/8) : suppression totale des anneaux pointillés en Phase Contrast et *soft highlight roll-off* HDR en Dark Field.
+  - [x] **DoF bi-champ (*near* / *far*) demi-résolution** avec débordement avant-plan, bokeh « œil de chat » (*cat-eye*) en bord de champ et boucle partagée 28 taps.
+  - [x] **Mode DIC (Nomarski)** (cisaillement directionnel d'OPD) ; éclairage oblique à venir.
+  - [x] **Flou de mouvement vectoriel** exploitant `g3` (vélocité).
+  - [x] **Aberration chromatique radiale** subtile et chargement de **LUT `.cube` externe** (`--lut` / champ `lut` du film JSON).
+  - [ ] Crossfade entre deux LUTs sur les coupes et **incrustations scientifiques / titres** (`pkg/svg` : barre `10 µm`, réticule, cartons de lancement).
 
 **Critères de sortie Phase 1** :
 - Chaîne optique complète (`optics + pyramid + dof + motion_blur + halation + finish`) **≤ 3,5 ms** en 1080p et **≤ 12 ms** en 4K sur M4.
@@ -113,9 +110,8 @@ Architecture en deux classes claires (ADN Houdini) pour garantir un scrub exact 
 - **Classe A — Paramétriques purs ($O(1)$ par frame)** : évalués directement à `t` sans état persistant (`Cells`, `Voronoi 3D`, `Vogel`, `Fern`).
 - **Classe B — Morphogenèse itérative déterministe** : pas fixe `dt`, **checkpoints déterministes tous les $K$ frames** stockés dans un cache LRU borné (`pkg/cache`, GPU textures ou états Blood), rejoués depuis le dernier checkpoint ≤ `frame` pour un scrub exact et un `--verify` bit-exact (`Laminar Curl`, `Venation / Physarum`).
 
-1. [~] **Cellules / membranes translucides** (Classe A)
-   - *Livré* : 4 plans de profondeur, membranes Fourier animées, dôme d'épaisseur, noyaux + stippling, cellules héros avec mitose ressort en Blood (`gen/cells.blood`).
-   - *À améliorer (v2)* : binning par tuiles 16×16 (**< 2 ms** en 1080p), distribution continue en profondeur (fin de l'effet « 4 couches plates »), membranes double paroi / organites internes et adhésion fluide entre cellules héros.
+1. [x] **Cellules / membranes translucides** (Classe A)
+   - *Livré (v2)* : binning spatial 16×16 en mémoire *threadgroup*, profondeur continue par cellule (fin des 4 tranches rigides), membranes double paroi (bicouche lipidique), noyaux + stippling, cellules héros avec mitose ressort en Blood (`gen/cells.blood`). **3,70 ms** en 1080p (`--fast`) / **6,17 ms** (`--strict`).
 2. [ ] **Flux laminaires et rubans** (Classe B)
    - Advection *curl noise* 2D/3D (champ à divergence nulle) + feedback ping-pong HDR (`rgba16f` double buffer) + traînées de particules / rubans filamenteux.
    - Checkpoints GPU toutes les 30 frames dans un cache LRU borné → scrub aléatoire exact et ré-exécution déterministe.
@@ -166,18 +162,17 @@ Architecture en deux classes claires (ADN Houdini) pour garantir un scrub exact 
 
 - [x] Boucle déterministe frame par frame → **PNG 16-bit** + `manifest.json` (BLAKE3 par frame) + `--verify`.
 - [x] Aperçu H.264 via FFmpeg externe.
-- [ ] **Pipeline d'export asynchrone (fin du goulot CPU)** :
-  - Double-buffering GPU : pendant que le GPU rend la frame `N+1`, le CPU lit le buffer de readback de la frame `N` et l'écrit dans le pipe/encodeur → cible **≥ 45–60 fps** en 1080p, **≥ 15–20 fps** en 4K.
-- [ ] **Pipe FFmpeg natif depuis Blood** (`std.sys.spawn_io`, flux `rawvideo rgb48le` / `rgba64le`) :
-  - **ProRes 4444** (`prores_ks`, 12-bit, alpha optionnel) prêt pour DaVinci Resolve.
-  - **HEVC 10-bit / H.264** (accélération matérielle `hevc_videotoolbox` / `h264_videotoolbox` pour previews ultra-rapides, et `libx265`/`libx264` déterministe pour masters web).
-  - Muxing automatique de la piste audio (`-i audio.wav`) et des métadonnées colorimétriques (`bt709` / `smpte432` P3).
+- [x] **Pipeline d'export asynchrone (fin du goulot CPU)** : double-buffering GPU (`render_async` + `readback_rgb48_wait`) → **71,3 fps** en ProRes 4444 1080p60 et **79,8 fps** en HEVC 10-bit.
+- [x] **Pipe FFmpeg natif depuis Blood** (`std.sys.spawn_io`, flux `rawvideo rgb48le`) :
+  - **ProRes 4444 12-bit** matériel (`prores_videotoolbox`, `-profile:v 4`, `yuv444p12le`) prêt pour DaVinci Resolve.
+  - **HEVC 10-bit** matériel (`hevc_videotoolbox`, `Main 10`) et **H.264** (`libx264 -crf 14`).
+  - Métadonnées colorimétriques `bt709` intégrées ; muxing audio à venir en Phase 3/4B.
 - [ ] **Sorties archival / compositing** :
   - `pkg/ffv1` sans perte RGB48/RGBA64 → `.mkv`.
-  - Séquence **OpenEXR 16-bit half-float linéaire** (ou PNG16/TIFF16) pour compositing HDR externe, avec export optionnel des passes AOV (`g0..g3`, depth, velocity).
-- [ ] **Workflow Proxy → Master & reprise sur incident** :
-  - `--preset proxy` (720p30 rapide), `--preset review` (1080p60 H.264 + contact sheet auto), `--preset master` (4K60 ProRes 4444 + manifeste BLAKE3 + `--strict`).
-  - Reprise sur interruption (`--resume`) sur les exports séquences longues.
+  - Séquence **OpenEXR 16-bit half-float linéaire** (ou PNG16/TIFF16) + export optionnel des passes AOV (`g0..g3`).
+- [~] **Workflow Proxy → Master & reprise sur incident** :
+  - [x] `--preset proxy` (720p H.264 `--fast`), `--preset review` (1080p H.264 `--strict`), `--preset master` (4K ProRes 4444 `--strict --verify`).
+  - [ ] Reprise sur interruption (`--resume`) sur les exports séquences longues.
 
 **Critères de sortie Phase 4** :
 - Export 1080p60 12 s (720 frames) en ProRes 4444 **< 18 s** (vs 60,8 s en PNG16 aujourd'hui) sans fichiers intermédiaires sur disque.
@@ -216,7 +211,7 @@ Plutôt que d'exécuter les phases strictement en cascade (ce qui retarderait le
 | Jalon | Contenu livré | Effet levier |
 |---|---|---|
 | **M1 (fait)** | Socle déterministe, optique v1, Cellules v1 + Voronoi 2.5D, viewer, PNG16 | Preuve end-to-end sur M4 |
-| **M2 — Performance, Optique v2 & Export rapide** | 1 CB + `MTLCounterSampleBuffer`, `--strict` vs `--fast`, pyramide mip + DoF near/far + DIC, tile-culling `gen_cells`, pipe FFmpeg ProRes/H.264 double-bufférisé, `film.json` + `pkg/watch` hot-reload, vues debug G-Buffer | Divise par ~3 le temps GPU et le temps d'export ; débloque une boucle d'itération instantanée |
+| **M2 (fait)** | 1 CB + `MTLCounterSampleBuffer`, `--strict`/`--fast`, pyramide OPD/halation + DoF near/far + cat-eye + DIC + `g3` motion blur + chrom_ab, tile-culling `gen_cells`, pipe FFmpeg ProRes 4444 / HEVC 10-bit / H.264 double-bufférisé, `film.json` + hot-reload live + vues debug G-Buffer | **113,7 fps** GPU 1080p (`--fast`), **87,0 fps** (`--strict`), ProRes 4444 720 frames en **10,1 s** (6× plus rapide, 0 temp PNG) |
 | **M3 — Simulations & 6 générateurs** | Flux laminaires (*curl noise* + ping-pong + cache checkpoints LRU), Voronoi 3D volumétrique, Vogel phyllotaxie, Fougère clothoïde + trichomes, Nervation *Space Colonization* + *Physarum* | Palette organique complète (6/6 générateurs), tous testés `--verify` |
 | **M4 — Langage filmique & Audio** | Transitions G-Buffer A/B (4 types), champs façon Cavalry, flou de mouvement `g3`, audio FFT déterministe, incrustations scientifiques `pkg/svg` + LUT par plan | Permet de monter de vrais films de lancement complets |
 | **M5 — Agent-Native (MCP) & Mastering** | Serveur `pblood mcp` (`pkg/mcp.stdio`), export EXR/FFV1/AOV, presets `proxy`/`review`/`master`, film vitrine 4K60 complet (`launch_01`) | Pilotage complet par agent + qualité studio |
@@ -226,7 +221,18 @@ Plutôt que d'exécuter les phases strictement en cascade (ce qui retarderait le
 
 ## 5. Budgets de performance & mesures (Mac mini M4, macOS, Metal)
 
-### Mesures réelles — Jalon M1 (baseline)
+### Mesures réelles — Jalon M2 (Mac mini M4, macOS, Blood 0.0.26, Metal)
+| Mesure | 1080p (`--strict` / `Safe`) | 1080p (`--fast`) | 4K UHD (`--strict`) |
+|---|---|---|---|
+| Binaire `pblood` (fenêtre + moteur + export) | **2,4 Mo** (frameworks système uniquement) | — | — |
+| GPU total film entier (p50 / p95) | **10,19 / 13,72 ms** (gen 6,65 · optics 1,20 · dof/mb 1,55 · hal 0,26 · finish 0,55) | **8,00 / 10,35 ms** (gen 3,70 · optics 1,26 · dof/mb 1,24 · hal 0,26 · finish 0,55) | **44,73 / 50,95 ms** (gen 25,88 · optics 6,21 · dof/mb 7,41 · hal 1,37 · finish 2,72) |
+| Débit synchrone (CPU + GPU) | **87,0 fps** | **113,7 fps** | **18,3 fps** (24,6 fps `--fast`) |
+| Export 720 frames ProRes 4444 12-bit HW | **10,10 s** (**71,3 fps**), 954 Mo, RSS 68 MiB | — | ~39,5 s (**18,25 fps** mesuré sur 60 f), RSS 199 MiB |
+| Export 720 frames HEVC 10-bit HW (`Main 10`) | **9,02 s** (**79,8 fps**), 58 Mo, RSS 69 MiB | — | — |
+| Export 720 frames H.264 (`libx264 crf 14`) | **28,37 s** (**25,4 fps**), 168 Mo, RSS 69 MiB | — | — |
+| Déterminisme (`--strict --verify`) | **60/60 frames** bit-exact (ordre inverse, `MTLMathModeSafe`) | — | — |
+
+### Mesures réelles — Jalon M1 (baseline historique)
 | Mesure | 1080p | 4K UHD |
 |---|---|---|
 | Binaire `pblood` (fenêtre + moteur + export) | **2,0 Mo** (2 007 827 o), frameworks système uniquement | — |

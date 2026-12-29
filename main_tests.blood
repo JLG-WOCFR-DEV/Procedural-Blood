@@ -1,13 +1,23 @@
 namespace pblood
 
-test "parse render args" {
-    let a = parse_args(["render", "--from", "10", "--to", "20", "--size", "1280x720", "--verify"])?
-    assert a.cmd == "render" && a.first == 10 && a.last == 20 && a.width == 1280 && a.height == 720 && a.verify
+test "parse render args with format, film, and fast mode" {
+    let a = parse_args(["render", "--from", "10", "--to", "20", "--size", "1280x720", "--format", "prores", "--film", "films/specimen_01.json", "--fast", "--verify"])?
+    assert a.cmd == "render" && a.first == 10 && a.last == 20 && a.width == 1280 && a.height == 720
+    assert a.format == .ProRes && a.film == "films/specimen_01.json" && !a.strict && a.verify
 }
 
-test "default is the viewer and bad flags are refused" {
+test "presets set expected resolution, codec, and precision" {
+    let m = parse_args(["render", "--preset", "master"])?
+    assert m.width == 3840 && m.height == 2160 && m.format == .ProRes && m.strict && m.verify
+    let p = parse_args(["render", "--preset", "proxy"])?
+    assert p.width == 1280 && p.height == 720 && p.format == .H264 && !p.strict
+}
+
+test "default is strict viewer and bad flags are refused" {
     let a = parse_args([])?
-    assert a.cmd == "view" && a.width == 1920
+    assert a.cmd == "view" && a.width == 1920 && a.strict
     let bad = try parse_args(["render", "--size", "12"])
     assert bad.is_err()
+    let bad_fmt = try parse_args(["render", "--format", "avi"])
+    assert bad_fmt.is_err()
 }

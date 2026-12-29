@@ -1,10 +1,12 @@
 /// Procedural-Blood CLI.
 ///
-///   pblood [view] [--size WxH] [--frame N]          interactive Metal window (scrub, HUD)
-///   pblood render [--from A] [--to B] [--size WxH] [--out DIR] [--verify]
-///   pblood bench [--size WxH] [--frames N]         GPU timings per pass, RAM
-///   pblood header [--out PATH]                     write the generated MSL contract header
-///   pblood lut [--out PATH]                        write the petrol / emerald LUT as .cube
+///   pblood [view] [--film PATH] [--lut PATH] [--size WxH] [--frame N] [--fast] [--debug 0..5]
+///   pblood render [--film PATH] [--lut PATH] [--from A] [--to B] [--size WxH]
+///                 [--format png16|prores|hevc|h264] [--preset proxy|review|master]
+///                 [--out PATH] [--strict|--fast] [--verify]
+///   pblood bench  [--film PATH] [--size WxH] [--frames N] [--from A] [--to B] [--strict|--fast]
+///   pblood header [--out PATH]                     write generated MSL contract header
+///   pblood lut    [--out PATH]                     write default petrol/emerald LUT as .cube
 namespace pblood
 
 pub struct Args {
@@ -16,7 +18,12 @@ pub struct Args {
     pub frames: u64 = 240
     pub frame: u64 = 0
     pub out: str = ""
+    pub film: str = ""
+    pub lut: str = ""
+    pub format: pblood.export.Format = .Png16
+    pub strict: bool = true
     pub verify: bool = false
+    pub debug_view: u32 = 0
     pub quit_after: u64 = 0
 }
 
@@ -34,6 +41,18 @@ priv fn num(v: str, flag: str) -> u64 fails { Usage } {
     std.num.parse_u64(v) catch { _ => fail Usage { msg: "$flag expects a number, got $v" } }
 }
 
+priv fn apply_preset(v: str, mut a: Args) fails { Usage } {
+    if v == "proxy" {
+        a.width = 1280; a.height = 720; a.format = .H264; a.strict = false
+    } else if v == "review" {
+        a.width = 1920; a.height = 1080; a.format = .H264; a.strict = true
+    } else if v == "master" {
+        a.width = 3840; a.height = 2160; a.format = .ProRes; a.strict = true; a.verify = true
+    } else {
+        fail Usage { msg: "unknown --preset '$v' (expected proxy|review|master)" }
+    }
+}
+
 pub fn parse_args(argv: [str]) -> Args fails { Usage } {
     let a = Args {}
     let i: u64 = 0
@@ -45,6 +64,8 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         let f = argv[i].clone()
         let v = if i + 1 < argv.len() { argv[i + 1].clone() } else { "" }
         if f == "--verify" { a.verify = true; i += 1; continue }
+        if f == "--strict" { a.strict = true; i += 1; continue }
+        if f == "--fast" { a.strict = false; i += 1; continue }
         if v.is_empty() { fail Usage { msg: "$f needs a value" } }
         if f == "--size" { parse_size(v, mut a)? }
         else if f == "--from" { a.first = num(v, f)? }
@@ -52,6 +73,13 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else if f == "--frames" { a.frames = num(v, f)? }
         else if f == "--frame" { a.frame = num(v, f)? }
         else if f == "--out" { a.out = v }
+        else if f == "--film" { a.film = v }
+        else if f == "--lut" { a.lut = v }
+        else if f == "--format" {
+            a.format = pblood.export.Format.parse(v) ?? fail Usage { msg: "unknown --format '$v' (expected png16|prores|hevc|h264)" }
+        }
+        else if f == "--preset" { apply_preset(v, mut a)? }
+        else if f == "--debug" { a.debug_view = num(v, f)?.to_u32() }
         else if f == "--quit-after" { a.quit_after = num(v, f)? }
         else { fail Usage { msg: "unknown flag $f" } }
         i += 2
@@ -60,6 +88,21 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
 }
 
 priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$s\n")) ?? () }
+
+priv fn load_film(a: Args) -> pblood.shots.Film needs { std.sys.Fs } fails { pblood.shots.SpecError, std.sys.IoError, std.Malformed } {
+    if a.film.is_empty() { pblood.shots.specimen_01() }
+    else { pblood.shots.load_film_file(a.film)? }
+}
+
+priv fn open_for_film(a: Args, film: pblood.shots.Film) -> (pblood.engine.Engine, u64) needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, color.CurveError, color.CubeError, std.sys.IoError, std.Malformed } {
+    let e = pblood.assets.open_engine(a.width, a.height, a.strict)?
+    let lut_path = if !a.lut.is_empty() { a.lut.clone() } else { film.lut.clone() }
+    let lut_size = pblood.assets.LUT_SIZE
+    if !lut_path.is_empty() {
+        lut_size = pblood.assets.load_cube_lut(e, lut_path)?
+    }
+    (e, lut_size)
+}
 
 priv fn cmd_header(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let path = if a.out.is_empty() { "shaders/generated/contract.h" } else { a.out.clone() }
@@ -76,47 +119,72 @@ priv fn cmd_lut(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoE
     say("wrote $path (${n}^3)")
 }
 
-priv fn print_report(label: str, rep: pblood.export.Report, e: pblood.engine.Engine) needs { std.sys.Stdio, pblood.engine.Native } {
-    say("$label: ${rep.frames} frames ${e.width}x${e.height}, wall ${pblood.stats.f2(rep.wall_ms)} ms")
+priv fn cmd_film(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let path = if a.out.is_empty() { "films/specimen_01.json" } else { a.out.clone() }
+    let f = pblood.shots.specimen_01()
+    std.sys.write_text(path, pblood.shots.encode_film(f))?
+    say("wrote $path (${f.shots.len()} shots, ${f.total_frames()} frames)")
+}
+
+priv fn print_report(label: str, rep: pblood.export.Report, e: pblood.engine.Engine, enc_label: str) needs { std.sys.Stdio, pblood.engine.Native } {
+    let prec = if e.strict { "strict/Safe" } else { "fast" }
+    say("$label: ${rep.frames} frames ${e.width}x${e.height} ($prec), wall ${pblood.stats.f2(rep.wall_ms)} ms (${pblood.stats.f2(rep.frames.to_f32() * 1000.0 / std.num.max(rep.wall_ms, 0.01))} fps)")
     say("${pblood.export.summary("  gpu total  ", rep.gpu_ms)}  mean ${pblood.stats.f2(pblood.stats.mean(rep.gpu_ms))} ms")
     say(pblood.export.summary("  gen        ", rep.gen_ms))
     say(pblood.export.summary("  optics     ", rep.optics_ms))
-    say(pblood.export.summary("  dof/bokeh  ", rep.dof_ms))
+    say(pblood.export.summary("  dof/mb     ", rep.dof_ms))
     say(pblood.export.summary("  halation   ", rep.hal_ms))
     say(pblood.export.summary("  finish     ", rep.finish_ms))
-    say(pblood.export.summary("  readback   ", rep.readback_ms))
-    say(pblood.export.summary("  png16 enc  ", rep.encode_ms))
+    if rep.readback_ms.len() > 0 { say(pblood.export.summary("  readback   ", rep.readback_ms)) }
+    if rep.encode_ms.len() > 0 { say(pblood.export.summary("  $enc_label", rep.encode_ms)) }
     say("  rss ${pblood.stats.mib(pblood.engine.Native.rss())} MiB, footprint ${pblood.stats.mib(pblood.engine.Native.footprint())} MiB, gpu alloc ${pblood.stats.mib(pblood.engine.Native.gpu_allocated(e.handle))} MiB")
 }
 
-priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.engine.EngineError, color.CurveError, image.Error, std.sys.IoError } {
-    let film = pblood.shots.specimen_01()
-    let e = pblood.assets.open_engine(a.width, a.height)?
+priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, image.Error, std.sys.IoError, std.Malformed } {
+    let film = load_film(a)?
+    let (e, lut_size) = open_for_film(a, film)?
     defer e.close()
     let last = std.num.min(a.last, film.total_frames() - 1)
-    let dir = if a.out.is_empty() { "out/${film.name}" } else { a.out.clone() }
-    let o = pblood.export.Options { first: a.first, last, width: a.width, height: a.height, dir: dir.clone(), verify: a.verify }
-    let rep = pblood.export.run(e, film, o)?
-    print_report("render", rep, e)
-    say("  wrote ${rep.frames} PNG16 to $dir (${pblood.stats.mib(rep.bytes)} MiB) + manifest.json")
+    let out = if !a.out.is_empty() {
+        a.out.clone()
+    } else if a.format == .Png16 {
+        "out/${film.name}"
+    } else {
+        "out/${film.name}_${a.width}x${a.height}_${a.format.label()}${a.format.ext()}"
+    }
+    let o = pblood.export.Options {
+        first: a.first, last, width: a.width, height: a.height,
+        dir: out.clone(), format: a.format, lut_size, verify: a.verify,
+    }
+    let rep = if a.format == .Png16 {
+        pblood.export.run(e, film, o)?
+    } else {
+        pblood.export.run_ffmpeg(e, film, o)?
+    }
+    let enc_label = if a.format == .Png16 { "png16 enc  " } else { "pipe write " }
+    print_report("render(${a.format.label()})", rep, e, enc_label)
+    if a.format == .Png16 {
+        say("  wrote ${rep.frames} PNG16 to $out (${pblood.stats.mib(rep.bytes)} MiB) + manifest.json")
+    } else {
+        say("  wrote $out (${pblood.stats.mib(rep.bytes)} MiB)")
+    }
     if a.verify {
         if rep.mismatches == 0 { say("  determinism: OK (reverse-order re-render is byte-identical)") }
         else { say("  determinism: FAILED (${rep.mismatches} frames differ)") }
     }
 }
 
-priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Stdio } fails { pblood.engine.EngineError, color.CurveError } {
-    let film = pblood.shots.specimen_01()
-    let e = pblood.assets.open_engine(a.width, a.height)?
+priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.shots.SpecError, color.CurveError, color.CubeError, std.sys.IoError, std.Malformed } {
+    let film = load_film(a)?
+    let (e, lut_size) = open_for_film(a, film)?
     defer e.close()
     let rep = pblood.export.Report {}
     let t0 = std.perf.now_ns()
     let last = std.num.min(a.last, film.total_frames() - 1)
     let span = last + 1 - std.num.min(a.first, last)
-    // spread the frames over [from, to] so every shot / generator in range is measured
     for i in 0..a.frames {
         let f = a.first + (i * span) / a.frames
-        let inp = pblood.shots.compose(film, f, e.width, e.height, pblood.assets.LUT_SIZE, pblood.assets.NOISE_SIZE, pblood.shots.Overrides {})
+        let inp = pblood.shots.compose(film, f, e.width, e.height, lut_size, pblood.assets.NOISE_SIZE, pblood.shots.Overrides { debug_view: pblood.contract.DebugView.from_id(a.debug_view) })
         let _ = pblood.engine.Native.render(e.handle, inp.u, inp.cells)
         let tm = e.timings()
         rep.gpu_ms.push(tm.gpu_total)
@@ -128,11 +196,10 @@ priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Stdio } fails {
         rep.frames += 1
     }
     rep.wall_ms = (std.perf.now_ns() - t0).to_f32() / 1000000.0
-    print_report("bench", rep, e)
-    say("  throughput ${pblood.stats.f2(rep.frames.to_f32() * 1000.0 / rep.wall_ms)} frames/s (synchronous, incl. CPU compose)")
+    print_report("bench", rep, e, "encode     ")
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let argv = std.os.args()
     let a = parse_args(argv) catch {
         Usage { msg } => { say("pblood: $msg"); return 2 }
@@ -141,15 +208,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         try {
             if a.cmd == "header" { cmd_header(a)? }
             else if a.cmd == "lut" { cmd_lut(a)? }
+            else if a.cmd == "film" { cmd_film(a)? }
             else if a.cmd == "render" { cmd_render(a)? }
             else if a.cmd == "bench" { cmd_bench(a)? }
-            else if a.cmd == "view" { return pblood.app.run(a.width, a.height, a.frame, a.quit_after) }
+            else if a.cmd == "view" { return pblood.app.run(a.width, a.height, a.frame, a.quit_after, a.strict, a.film, a.lut, a.debug_view) }
             else { say("pblood: unknown command ${a.cmd}"); return 2 }
             0
         } catch {
             pblood.engine.EngineError { msg } => { say("pblood: engine: $msg"); 1 },
+            pblood.shots.SpecError { msg } => { say("pblood: film: $msg"); 1 },
+            pblood.export.ExportError { msg } => { say("pblood: export: $msg"); 1 },
             color.CurveError { kind, index } => { say("pblood: curve ${kind} $index"); 1 },
+            color.CubeError { line, kind } => { say("pblood: cube line $line: $kind"); 1 },
             std.sys.IoError { path, kind } => { say("pblood: io $kind $path"); 1 },
+            std.Malformed { .. } => { say("pblood: invalid UTF-8 input"); 1 },
             e => { say("pblood: image: $e"); 1 },
         }
     }

@@ -1,16 +1,33 @@
-/// Procedural assets the engine needs before the first frame: the 3D LUT and the blue-noise tile.
+/// Procedural assets the engine needs before the first frame: the 3D LUT (built-in or `.cube`)
+/// and the blue-noise tile.
 namespace pblood.assets
 
 pub const LUT_SIZE: u64 = 33
 pub const NOISE_SIZE: u64 = 64
 pub const NOISE_SEED: u32 = 0x5eed
 
-/// Opens the engine and uploads the look LUT and blue noise.
-pub fn open_engine(w: u64, h: u64) -> pblood.engine.Engine needs { pblood.engine.Native } fails { pblood.engine.EngineError, color.CurveError } {
-    let e = pblood.engine.Engine.open(w, h, "")?
+/// Opens the engine and uploads the default petrol/emerald LUT and blue noise.
+pub fn open_engine(w: u64, h: u64, strict: bool) -> pblood.engine.Engine needs { pblood.engine.Native } fails { pblood.engine.EngineError, color.CurveError } {
+    let e = pblood.engine.Engine.open(w, h, "", strict)?
     let lut = pblood.lut.build(LUT_SIZE, 0.08)?
     if pblood.engine.Native.set_lut(e.handle, lut, LUT_SIZE) == 0 { fail pblood.engine.EngineError { msg: "LUT upload failed" } }
     let bn = pblood.bluenoise.generate(NOISE_SIZE, NOISE_SEED)
     if pblood.engine.Native.set_blue_noise(e.handle, bn, NOISE_SIZE) == 0 { fail pblood.engine.EngineError { msg: "blue noise upload failed" } }
     e
+}
+
+/// Loads an Adobe/Resolve `.cube` 3D LUT file via `pkg/color` and uploads it to the engine.
+pub fn load_cube_lut(e: pblood.engine.Engine, path: str) -> u64 needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError } {
+    let text = std.sys.Fs.read_text(path)?
+    let (n, _dmin, _dmax, table) = color.CubeLut.parse_3d(text, 128)?
+    let data: Vec<f32> = Vec.with_capacity(table.len() * 3)
+    for rgb in table {
+        data.push(rgb.r)
+        data.push(rgb.g)
+        data.push(rgb.b)
+    }
+    if pblood.engine.Native.set_lut(e.handle, data, n) == 0 {
+        fail pblood.engine.EngineError { msg: "LUT upload failed for $path" }
+    }
+    n
 }

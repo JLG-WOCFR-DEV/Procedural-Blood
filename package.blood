@@ -1,17 +1,14 @@
 Package {
     name: "pblood"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "pblood.main"
-    
+
     deps: [
-        Dep { name: "gpu", source: .Blood }
-        Dep { name: "shader", source: .Blood }
         Dep { name: "timeline", source: .Blood }
         Dep { name: "motion", source: .Blood }
         Dep { name: "noise", source: .Blood }
         Dep { name: "color", source: .Blood }
         Dep { name: "image", source: .Blood }
-        Dep { name: "ffv1", source: .Blood }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "abi", source: .Blood }

@@ -10,19 +10,58 @@ pub enum Generator { Cells, Voronoi }
 pub fn Generator.id(g: Generator) -> u32 { match g { .Cells => 0, .Voronoi => 1 } }
 pub fn Generator.label(g: Generator) -> str { match g { .Cells => "cells", .Voronoi => "voronoi" } }
 pub fn Generator.from_id(id: u32) -> Generator { if id == 1 { .Voronoi } else { .Cells } }
+pub fn Generator.parse(s: str) -> Option<Generator> {
+    if s == "cells" { .Some(.Cells) }
+    else if s == "voronoi" { .Some(.Voronoi) }
+    else { .None }
+}
 
 /// Microscope illumination modes (`mode` in `FrameU`).
 @derive(Copy, Eq, Show)
-pub enum Mode { Brightfield, PhaseContrast, DarkField }
+pub enum Mode { Brightfield, PhaseContrast, DarkField, Dic }
 
-pub fn Mode.id(m: Mode) -> u32 { match m { .Brightfield => 0, .PhaseContrast => 1, .DarkField => 2 } }
-pub fn Mode.label(m: Mode) -> str { match m { .Brightfield => "brightfield", .PhaseContrast => "phase", .DarkField => "darkfield" } }
-pub fn Mode.from_id(id: u32) -> Mode { match id { 0 => .Brightfield, 2 => .DarkField, _ => .PhaseContrast } }
+pub fn Mode.id(m: Mode) -> u32 {
+    match m { .Brightfield => 0, .PhaseContrast => 1, .DarkField => 2, .Dic => 3 }
+}
+pub fn Mode.label(m: Mode) -> str {
+    match m { .Brightfield => "brightfield", .PhaseContrast => "phase", .DarkField => "darkfield", .Dic => "dic" }
+}
+pub fn Mode.from_id(id: u32) -> Mode {
+    match id { 0 => .Brightfield, 2 => .DarkField, 3 => .Dic, _ => .PhaseContrast }
+}
+pub fn Mode.parse(s: str) -> Option<Mode> {
+    if s == "brightfield" || s == "bright" { .Some(.Brightfield) }
+    else if s == "phase" || s == "phase_contrast" { .Some(.PhaseContrast) }
+    else if s == "darkfield" || s == "dark" { .Some(.DarkField) }
+    else if s == "dic" || s == "nomarski" { .Some(.Dic) }
+    else { .None }
+}
+
+/// Diagnostic visualization modes (`debug_view` in `FrameU`, keys F1..F6).
+@derive(Copy, Eq, Show)
+pub enum DebugView { Final, Density, NormalOpd, DepthCoc, Velocity, FalseColor }
+
+pub fn DebugView.id(d: DebugView) -> u32 {
+    match d { .Final => 0, .Density => 1, .NormalOpd => 2, .DepthCoc => 3, .Velocity => 4, .FalseColor => 5 }
+}
+pub fn DebugView.label(d: DebugView) -> str {
+    match d {
+        .Final => "final",
+        .Density => "g0:density",
+        .NormalOpd => "g1:normal/opd",
+        .DepthCoc => "g2:depth/coc",
+        .Velocity => "g3:velocity",
+        .FalseColor => "false-color",
+    }
+}
+pub fn DebugView.from_id(id: u32) -> DebugView {
+    match id { 1 => .Density, 2 => .NormalOpd, 3 => .DepthCoc, 4 => .Velocity, 5 => .FalseColor, _ => .Final }
+}
 
 /// Most hero cells a frame can carry (`cells` buffer capacity).
 pub const MAX_CELLS: u64 = 64
 
-/// Per-frame uniforms, bound at `buffer(0)` of every kernel.
+/// Per-frame uniforms (176 bytes, 16-byte aligned), bound at `buffer(0)` of every kernel.
 @repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
 pub struct FrameU {
     // resolution
@@ -73,6 +112,11 @@ pub struct FrameU {
     pub scale: f32
     pub wobble: f32
     pub flow: f32
+    // optics v2 & diagnostics
+    pub debug_view: u32
+    pub dic_angle: f32
+    pub chrom_ab: f32
+    pub motion_blur: f32
 }
 
 /// One hero cell produced by the Blood morphogenesis step (`buffer(1)`).
