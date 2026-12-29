@@ -55,7 +55,9 @@ pub fn windows(f: pblood.shots.Film) -> Vec<Window> {
         let n = f.clock().frames_for(f.shots[i].seconds)
         let tr = f.shots[i].transition
         let t = if i == 0 || tr.kind == .Cut { 0 } else { f.clock().frames_for(tr.seconds) }
-        if t > 0 { out.push(Window { name: "${i + 1} -> ${tr.kind.label()}", first: start + centred(t) }) }
+        // `transfer` renders neither shot around its middle: measure it while A is still there
+        let costly = if tr.kind == .Transfer { t * 2 / 5 } else { t }
+        if t > 0 { out.push(Window { name: "${i + 1} -> ${tr.kind.label()}", first: start + centred(costly) }) }
         out.push(Window { name: "${i + 1} ${f.shots[i].generator.label()}", first: start + t + centred(n - t) })
         start += n
     }

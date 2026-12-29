@@ -35,7 +35,7 @@ struct FrameU {
     float grain;
     float vignette;
     float lut_mix;
-    float lut_size;
+    uint hidden;
     float noise_size;
     float grain_size;
     float density;
@@ -102,7 +102,7 @@ static_assert(__builtin_offsetof(FrameU, contrast) == 116, "FrameU.contrast: off
 static_assert(__builtin_offsetof(FrameU, grain) == 120, "FrameU.grain: offset");
 static_assert(__builtin_offsetof(FrameU, vignette) == 124, "FrameU.vignette: offset");
 static_assert(__builtin_offsetof(FrameU, lut_mix) == 128, "FrameU.lut_mix: offset");
-static_assert(__builtin_offsetof(FrameU, lut_size) == 132, "FrameU.lut_size: offset");
+static_assert(__builtin_offsetof(FrameU, hidden) == 132, "FrameU.hidden: offset");
 static_assert(__builtin_offsetof(FrameU, noise_size) == 136, "FrameU.noise_size: offset");
 static_assert(__builtin_offsetof(FrameU, grain_size) == 140, "FrameU.grain_size: offset");
 static_assert(__builtin_offsetof(FrameU, density) == 144, "FrameU.density: offset");

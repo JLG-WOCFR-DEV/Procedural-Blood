@@ -120,6 +120,16 @@ pub fn TransitionKind.parse(s: str) -> Option<TransitionKind> {
     .None
 }
 
+/// Shots with no weight at all at progress `p`: bit 0 for A, bit 1 for B. The bounds are those of
+/// `gbuffer_blend`, where both weights are exactly zero past them.
+pub fn TransitionKind.hidden(k: TransitionKind, p: f32) -> u32 {
+    match k {
+        .FocusWhip => if p <= 0.42 { 2 } else if p >= 0.58 { 1 } else { 0 },
+        .Transfer => (if p >= 0.40 { 1 } else { 0 }) | (if p <= 0.60 { 2 } else { 0 }),
+        _ => 0,
+    }
+}
+
 /// Buffer capacities shared with Metal. Cells and segments hold two layers (shot A then shot B).
 pub const MAX_CELLS: u64 = 64
 pub const MAX_SEGS: u64 = 512
@@ -172,7 +182,8 @@ pub struct FrameU {
     pub grain: f32
     pub vignette: f32
     pub lut_mix: f32
-    pub lut_size: f32
+    /// Shots a transition hides entirely, which are not rendered: bit 0 for A, bit 1 for B.
+    pub hidden: u32
     pub noise_size: f32
     pub grain_size: f32
     // generator controls

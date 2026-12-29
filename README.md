@@ -36,6 +36,7 @@ blood build pblood.main -o build/pblood      # binary in build/
 ./build/pblood suite --out bench/mine.json --baseline bench/launch_01_1080p.json  # every generator and transition
 ./build/pblood bench --film films/specimen_01.json --size 1920x1080 --strict     # --strict (Safe) or --fast
 ./build/pblood bench --film films/specimen_01.json --size 3840x2160 --strict
+./build/pblood bench --shader my_variant.metal                                 # try a shader without rebuilding
 ./build/pblood header                                                            # writes shaders/ and native/generated/contract.h
 ./build/pblood lut                                                               # writes looks/petrol_emerald.cube
 ./build/pblood lut --look amber                                                  # writes looks/amber_sepia.cube

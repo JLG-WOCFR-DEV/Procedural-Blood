@@ -206,20 +206,29 @@ struct CellSample {
 // Outline of a cell: harmonics 2..5 of the angle, whose phases are constant per cell and frame
 struct Wobble { float4 c, s; };
 
+// What a cell's shading needs that is the same for all its pixels, in field units
+struct CellLens {
+    float w, inv_2w;       // edge softness: one pixel or the circle of confusion
+    float sharp;           // how much of the granules survives the defocus
+    float out_k, out_g;    // outer and inner lines of the membrane: exp(-k d^2) * g
+    float in_k, in_g;
+    float nuc_k;
+};
+
 struct TileCell {
-    float2 c;
-    float2 noff;
-    float R;
-    float nuc_r;
-    float depth;
-    float coc;
-    float w;
-    float phase;
-    float alpha;
+    float2 c, noff, gran;
+    float R, nuc_r, reach2, depth, alpha;
+    CellLens lens;
     Wobble wob;
-    float2 gran;
     int2 id;
     uint seed;
+};
+
+struct TileHero {
+    float2 c, ax, gran;
+    float R, sep, rl, k, nuc_r, nsep, reach2, depth, alpha;
+    CellLens lens;
+    Wobble wob;
 };
 
 inline Wobble wobble_of(uint h, float t) {
@@ -244,58 +253,87 @@ inline float wobble_at(Wobble w, float2 e) {
     return dot(float4(e2.y, e3.y, e4.y, e5.y), w.c) + dot(float4(e2.x, e3.x, e4.x, e5.x), w.s);
 }
 
-inline CellSample shade_cell(float d, float2 dp, float R, float nuc_d, float nuc_r, float w, float grain_mask, float coc) {
+inline float cell_blur(float coc, float pxf) { return pxf * sqrt(1.44 + coc * coc); }
+
+// Width of the membrane's two lines around a cell of radius `R`
+inline void membrane(thread CellLens &k, float R) {
+    float mw = max(R * 0.032, k.w * 0.5), w2 = k.w * k.w, out_s = mw * mw + w2, in_s = mw * mw * 1.4 + w2;
+    k.out_k = 1.0 / out_s;
+    k.out_g = mw * rsqrt(out_s);
+    k.in_k = 1.0 / in_s;
+    k.in_g = 0.35 * mw * rsqrt(in_s);
+}
+
+inline CellLens cell_lens(float R, float nuc_r, float w, float coc) {
+    CellLens k;
+    k.w = w;
+    k.inv_2w = 0.5 / w;
+    k.sharp = 1.0 / (1.0 + 0.35 * abs(coc));
+    k.nuc_k = 0.5 / max(w, nuc_r * 0.22);
+    membrane(k, R);
+    return k;
+}
+
+// Distance past the outline where nothing of a cell is left: exp(-3.5^2) is below half precision
+inline float cell_margin(CellLens k) { return 3.5 / sqrt(k.out_k); }
+
+// `d` and `nuc_d`: signed distances to the outline and the nucleus. `dp` over `R` places the pixel
+// on the dome; the inner line of the membrane lies at `in_d` from the outline.
+inline CellSample shade_cell(float d, float2 dp, float R, float in_d, float nuc_d, float grain_mask, CellLens k) {
     CellSample s;
-    float inside = clamp(0.5 - d / (2.0 * w), 0.0, 1.0);
-    float mw = max(R * 0.032, w * 0.5);
-    float memb_out = exp(-(d * d) / (mw * mw + w * w)) * (mw / sqrt(mw * mw + w * w));
-    float di = d + R * 0.085;
-    float memb_in = exp(-(di * di) / (mw * mw * 1.4 + w * w)) * (mw / sqrt(mw * mw * 1.4 + w * w)) * 0.35 * inside;
-    float memb = clamp(memb_out + memb_in, 0.0, 1.0);
-    float rr = clamp(length(dp) / max(R, 1e-5), 0.0, 1.0);
-    float dome = sqrt(max(1.0 - rr * rr, 0.0)) * inside;
-    float nuc = clamp(0.5 - nuc_d / (2.0 * max(w, nuc_r * 0.22)), 0.0, 1.0);
-    float sharp = 1.0 / (1.0 + 0.35 * abs(coc));
-    float gran = grain_mask * inside * sharp;
+    float inside = clamp(0.5 - d * k.inv_2w, 0.0, 1.0);
+    float memb = exp(-d * d * k.out_k) * k.out_g;
+    float dome = 0.0, nuc = 0.0, gran = 0.0;
+    float2 e = dp / max(R, 1e-5);
+    if (inside > 0.0) {
+        float di = d + in_d;
+        memb = min(memb + exp(-di * di * k.in_k) * k.in_g * inside, 1.0);
+        dome = sqrt(max(1.0 - dot(e, e), 0.0)) * inside;
+        nuc = clamp(0.5 - nuc_d * k.nuc_k, 0.0, 1.0);
+        gran = grain_mask * inside * k.sharp;
+    }
     s.tint_a.a = clamp(memb * 0.85 + inside * 0.10 + nuc * 0.30 + gran * 0.32, 0.0, 1.0);
-    float3 cyto = float3(0.55, 0.85, 0.70);
-    float3 nucl = float3(0.35, 0.55, 0.65);
-    s.tint_a.rgb = mix(mix(cyto, float3(0.9, 1.0, 0.95), memb), nucl, nuc * 0.8);
+    s.tint_a.rgb = mix(mix(float3(0.55, 0.85, 0.70), float3(0.9, 1.0, 0.95), memb), float3(0.35, 0.55, 0.65), nuc * 0.8);
     s.opd = dome * 0.55 + nuc * nuc * 0.32 + memb * 0.25 + gran * 0.10;
-    float2 g = (rr > 1e-3 && dome > 1e-3) ? (dp / max(R, 1e-5)) / max(dome, 0.15) : float2(0.0);
-    s.normal = normalize(float3(g * 0.8, 1.0));
+    // not normalised: only the topmost cell's normal is kept
+    s.normal = float3(dome > 1e-3 ? e * (0.8 / max(dome, 0.15)) : float2(0.0), 1.0);
     s.emission = gran * 0.22 + memb * 0.05;
     return s;
 }
 
-inline CellSample hero_cell(float2 p, CellInst c, constant FrameU &u) {
-    CellSample s;
-    s.tint_a = float4(0.0);
-    s.opd = 0.0;
-    s.normal = float3(0.0, 0.0, 1.0);
-    s.emission = 0.0;
-    float coc = coc_px(c.depth, u);
-    float w = sqrt(pow(px_field(u) * 1.2, 2.0) + pow(abs(coc) * px_field(u), 2.0));
-    float2 dp = p - float2(c.x, c.y);
-    float R = c.radius;
-    if (length(dp) > R * 2.4 + w * 4.0) return s;
-    float2 ax = float2(cos(c.axis), sin(c.axis));
-    float sep = c.split * R * 0.85;
-    float rl = R * (1.0 - 0.22 * c.split);
-    float wob = wobble_at(wobble_of(uint(c.phase * 1000.0) ^ u.seed, u.t * 1.2), dp / max(length(dp), 1e-6));
-    float d1 = length(dp - ax * sep) - rl;
-    float d2 = length(dp + ax * sep) - rl;
-    float k = R * 0.6 * (1.0 - c.split * 0.85);
-    float d = smin(d1, d2, k) + R * u.wobble * 0.08 * wob;
-    float nuc_r = R * 0.32 * c.nucleus * (1.0 - 0.25 * smoothstep(0.3, 0.7, c.split));
-    float nsep = sep * smoothstep(0.25, 0.6, c.split);
-    float nuc_d = min(length(dp - ax * nsep) - nuc_r, length(dp + ax * nsep) - nuc_r);
-    float2 gq = dp * (40.0 / R) + float2(sin(u.t * 0.8 + c.phase), cos(u.t * 0.7)) * 0.7;
-    float2 gid = floor(gq);
-    float2 gj = h22(int2(gid), u.seed ^ 0x5151u) * 0.6 + 0.2;
-    float gm = smoothstep(0.30, 0.10, length(gq - gid - gj)) * step(0.4, h2(int2(gid), u.seed ^ 0x6161u));
-    float2 dl = dp - ax * sign(dot(dp, ax)) * sep;
-    return shade_cell(d, dl, rl, nuc_d, nuc_r, w, gm, coc);
+inline TileHero hero_setup(CellInst c, constant FrameU &u, constant FieldInst *fields) {
+    TileHero h;
+    float R = c.radius, coc = coc_px(c.depth, u);
+    h.c = float2(c.x, c.y);
+    h.R = R;
+    h.ax = float2(cos(c.axis), sin(c.axis));
+    h.sep = c.split * R * 0.85;
+    h.rl = R * (1.0 - 0.22 * c.split);
+    h.k = R * 0.6 * (1.0 - c.split * 0.85);
+    h.nuc_r = R * 0.32 * c.nucleus * (1.0 - 0.25 * smoothstep(0.3, 0.7, c.split));
+    h.nsep = h.sep * smoothstep(0.25, 0.6, c.split);
+    h.gran = float2(sin(u.t * 0.8 + c.phase), cos(u.t * 0.7)) * 0.7;
+    h.depth = c.depth;
+    h.lens = cell_lens(h.rl, h.nuc_r, cell_blur(coc, px_field(u)), coc);
+    // the wobble moves the outline by 0.05 R at most, the blend of the two halves by k / 4
+    h.reach2 = pow(h.sep + h.rl + 0.25 * h.k + R * 0.05 * abs(u.wobble) + cell_margin(h.lens), 2.0);
+    h.wob = wobble_of(uint(c.phase * 1000.0) ^ u.seed, u.t * 1.2);
+    h.alpha = field_fx(fields, u, h.c).alpha;
+    return h;
+}
+
+inline CellSample hero_cell(float2 dp, threadgroup const TileHero &h, constant FrameU &u) {
+    float d1 = length(dp - h.ax * h.sep) - h.rl, d2 = length(dp + h.ax * h.sep) - h.rl;
+    float d = smin(d1, d2, h.k) + h.R * u.wobble * 0.08 * wobble_at(h.wob, dp / max(length(dp), 1e-6));
+    float nuc_d = 1.0, gm = 0.0;
+    if (d < h.lens.w) {
+        nuc_d = min(length(dp - h.ax * h.nsep), length(dp + h.ax * h.nsep)) - h.nuc_r;
+        float2 gq = dp * (40.0 / h.R) + h.gran;
+        float2 gid = floor(gq);
+        float2 gj = h22(int2(gid), u.seed ^ 0x5151u) * 0.6 + 0.2;
+        gm = smoothstep(0.30, 0.10, length(gq - gid - gj)) * step(0.4, h2(int2(gid), u.seed ^ 0x6161u));
+    }
+    return shade_cell(d, dp - h.ax * sign(dot(dp, h.ax)) * h.sep, h.rl, h.rl * 0.085, nuc_d, gm, h.lens);
 }
 
 kernel void gen_cells(constant FrameU &u [[buffer(0)]],
@@ -315,28 +353,25 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
 
     threadgroup TileCell tg_cell[LAYERS * 16];
     threadgroup atomic_uint tg_live[LAYERS];
-    threadgroup uint tg_hero_idx[64];
-    threadgroup uint tg_hero_n;
+    threadgroup TileHero tg_hero[32];
+    threadgroup atomic_uint tg_heroes;
 
     TileBox box = tile_box(tg_id, u);
     float2 pmin = box.lo;
     float2 pmax = box.hi;
     float pxf = px_field(u);
+    if (tid == 0u) atomic_store_explicit(&tg_heroes, 0u, memory_order_relaxed);
     if (tid < uint(LAYERS)) atomic_store_explicit(&tg_live[tid], 0u, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    if (tid == 0) {
-        uint hn = min(u.cell_count, 64u);
-        uint out_n = 0;
-        for (uint h = 0; h < hn; h++) {
-            CellInst c = cells[h];
-            float coc = coc_px(c.depth, u);
-            float w = sqrt(pow(pxf * 1.2, 2.0) + pow(abs(coc) * pxf, 2.0));
-            float reach = c.radius * 2.4 + w * 4.0;
-            float2 cl = clamp(float2(c.x, c.y), pmin, pmax);
-            if (length(float2(c.x, c.y) - cl) <= reach) tg_hero_idx[out_n++] = h;
+    // the hero cells of the shot, at most 32, sorted far to near: one per thread
+    if (tid < min(u.cell_count, 32u)) {
+        TileHero h = hero_setup(cells[tid], u, fields);
+        float2 away = h.c - clamp(h.c, pmin, pmax);
+        if (dot(away, away) <= h.reach2) {
+            tg_hero[tid] = h;
+            atomic_fetch_or_explicit(&tg_heroes, 1u << tid, memory_order_relaxed);
         }
-        tg_hero_n = out_n;
     }
 
     // 4 layers x 4x4 lattice cells around the tile, one per thread
@@ -367,19 +402,17 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
             float dj = (h2(id, lseed ^ 0x4242u) - 0.5) * 0.16;
             float depth = clamp(base_depths[l] + dj, 0.04, 0.98);
             float coc = coc_px(depth, u);
-            float w = sqrt(pow(pxf * 1.2, 2.0) + pow(abs(coc) * pxf, 2.0));
-            float mw = max(R * 0.037 / sc, w * 0.5);
-            float reach = R * (1.0 + 0.14 * abs(u.wobble)) + 5.0 * sc * sqrt(mw * mw + w * w);
-            float2 cl = clamp(c, qmin, qmax);
-            if (fx.size * fx.alpha > 0.02 && length(c - cl) <= reach) {
+            tc.nuc_r = R * (0.30 + 0.06 * sin(u.t * 0.3 + phase));
+            tc.lens = cell_lens(R * (1.0 + 0.14 * abs(u.wobble)) / sc, tc.nuc_r / sc, cell_blur(coc, pxf), coc);
+            // the outline stays within 14 % of R
+            float reach = R * (1.0 + 0.14 * abs(u.wobble)) + sc * cell_margin(tc.lens);
+            tc.reach2 = reach * reach;
+            float2 away = c - clamp(c, qmin, qmax);
+            if (fx.size * fx.alpha > 0.02 && dot(away, away) <= tc.reach2) {
                 tc.c = c;
                 tc.noff = 0.18 * R * float2(cos(phase), sin(phase));
                 tc.R = R;
-                tc.nuc_r = R * (0.30 + 0.06 * sin(u.t * 0.3 + phase));
                 tc.depth = depth;
-                tc.coc = coc;
-                tc.w = w;
-                tc.phase = phase;
                 tc.alpha = fx.alpha;
                 tc.wob = wobble_of(hash2u(id, lseed ^ 0x313u), u.t * 1.4);
                 tc.gran = float2(sin(u.t * 0.7 + phase), cos(u.t * 0.6 + phase)) * 0.6;
@@ -403,23 +436,25 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
     float dsum = 0.0, wsum = 0.0;
     float2 vel = float2(0.0);
 
-    uint hero = 0, hero_n = tg_hero_n;
-    for (int l = 0; l < LAYERS; l++) {
-        while (hero < hero_n && cells[tg_hero_idx[hero]].depth >= base_depths[l]) {
-            CellInst hc = cells[tg_hero_idx[hero]];
-            CellSample s = hero_cell(p, hc, u);
-            float ha = field_fx(fields, u, float2(hc.x, hc.y)).alpha;
-            s.opd *= ha;
-            float a = s.tint_a.a * ha;
+    uint heroes = atomic_load_explicit(&tg_heroes, memory_order_relaxed);
+    for (int l = 0; l <= LAYERS; l++) {
+        // heroes farther than this layer, then, after the last one, those that are left
+        for (; heroes != 0u; heroes &= heroes - 1u) {
+            threadgroup const TileHero &h = tg_hero[ctz(heroes)];
+            if (l < LAYERS && h.depth < base_depths[l]) break;
+            float2 dp = p - h.c;
+            if (dot(dp, dp) > h.reach2) continue;
+            CellSample s = hero_cell(dp, h, u);
+            float a = s.tint_a.a * h.alpha;
             tint = mix(tint, s.tint_a.rgb, a);
             alpha = alpha + a * (1.0 - alpha);
-            opd += s.opd;
+            opd += s.opd * h.alpha;
             emission += s.emission * a;
             if (a > 0.2) normal = s.normal;
-            dsum += hc.depth * a * 2.0;
+            dsum += h.depth * a * 2.0;
             wsum += a * 2.0;
-            hero++;
         }
+        if (l == LAYERS) break;
 
         float par = 1.0 - base_depths[l] * 0.6;
         float2 drift = float2(0.35, 0.12) * u.flow * u.t * par * (1.0 + 0.2 * float(l));
@@ -432,23 +467,24 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
         for (uint m = atomic_load_explicit(&tg_live[l], memory_order_relaxed); m != 0u; m &= m - 1u) {
             threadgroup const TileCell &tc = tg_cell[l * 16 + int(ctz(m))];
             float2 dp = q - tc.c;
-            float L = length(dp);
-            // the outline stays within 14 % of R; past 5 sigma the membrane is below 1e-10
-            float mw = max(tc.R * inv_sc * 0.037, tc.w * 0.5);
-            if ((L - tc.R * (1.0 + 0.14 * abs(u.wobble))) * inv_sc > 5.0 * sqrt(mw * mw + tc.w * tc.w)) continue;
+            float L2 = dot(dp, dp);
+            if (L2 > tc.reach2) continue;
+            float L = sqrt(L2);
             float wob = wobble_at(tc.wob, dp / max(L, 1e-6));
             float Rw = tc.R * (1.0 + u.wobble * 0.22 * wob);
             float d = (L - Rw) * inv_sc;
-            float nuc_d = (length(dp - tc.noff) - tc.nuc_r) * inv_sc;
-            float gm = 0.0;
-            if (d < tc.w) {
+            float nuc_d = 1.0, gm = 0.0;
+            if (d < tc.lens.w) {
+                nuc_d = (length(dp - tc.noff) - tc.nuc_r) * inv_sc;
                 float2 gq = dp * (34.0 / tc.R) + tc.gran;
                 float2 gid_g = floor(gq);
                 float2 gj = h22(int2(gid_g) + tc.id * 97, tc.seed ^ 0xabcu) * 0.6 + 0.2;
                 float gd = length(gq - gid_g - gj);
                 gm = smoothstep(0.32, 0.12, gd) * step(0.45, h2(int2(gid_g) + tc.id * 53, tc.seed ^ 0xdefu));
             }
-            CellSample s = shade_cell(d, dp * inv_sc, Rw * inv_sc, nuc_d, tc.nuc_r * inv_sc, tc.w, gm, tc.coc);
+            CellLens lens = tc.lens;
+            membrane(lens, Rw * inv_sc);
+            CellSample s = shade_cell(d, dp, Rw, Rw * inv_sc * 0.085, nuc_d, gm, lens);
             s.opd *= tc.alpha;
             float a = s.tint_a.a * tc.alpha;
             tint = mix(tint, s.tint_a.rgb, a);
@@ -465,26 +501,10 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
         vel += vfield * layer_a;
     }
 
-    while (hero < hero_n) {
-        CellInst hc = cells[tg_hero_idx[hero]];
-        CellSample s = hero_cell(p, hc, u);
-        float ha = field_fx(fields, u, float2(hc.x, hc.y)).alpha;
-        s.opd *= ha;
-        float a = s.tint_a.a * ha;
-        tint = mix(tint, s.tint_a.rgb, a);
-        alpha = alpha + a * (1.0 - alpha);
-        opd += s.opd;
-        emission += s.emission * a;
-        if (a > 0.2) normal = s.normal;
-        dsum += hc.depth * a * 2.0;
-        wsum += a * 2.0;
-        hero++;
-    }
-
     float depth = wsum > 1e-4 ? dsum / wsum : 1.0;
     float2 vpx = vel * u.cam_zoom * u.height * u.dt;
     g0.write(half4(half3(tint * alpha), half(alpha)), gid);
-    g1.write(half4(half3(normal), half(opd)), gid);
+    g1.write(half4(half3(normalize(normal)), half(opd)), gid);
     g2.write(half4(half(depth), half(coc_px(depth, u)), half(emission), half(0.0)), gid);
     g3.write(half4(half2(vpx), 0.0h, 0.0h), gid);
 }
@@ -1491,8 +1511,12 @@ kernel void gbuffer_blend(constant FrameU &u [[buffer(0)]],
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (gid.x >= uint(u.width) || gid.y >= uint(u.height)) return;
 
-    float4 A0 = float4(a0.read(gid)), A1 = float4(a1.read(gid)), A2 = float4(a2.read(gid));
-    float4 B0 = float4(b0.read(gid)), B1 = float4(b1.read(gid)), B2 = float4(b2.read(gid));
+    // A hidden shot was not rendered: what its G-buffer holds is meaningless
+    bool see_a = (u.hidden & 1u) == 0u, see_b = (u.hidden & 2u) == 0u;
+    float4 A0 = 0.0, A1 = 0.0, A2 = 0.0, B0 = 0.0, B1 = 0.0, B2 = 0.0;
+    half4 v = 0.0h;
+    if (see_a) { A0 = float4(a0.read(gid)); A1 = float4(a1.read(gid)); A2 = float4(a2.read(gid)); }
+    if (see_b) { B0 = float4(b0.read(gid)); B1 = float4(b1.read(gid)); B2 = float4(b2.read(gid)); }
     float2 q = (float2(gid) + 0.5 - 0.5 * res) * pxs;
     float p = u.trans_p, soft = u.trans_soft;
 
@@ -1512,7 +1536,8 @@ kernel void gbuffer_blend(constant FrameU &u [[buffer(0)]],
         m = smoothstep(0.42, 0.58, p);
     }
     if (u.trans_kind == 5u) {
-        // transfer: A dissolves into particles, B condenses from them
+        // transfer: A dissolves into particles, B condenses from them. `TransitionKind.hidden` in
+        // core/contract.blood knows when each is gone, here and for the whip above.
         wa = 1.0 - smoothstep(0.04, 0.40, p);
         wb = smoothstep(0.60, 0.96, p);
         m = smoothstep(0.35, 0.65, p);
@@ -1538,13 +1563,13 @@ kernel void gbuffer_blend(constant FrameU &u [[buffer(0)]],
         float pc = coc_px(c.depth, u);
         float w = pxs * sqrt(1.44 + pc * pc);
         float d = length(dp) - c.radius;
-        CellSample s = shade_cell(d, dp, c.radius, length(dp) - c.radius * 0.36, c.radius * 0.36, w, 0.0, pc);
+        CellSample s = shade_cell(d, dp, c.radius, c.radius * 0.085, length(dp) - c.radius * 0.36, 0.0, cell_lens(c.radius, c.radius * 0.36, w, pc));
         float a = s.tint_a.a * c.nucleus;
         g0.rgb = mix(g0.rgb, s.tint_a.rgb * a, a);
         g0.a = g0.a + a * (1.0 - g0.a);
         opd += s.opd * c.nucleus * 0.7;
         emission += (s.emission + 0.10 * clamp(0.5 - d / (2.0 * w), 0.0, 1.0)) * c.nucleus;
-        nrm = mix(nrm, s.normal, a);
+        nrm = mix(nrm, normalize(s.normal), a);
         depth = mix(depth, c.depth, a);
         coc = mix(coc, pc, a);
         surface = mix(surface, 0.1, a);
@@ -1556,7 +1581,9 @@ kernel void gbuffer_blend(constant FrameU &u [[buffer(0)]],
     a0.write(half4(g0), gid);
     a1.write(half4(half3(normalize(nrm)), half(opd)), gid);
     a2.write(half4(half(depth), half(coc), half(emission), half(surface)), gid);
-    vel.write(half4(a3.read(gid) * half(wa) + b3.read(gid) * half(wb)), gid);
+    if (see_a) v += a3.read(gid) * half(wa);
+    if (see_b) v += b3.read(gid) * half(wb);
+    vel.write(v, gid);
     mask.write(half4(half(m)), gid);
 }
 

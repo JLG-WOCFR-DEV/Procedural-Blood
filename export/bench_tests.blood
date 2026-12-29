@@ -17,6 +17,14 @@ test "one window per shot and per transition, clear of each other" {
     assert w[2].first >= 180 && w[2].first + FRAMES < 240
 }
 
+test "transfer is measured while a shot is still rendered" {
+    let f = pblood.shots.decode_film("{ \"shots\": [ { \"seconds\": 2.0 }, { \"generator\": \"vogel\", \"seconds\": 2.0, \"transition\": { \"kind\": \"transfer\", \"seconds\": 1.4 } } ] }")?
+    let w = windows(f)
+    for i in 0..FRAMES + 1 {
+        assert pblood.shots.compose(f, pblood.shots.Assets {}, w[1].first + i, 640, 360, pblood.shots.Overrides {}).u.hidden == 2
+    }
+}
+
 test "a baseline survives its JSON and only quiet regressions fail" {
     let base = parse(report(5.0, true).to_json())?
     assert base.items[0].work_ms == 5.0 && base.quiet

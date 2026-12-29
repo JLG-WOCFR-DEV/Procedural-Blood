@@ -128,3 +128,19 @@ test "mistakes in a film are named, not ignored" {
     assert refused("{ \"shots\": [{ \"audio\": [{ \"param\": \"exposure\", \"band\": \"treble\", \"amount\": 1.0 }] }] }")
     assert !refused("{ \"shots\": [{ \"generator\": \"cells\" }] }")
 }
+
+test "a shot the transition hides is not rendered, and only then" {
+    let whip = decode_film(two_shots("focus_whip"))?
+    let transfer = decode_film(two_shots("transfer"))?
+    for n in 120..180 {
+        let w = compose(whip, Assets {}, n, 640, 360, Overrides {}).u
+        // the whip shows A alone, then both, then B alone
+        assert w.hidden == (if w.trans_p <= 0.42 { 2 } else if w.trans_p >= 0.58 { 1 } else { 0 })
+        let x = compose(transfer, Assets {}, n, 640, 360, Overrides {}).u
+        assert (x.hidden & 1 == 1) == (x.trans_p >= 0.40) && (x.hidden & 2 == 2) == (x.trans_p <= 0.60)
+    }
+    // outside a transition, and in one that mixes everywhere, nothing is skipped
+    assert compose(transfer, Assets {}, 119, 640, 360, Overrides {}).u.hidden == 0
+    assert compose(transfer, Assets {}, 180, 640, 360, Overrides {}).u.hidden == 0
+    assert compose(decode_film(two_shots("noise"))?, Assets {}, 121, 640, 360, Overrides {}).u.hidden == 0
+}

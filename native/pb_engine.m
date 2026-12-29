@@ -851,13 +851,16 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     id<MTLCommandBuffer> cb = [e->queue commandBuffer];
 
     // Shot A: simulation replay if any, then generator -> g[0..3]
+    // A shot the transition hides is not rendered. Once gone, A never comes back; B's simulation
+    // keeps stepping, or its first visible frame would have to catch up.
+    bool see_a = (u.hidden & 1u) == 0u, see_b = (u.hidden & 2u) == 0u;
     id<MTLTexture> sim = nil;
-    if (is_simulated(u.gen_kind)) {
+    if (see_a && is_simulated(u.gen_kind)) {
         if (!(sim = advance_class_b(e, cb, &u, cslot, true))) return nil;
         u.sim_width = (float)e->sim_w;
         u.sim_height = (float)e->sim_h;
     }
-    {
+    if (see_a) {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_GEN, cslot);
         encode_generator(e, enc, &u, cslot, fields, sim, e->g);
         [enc endEncoding];
@@ -873,7 +876,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
             ub.sim_height = (float)e->sim_h;
         }
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_BLEND, cslot);
-        encode_generator(e, enc, &ub, cslot, fields, sim, e->gb);
+        if (see_b) encode_generator(e, enc, &ub, cslot, fields, sim, e->gb);
         [enc setComputePipelineState:e->p.gbuffer_blend];
         [enc setBytes:&u length:sizeof u atIndex:0];
         [enc setBuffer:e->parts[cslot] offset:0 atIndex:1];

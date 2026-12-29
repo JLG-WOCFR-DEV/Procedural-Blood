@@ -8,6 +8,7 @@
 ///                 [--progress]                   one `progress N/M` line per second on stderr
 ///                 [--resume]                     png16, exr: keep the frames already finished
 ///   pblood bench  [--film PATH] [--size WxH] [--frames N] [--from A] [--to B] [--strict|--fast]
+///                 [--shader PATH]                try another shader source without rebuilding
 ///   pblood suite  [--film PATH] [--size WxH] [--out PATH] [--baseline PATH]
 ///                                                  every generator and transition, as JSON
 ///   pblood mcp                                     serve the film tools to an agent, on stdio
@@ -31,6 +32,7 @@ pub struct Args {
     pub lut: str = ""
     pub look: str = "petrol"
     pub baseline: str = ""
+    pub shader: str = ""
     pub format: pblood.export.Format = .Png16
     pub strict: bool = true
     pub verify: bool = false
@@ -93,6 +95,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else if f == "--film" { a.film = v }
         else if f == "--lut" { a.lut = v }
         else if f == "--baseline" { a.baseline = v }
+        else if f == "--shader" { a.shader = v }
         else if f == "--look" { a.look = v }
         else if f == "--format" {
             a.format = pblood.export.Format.parse(v) ?? fail Usage { msg: "unknown --format '$v' (expected png16|exr|ffv1|prores|hevc|h264)" }
@@ -103,6 +106,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else { fail Usage { msg: "unknown flag $f" } }
         i += 2
     }
+    if !a.shader.is_empty() && a.cmd != "bench" { fail Usage { msg: "--shader is for bench only" } }
     if a.passes && a.format != .Exr { fail Usage { msg: "--passes needs --format exr" } }
     if a.resume && !a.format.sequence() { fail Usage { msg: "--resume needs --format png16 or exr: a video file cannot be continued" } }
     a
@@ -238,6 +242,7 @@ priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Std
     let film = load_film(a)?
     let (e, ready) = open_for_film(a, mut film)?
     defer e.close()
+    if !a.shader.is_empty() { e.reload(std.sys.Fs.read_text(a.shader)?)? }
     let rep = pblood.export.Report {}
     let t0 = std.perf.now_ns()
     let last = std.num.min(a.last, film.total_frames() - 1)

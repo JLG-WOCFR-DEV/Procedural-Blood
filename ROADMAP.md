@@ -13,7 +13,7 @@ partie, le manque est écrit. `[ ]` : à faire. Une cible n'est jamais présent�
 | M3 | Six générateurs, simulations à checkpoints | fait, corrigé en M4 (voir § 2) |
 | M4 | Transitions G-buffer, champs, pistes, audio, titres, film `launch_01` | fait |
 | **M5** | **Budgets GPU, Physarum à agents, serveur MCP, archivage, master 4K60** | **fait, trois réserves (voir § 4)** |
-| M6 | Lever les réserves de M5, studio interactif, puis graphe nodal | **prochain** |
+| M6 | Lever les réserves de M5, studio interactif, puis graphe nodal | **en cours** : budgets 4K faits (voir § 5) |
 
 ---
 
@@ -96,7 +96,8 @@ Passes prises en alternance sur les deux versions, meilleur des deux.
 | Mémoire GPU, export ProRes 4K | | 913 Mio | ≤ 1 000 Mio | tenu (M4 : 1 263 Mio) |
 
 Références enregistrées : [`bench/launch_01_1080p.json`](bench/launch_01_1080p.json) et
-[`bench/launch_01_2160p.json`](bench/launch_01_2160p.json), marquées `quiet: false`.
+[`bench/launch_01_2160p.json`](bench/launch_01_2160p.json), marquées `quiet: false`. Les deux
+dépassements en 4K sont corrigés en M6 (§ 5).
 
 ---
 
@@ -131,9 +132,28 @@ La fenêtre interactive a changé en interne (mémoire d'affichage) : elle compi
 
 ## 5. M6 : lever les réserves, studio, puis graphe nodal
 
-- [ ] **Réserves de M5** : `cells` et `transfer` en 4K (viser 25 % de moins sur `gen`), références de performance refaites
-  sur une machine au repos, fenêtre interactive rouverte, master relu dans Resolve sur une machine qui l'a.
+- [x] **`cells` et `transfer` en 4K.** M5 et version actuelle mesurées en alternance, en `--strict`, somme des meilleures
+  passes sur deux tours, machine chargée :
 
+  | 4K, `launch_01` | M5 | M6 | Cible |
+  |---|---|---|---|
+  | `cells` | 37,4 ms | **26,4 ms** (`gen` 19,4 → 9,5) | ≤ 30 ms |
+  | `transfer`, plan A encore visible | 57,3 ms | **33,8 ms** | ≤ 50 ms |
+  | `transfer`, milieu | 52,6 ms | **18,2 ms** | ≤ 50 ms |
+  | `transfer`, plan B apparu | 55,3 ms | **31,6 ms** | ≤ 50 ms |
+  | `focus_whip`, début / fin | 41,3 / 41,5 ms | **27,3 / 34,2 ms** | ≤ 50 ms |
+
+  - Cellules : les constantes de flou et de membrane sont calculées une fois par cellule ou par tuile, et chaque cellule
+    s'arrête à son contour réel. Image à 88 dB ou plus de celle de M5 (pire écart isolé : 4 % sur un pixel).
+  - Transitions : un plan entièrement caché n'est plus rendu. Le résultat est identique bit à bit avec et sans ce saut
+    sur les 134 images de `transfer` et de `focus_whip`.
+  - `launch_01` identique en ordre inverse : 1 530 images sur 1 530 en 1080p, et 166 sur 166 en 4K autour des deux
+    transitions modifiées.
+  - Non remesuré au calme : le milieu de `focus_whip`, où les deux plans sont visibles (44,9 ms en M5), désormais le
+    moment le plus cher, ainsi que `noise`, `dissolve` et `depth` (36 à 39 ms en M5), dont les plans restent tous rendus.
+- [ ] **Autres réserves de M5** : références de performance refaites sur une machine au repos (`suite` mesure maintenant
+  `transfer` au début, sa ligne n'est plus comparable aux références de M5), fenêtre interactive relue, master relu dans
+  Resolve sur une machine qui l'a. Le master existant a été rendu avec le shader de M5.
 - [ ] **Studio léger** (`pkg/ui`) : curseurs en direct réécrits dans `film.json`, bande de timeline (plans, transitions,
   forme d'onde), histogramme.
 - [ ] **Graphe typé** (`pkg/graph`) : `Generator`, `Field`, `Feedback`, `Merge`, `Optics`, `Overlay`, `Output`. Types
