@@ -40,13 +40,33 @@ pub struct Layer {
     pub soft: f32 = 0.16
     /// Distance under the shot's own specimen (negative: above it), in focus units.
     pub plane: f32 = 0.0
+    pub tracks: Vec<LayerTrack> = []
 }
+
+/// `amount`, `soft` and `plane` of the layer at shot time `t`.
+pub fn Layer.at(l: Layer, t: f64) -> (f32, f32, f32) {
+    let amount = l.amount
+    let soft = l.soft
+    let plane = l.plane
+    for tr in l.tracks {
+        let v = keys_at(tr.keys, t)
+        match tr.param { .Amount => { amount = std.num.clamp(v, 0.0, 1.0) }, .Soft => { soft = v }, .Plane => { plane = v } }
+    }
+    (amount, soft, plane)
+}
+
+/// Longest a specimen may have lived when a shot opens on it, in seconds.
+pub const MAX_START: f64 = 60.0
 
 pub struct Shot {
     pub generator: pblood.contract.Generator = .Cells
     pub mode: pblood.contract.Mode = .PhaseContrast
     pub seconds: f64 = 4.0
     pub seed: u32 = 1
+    /// Seconds the specimen has already lived when the shot opens.
+    pub start: f64 = 0.0
+    /// The specimen goes on from the age the previous shot left it at, instead of starting over.
+    pub continues: bool = false
     // rack focus: focal plane goes from -> to, starting `rack_at` s into the shot over `rack_for` s
     pub focus_from: f32 = 0.8
     pub focus_to: f32 = 0.3
@@ -135,6 +155,28 @@ pub fn Film.transition_at(f: Film, c: Cursor) -> Option<f32> {
     let n = f.clock().frames_for(tr.seconds)
     if c.local_frame >= n { return .None }
     .Some((c.local_frame.to_f32() + 0.5) / n.to_f32())
+}
+
+/// Age of the specimens of a shot when it opens: whole frames, plus what speed ramps added.
+@derive(Copy, Show)
+pub struct Age { pub frames: u64, pub extra: f64 = 0.0 }
+
+pub fn Film.age(f: Film, shot: u64) -> Age {
+    let first = shot
+    while first > 0 && f.shots[first].continues { first -= 1 }
+    let a = Age { frames: 0 }
+    for i in first..shot + 1 {
+        a.frames += (f.shots[i].start * f.fps.to_f64() + 0.5).to_u64()
+        if i == shot { break }
+        let n = f.clock().frames_for(f.shots[i].seconds)
+        a.frames += n
+        if f.shots[i].speed.len() > 0 {
+            let t = n.to_f64() / f.fps.to_f64()
+            let ramp = try compile_speed(f.shots[i].speed)
+            if ramp is .Ok(r) { a.extra += r.at(t) - t }
+        }
+    }
+    a
 }
 
 /// Start of each shot in seconds.

@@ -19,10 +19,10 @@ pub fn mean(xs: [f32]) -> f32 {
 
 /// `12.345` style fixed 2-decimal text.
 pub fn f2(x: f32) -> str {
-    let v = std.num.max(x, 0.0)
-    let c = (v.to_f64() * 100.0).round().to_u64()
+    let c = (x.abs().to_f64() * 100.0).round().to_u64()
+    let sign = if x < 0.0 && c > 0 { "-" } else { "" }
     let fp = c % 100
-    if fp < 10 { "${c / 100}.0$fp" } else { "${c / 100}.$fp" }
+    if fp < 10 { "$sign${c / 100}.0$fp" } else { "$sign${c / 100}.$fp" }
 }
 
 pub fn mib(bytes: u64) -> str { f2((bytes.to_f64() / 1048576.0).to_f32()) }

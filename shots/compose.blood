@@ -97,6 +97,41 @@ priv fn instances(mut u: pblood.contract.FrameU, fields: [pblood.fields.Field], 
     u.field_count = fields.len().to_u32()
 }
 
+/// Camera and focal plane of `s` at local time `t`, before its keyframes.
+priv fn Shot.frame_up(s: Shot, mut u: pblood.contract.FrameU, t: f64) {
+    let k = t.to_f32() / s.seconds.to_f32()
+    u.cam_zoom = s.zoom_at(t)
+    u.cam_x = s.pan_x * k
+    u.cam_y = s.pan_y * k
+    u.cam_roll = s.roll * k
+    u.focus = s.focus_at(t)
+}
+
+/// What breaks the continuity of the shots that go on with the previous one's specimens: another
+/// specimen, or a framing that jumps at the cut. One line per shot concerned.
+pub fn Film.seams(f: Film) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 1..f.shots.len() {
+        if !f.shots[i].continues { continue }
+        let a = blank_frame()
+        let b = blank_frame()
+        let end = f.shots[i - 1].seconds
+        f.shots[i - 1].frame_up(mut a, end)
+        f.shots[i].frame_up(mut b, 0.0)
+        for tr in f.shots[i - 1].tracks { tr.param.set(mut a, tr.at(end)) }
+        for tr in f.shots[i].tracks { tr.param.set(mut b, tr.at(0.0)) }
+        let jumps = ""
+        for p in [Param.Zoom, .PanX, .PanY, .Roll, .Focus] {
+            if (p.get(a) - p.get(b)).abs() > 0.004 { jumps.push(" ${p.label()} ${pblood.stats.f2(p.get(a))} -> ${pblood.stats.f2(p.get(b))}") }
+        }
+        if !jumps.is_empty() { out.push("shot $i continues shot ${i - 1} but its framing jumps at the cut:$jumps") }
+        let other = f.shots[i].generator != f.shots[i - 1].generator || f.shots[i].seed != f.shots[i - 1].seed || f.shots[i].density != f.shots[i - 1].density
+            || f.shots[i].scale != f.shots[i - 1].scale || f.shots[i].wobble != f.shots[i - 1].wobble || f.shots[i].flow != f.shots[i - 1].flow
+        if other { out.push("shot $i continues shot ${i - 1} with another specimen: its generator, seed, density, scale, wobble or flow differs") }
+    }
+    out
+}
+
 /// One shot's own generator evaluated at one local frame.
 priv struct Base {
     u: pblood.contract.FrameU
@@ -108,8 +143,8 @@ priv struct Base {
 /// `clean` leaves out audio, for evaluations that must not depend on the global frame.
 priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a: Assets, ov: Overrides, clean: bool) -> Base {
     let t = local.to_f64() / f.fps.to_f64()
-    let tf = t.to_f32()
-    let secs = f.shots[shot].seconds.to_f32()
+    let age = f.age(shot)
+    let lived = (age.frames + local).to_f64() / f.fps.to_f64() + age.extra
     let mode = ov.mode ?? f.shots[shot].mode
     let generator = ov.generator ?? f.shots[shot].generator
     let u = blank_frame()
@@ -117,12 +152,12 @@ priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a
     u.height = h.to_f32()
     u.inv_width = 1.0 / w.to_f32()
     u.inv_height = 1.0 / h.to_f32()
-    u.t = tf
+    u.t = lived.to_f32()
     u.dt = 1.0 / f.fps.to_f32()
     if f.shots[shot].speed.len() > 0 {
         let ramp = try compile_speed(f.shots[shot].speed)
         if ramp is .Ok(r) {
-            u.t = r.at(t).to_f32()
+            u.t = (lived - t + r.at(t)).to_f32()
             // velocities follow the playback rate, so motion blur stays right in slow motion
             u.dt = (r.at(t + 0.5 / f.fps.to_f64()) - r.at(t - 0.5 / f.fps.to_f64())).to_f32()
         }
@@ -131,14 +166,10 @@ priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a
     u.fps = f.fps
     u.seed = f.seed * 7919 + f.shots[shot].seed
     u.gen_kind = generator.id()
-    u.local_frame = local.to_u32()
+    u.local_frame = (age.frames + local).to_u32() + (std.num.max(age.extra, 0.0) * f.fps.to_f64() + 0.5).to_u32()
     // camera: push-in plus a slow noise drift (pkg/noise wiggle, deterministic in t)
     let nz = noise.Noise { seed: u.seed }
-    u.cam_zoom = f.shots[shot].zoom_at(t)
-    u.cam_x = f.shots[shot].pan_x * tf / secs
-    u.cam_y = f.shots[shot].pan_y * tf / secs
-    u.cam_roll = f.shots[shot].roll * tf / secs
-    u.focus = f.shots[shot].focus_at(t)
+    f.shots[shot].frame_up(mut u, t)
     pblood.optics.Look.for_mode(mode).write(mut u)
     u.density = f.shots[shot].density
     u.scale = f.shots[shot].scale
@@ -156,8 +187,8 @@ priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a
             m.param.set(mut u, m.param.get(u) + m.amount * a.sound.at(m.band, frame))
         }
     }
-    u.cam_x += nz.wiggle(0.2, 0.012, 2, 0.5, t)
-    u.cam_y += noise.Noise { seed: u.seed + 1 }.wiggle(0.2, 0.012, 2, 0.5, t)
+    u.cam_x += nz.wiggle(0.2, 0.012, 2, 0.5, lived)
+    u.cam_y += noise.Noise { seed: u.seed + 1 }.wiggle(0.2, 0.012, 2, 0.5, lived)
     if ov.focus is .Some(fo) { u.focus = fo }
     // keep blur, aberration, and grain resolution independent (tuned at 1080p)
     let k = h.to_f32() / 1080.0
@@ -180,10 +211,11 @@ priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a
 
 /// Appends the extra layers of `shot`, seen through the camera and optics of `u`. A layer lies
 /// `plane` under the shot's specimen: its own focal plane is that much closer to it.
-priv fn Film.extras(f: Film, shot: u64, u: pblood.contract.FrameU, a: Assets, mut x: FrameInputs) {
+priv fn Film.extras(f: Film, shot: u64, t: f64, u: pblood.contract.FrameU, a: Assets, mut x: FrameInputs) {
     let slot = f.skeleton_slot(shot) + 1
     for i in 0..f.shots[shot].layers.len() {
         let l = u
+        let (amount, soft, plane) = f.shots[shot].layers[i].at(t)
         let g = f.shots[shot].layers[i].generator
         l.gen_kind = g.id()
         l.seed = f.seed * 7919 + f.shots[shot].layers[i].seed
@@ -191,12 +223,12 @@ priv fn Film.extras(f: Film, shot: u64, u: pblood.contract.FrameU, a: Assets, mu
         l.scale = f.shots[shot].layers[i].scale
         l.wobble = f.shots[shot].layers[i].wobble
         l.flow = f.shots[shot].layers[i].flow
-        l.focus = u.focus - f.shots[shot].layers[i].plane
+        l.focus = u.focus - plane
         l.focus_whip = 0.0
         l.hidden = 0
         l.trans_kind = f.shots[shot].layers[i].merge.id()
-        l.trans_p = f.shots[shot].layers[i].amount
-        l.trans_soft = std.num.max(f.shots[shot].layers[i].soft, 0.005)
+        l.trans_p = amount
+        l.trans_soft = std.num.max(soft, 0.005)
         l.trans_seed = l.seed ^ 0x51ab
         l.field_first = x.fields.len().to_u32()
         instances(mut l, f.shots[shot].layers[i].fields, a.skeletons, slot + i, mut x.cells, mut x.segs)
@@ -239,7 +271,7 @@ pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) ->
         f.overlays(cur.shot, cur.local_t, 1.0, u.cam_zoom, wf, hf, a.texts, mut overlays)
         u.overlay_count = overlays.len().to_u32()
         let x = FrameInputs { u, ub: u, layers: [], layers_a: 0, cells: move b.cells, segs: move b.segs, parts, fields, overlays, cursor: cur }
-        f.extras(cur.shot, u, a, mut x)
+        f.extras(cur.shot, cur.local_t, u, a, mut x)
         x.layers_a = x.layers.len()
         return x
     }
@@ -286,8 +318,8 @@ pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) ->
     if overlays.len() > pblood.contract.MAX_OVERLAYS { overlays.truncate(pblood.contract.MAX_OVERLAYS) }
     u.overlay_count = overlays.len().to_u32()
     let x = FrameInputs { u, ub, layers: [], layers_a: 0, cells, segs, parts, fields, overlays, cursor: cur }
-    f.extras(cur.shot - 1, u, a, mut x)
+    f.extras(cur.shot - 1, (len_a + cur.local_frame).to_f64() / f.fps.to_f64(), u, a, mut x)
     x.layers_a = x.layers.len()
-    f.extras(cur.shot, ub, a, mut x)
+    f.extras(cur.shot, cur.local_t, ub, a, mut x)
     x
 }

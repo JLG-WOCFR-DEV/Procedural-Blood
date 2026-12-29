@@ -70,6 +70,19 @@ Everything in a shot is optional except what you want to change; unknown keys ar
 `density`, `scale` and `wobble` cannot be animated on the simulated generators (`laminar`, `venation`, `physarum`): they define the simulation.
 Simulations run on a fixed 1080-line grid, so a 720p draft and a 4K master show the same shapes.
 
+### The same specimen over several shots
+
+Every shot starts its specimens over at age 0. `"start": 5` opens on a specimen that has lived 5 s, and `"continues": true` goes on from the age
+the previous shot left them at. Repeat the generator, its seed and its settings, and the two sides of the transition show the same specimen:
+
+```json
+{ "generator": "physarum", "seed": 9, "seconds": 5, "mode": "phase", "zoom_to": 1.12 },
+{ "generator": "physarum", "seed": 9, "seconds": 5, "mode": "dark", "zoom_from": 1.12, "zoom_to": 1.2,
+  "continues": true, "transition": { "kind": "dissolve", "seconds": 1 } }
+```
+
+The camera does start over: open on the framing the previous shot ended with, or the two pictures slide apart during the dissolve.
+
 ### Several specimens in one shot
 
 `layers` adds up to two generators to a shot. They share its clock, camera and microscope, and are merged into its G-buffer
@@ -86,7 +99,8 @@ Simulations run on a fixed 1080-line grid, so a 720p draft and a 4K master show 
 | `amount` | 0 to 1: strength of the layer, or the share of the field the membrane uncovers |
 | `soft` | width of the seam of `depth` and `noise` |
 | `plane` | distance below the shot's own specimen, in focus units (negative: above) |
-| `generator`, `seed`, `density`, `scale`, `wobble`, `flow`, `fields` | as in a shot; `tracks` and `audio` drive the shot's own generator only |
+| `generator`, `seed`, `density`, `scale`, `wobble`, `flow`, `fields` | as in a shot; the shot's `tracks` and `audio` drive its own generator only |
+| `tracks` | keyframes of `amount`, `soft` or `plane`, e.g. `[{ "param": "amount", "keys": [{ "t": 0, "v": 0 }, { "t": 3, "v": 0.6 }] }]` |
 
 ![films/layers_01.json: stack, noise and depth merges](docs/layers.jpg)
 
@@ -108,11 +122,12 @@ format to keep in sync: only the settings the author wrote appear, and the round
 
 | Node | Takes (`*` a list, `!` required) | Gives |
 |---|---|---|
-| `clock`, `field`, `track`, `soundtrack` | | `Time`, `Field`, `Signal`, `Sound` |
+| `clock` | `after: Time` (the clock of the shot it continues) | `Time` |
+| `field`, `track`, `soundtrack` | | `Field`, `Signal`, `Sound` |
 | `audio` | `sound: Sound` | `Signal` |
 | `generator` | `time: Time!`, `fields: Field*`, `signals: Signal*`, `state: State` | `Layer` (a G-buffer) |
 | `feedback` | `layer: Layer!` | `State` |
-| `merge` | `under: Layer!`, `over: Layer!` | `Layer` |
+| `merge` | `under: Layer!`, `over: Layer!`, `signals: Signal*` | `Layer` |
 | `optics` | `layer: Layer!`, `signals: Signal*` | `Shot` |
 | `overlay`, `transition` | `shot: Shot!` / `from: Shot!`, `to: Shot!` | `Shot` |
 | `output` | `shots: Shot*!`, `sound: Sound` | the film |
@@ -123,7 +138,7 @@ or a cycle does not go through a `feedback` node. Feedback stands for what a sim
 equivalent in the engine and is refused. `pblood graph` alone prints every kind with its settings.
 
 Nodes are named after their shot when a film is read (`s1.gen`, `s1.merge1`, `s1.optics`). A node shared by two others is written in both places in
-the film, and comes back as two nodes.
+the film, and comes back as two nodes. Two shots in a row on the same clock are one specimen going on: the second gets `continues`.
 
 ### Letting an agent edit films
 
@@ -135,7 +150,7 @@ the film, and comes back as two nodes.
 
 | Tool | Does |
 |---|---|
-| `create_film`, `set_shot`, `remove_shot`, `add_transition`, `set_keyframes` | edit a film; the whole film is validated before anything is saved |
+| `create_film`, `set_shot`, `remove_shot`, `add_transition`, `set_keyframes` | edit a film; the whole film is validated before anything is saved. The answer gives the timeline, the edited shot, and what jumps at the cut of a continued shot |
 | `inspect_graph`, `edit_graph`, `create_from_graph` | the same film as a typed graph: read it, rewire it (`add`, `remove`, `set`, `connect`, `disconnect`), or write it whole |
 | `inspect_film`, `render_frame`, `contact_sheet` | timeline, one frame (or a G-buffer view), evenly spaced frames, as images |
 | `verify` | renders frames forwards then backwards and compares them bit for bit |

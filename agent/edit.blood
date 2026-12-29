@@ -49,8 +49,20 @@ pub enum Edit {
     Remove
     /// Replaces the keys of one parameter; an empty list removes the track.
     Keys { param: str, json: str }
+    /// The same for the merge of extra layer `layer`, from 0.
+    LayerKeys { layer: u64, param: str, json: str }
     /// Merges fields into the object under `key`, such as the transition.
     Nested { key: str, json: str }
+}
+
+/// `owner` (a shot or a layer) with the keys of one parameter replaced.
+priv fn with_keys(owner: str, param: str, json: str) -> str fails { Refused } {
+    let tracks: Vec<str> = []
+    for t in pblood.json.items(parsed(owner)?, "tracks") {
+        if pblood.json.text(parsed(t)?, "param") != .Some(param.clone()) { tracks.push(t.clone()) }
+    }
+    if parsed(json)?.len() > 0 { tracks.push(pblood.json.object(["param", "keys"], [std.json.encode(param), json.clone()])) }
+    merge(owner, pblood.json.object(["tracks"], [if tracks.len() > 0 { pblood.json.list(tracks) } else { "null" }]))?
 }
 
 /// `film` after one edit, pretty-printed and checked.
@@ -72,15 +84,12 @@ pub fn apply(film: str, index: u64, e: Edit) -> str fails { Refused } {
             for i in 0..shots.len() { if i != index { kept.push(shots[i].clone()) } }
             shots = kept
         },
-        .Keys { param, json } => {
-            let shot = parsed(shots[index])?
-            let tracks: Vec<str> = []
-            for t in pblood.json.items(shot, "tracks") {
-                let same = if parsed(t)?.get_view("param") is .Some(p) { p.as_str() == .Some(param.clone()) } else { false }
-                if !same { tracks.push(t.clone()) }
-            }
-            if parsed(json)?.len() > 0 { tracks.push(pblood.json.object(["param", "keys"], [std.json.encode(param), json.clone()])) }
-            shots[index] = merge(shots[index], pblood.json.object(["tracks"], [if tracks.len() > 0 { pblood.json.list(tracks) } else { "null" }]))?
+        .Keys { param, json } => { shots[index] = with_keys(shots[index], param, json)? },
+        .LayerKeys { layer, param, json } => {
+            let layers = pblood.json.items(parsed(shots[index])?, "layers")
+            if layer >= layers.len() { fail Refused { msg: "shot $index has ${layers.len()} extra layers, numbered from 0: no layer $layer" } }
+            layers[layer] = with_keys(layers[layer], param, json)?
+            shots[index] = merge(shots[index], pblood.json.object(["layers"], [pblood.json.list(layers)]))?
         },
     }
     checked(merge(film, pblood.json.object(["shots"], [pblood.json.list(shots)]))?)?

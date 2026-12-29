@@ -53,7 +53,7 @@ test "every tool has a valid schema and the guide names every generator" {
     let s = instructions()
     for i in 0u32..7 { assert s.contains(pblood.contract.Generator.from_id(i).label()) }
     assert s.contains("physarum (simulated)") && s.contains("focus_whip") && s.contains("dark_gain")
-    assert s.contains("merge(under: Layer!, over: Layer!) -> Layer")
+    assert s.contains("merge(under: Layer!, over: Layer!, signals: Signal*) -> Layer")
 }
 
 test "a graph edit is all or nothing and leaves the other settings alone" {
@@ -62,10 +62,34 @@ test "a graph edit is all or nothing and leaves the other settings alone" {
         { \"op\": \"add\", \"node\": { \"id\": \"v\", \"kind\": \"generator\", \"params\": { \"generator\": \"fern\" }, \"in\": { \"time\": \"s0.clock\" } } },
         { \"op\": \"add\", \"node\": { \"id\": \"m\", \"kind\": \"merge\", \"in\": { \"under\": \"s0.gen\", \"over\": \"v\" } } },
         { \"op\": \"connect\", \"from\": \"m\", \"to\": \"s0.optics\", \"port\": \"layer\" }]")?
-    let f = pblood.shots.decode_film(rewire(film, ops)?)?
+    let f = pblood.shots.decode_film(rewire(film, ops)?.0)?
     assert f.shots[0].layers.len() == 1 && f.shots[0].caption == "A" && f.shots[0].seconds == 3.0
     let msg = ""
     let bad = std.json.Value.parse("[{ \"op\": \"remove\", \"id\": \"s0.optics\" }, { \"op\": \"remove\", \"id\": \"nope\" }]")?
-    let _ = rewire(film, bad) catch { Refused { msg: m } => { msg = m; "" } }
+    let none: Vec<str> = []
+    let _ = rewire(film, bad) catch { Refused { msg: m } => { msg = m; ("", none) } }
     assert msg == "operation 1: no node 'nope'"
+}
+
+test "an edited graph answers with what changed and what was copied" {
+    let film = "{ \"name\": \"t\", \"shots\": [{ \"seconds\": 3.0, \"seed\": 4 }, { \"seconds\": 2.0, \"generator\": \"fern\" }] }"
+    // the second microscope now looks at the first specimen
+    let ops = std.json.Value.parse("[{ \"op\": \"connect\", \"from\": \"s0.gen\", \"to\": \"s1.optics\", \"port\": \"layer\" },
+        { \"op\": \"remove\", \"id\": \"s1.gen\" }, { \"op\": \"remove\", \"id\": \"s1.clock\" }]")?
+    let (text, copies) = rewire(film, ops)?
+    let f = pblood.shots.decode_film(text)?
+    assert f.shots[1].generator == .Cells && f.shots[1].seed == 4 && f.shots[1].continues
+    let s = changes(film, text, copies)?
+    assert s.contains("changed {\"id\":\"s1.gen\"") && s.contains("as before: s0.clock, s0.gen, s0.optics") && s.contains("s0.clock, s0.gen fed several shots")
+}
+
+test "the merge of a layer has its own keyframes" {
+    let film = "{ \"shots\": [{ \"layers\": [{ \"generator\": \"fern\", \"merge\": \"noise\" }] }] }"
+    let a = apply(film, 0, .LayerKeys { layer: 0, param: "amount", json: "[{\"t\":0,\"v\":0},{\"t\":2,\"v\":0.6}]" })?
+    let f = pblood.shots.decode_film(a)?
+    let l = f.shots[0].layers[0]
+    assert l.at(0.0).0 == 0.0 && l.at(1.0).0 > 0.0 && l.at(1.0).0 < 0.6 && l.at(3.0).0 == 0.6
+    for bad in [Edit.LayerKeys { layer: 1, param: "amount", json: "[]" }, .LayerKeys { layer: 0, param: "exposure", json: "[{\"t\":0,\"v\":0}]" }] {
+        assert (try apply(film, 0, bad)).is_err()
+    }
 }

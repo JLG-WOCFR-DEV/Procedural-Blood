@@ -14,6 +14,12 @@ test "film json round-trips specimen_01 cleanly" {
     assert dec.shots[2].generator == .Voronoi
 }
 
+test "an impossible title size is refused with its unit" {
+    let msg = ""
+    let _ = decode_film("{ \"shots\": [{ \"titles\": [{ \"text\": \"A\", \"size\": 0.05 }] }] }") catch { SpecError { msg: m } => { msg = m; specimen_01() } }
+    assert msg.contains("title 'A' has size 0.05") && msg.contains("pixels of a 1080-line picture")
+}
+
 test "bad film json is rejected with SpecError" {
     let bad = try decode_film("{ \"name\": \"x\", \"shots\": [] }")
     assert bad.is_err()

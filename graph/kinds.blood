@@ -58,7 +58,8 @@ pub fn Kind.gives(k: Kind) -> Option<Type> {
 
 pub fn Kind.ports(k: Kind) -> Vec<Port> {
     match k {
-        .Clock | .Field | .Track | .Soundtrack => [],
+        .Field | .Track | .Soundtrack => [],
+        .Clock => [Port { name: "after", takes: .Time }],
         .Audio => [Port { name: "sound", takes: .Sound }],
         .Generator => [
             Port { name: "time", takes: .Time, required: true },
@@ -67,7 +68,7 @@ pub fn Kind.ports(k: Kind) -> Vec<Port> {
             Port { name: "state", takes: .State },
         ],
         .Feedback => [Port { name: "layer", takes: .Layer, required: true }],
-        .Merge => [Port { name: "under", takes: .Layer, required: true }, Port { name: "over", takes: .Layer, required: true }],
+        .Merge => [Port { name: "under", takes: .Layer, required: true }, Port { name: "over", takes: .Layer, required: true }, Port { name: "signals", takes: .Signal, many: true }],
         .Optics => [Port { name: "layer", takes: .Layer, required: true }, Port { name: "signals", takes: .Signal, many: true }],
         .Overlay => [Port { name: "shot", takes: .Shot, required: true }],
         .Transition => [Port { name: "from", takes: .Shot, required: true }, Port { name: "to", takes: .Shot, required: true }],
@@ -83,7 +84,7 @@ pub fn Kind.port(k: Kind, name: str) -> Option<Port> {
 /// The settings of a node, named as in `film.json`.
 pub fn Kind.params(k: Kind) -> Vec<str> {
     match k {
-        .Clock => ["seconds", "speed"],
+        .Clock => ["seconds", "start", "speed"],
         .Field => ["kind", "target", "invert", "seed", "x", "y", "radius", "soft", "angle", "freq", "speed", "amount"],
         .Track => ["param", "keys"],
         .Soundtrack => ["source"],

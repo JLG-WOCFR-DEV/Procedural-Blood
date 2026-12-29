@@ -64,6 +64,7 @@ pub struct LayerSpec {
     pub amount: f32 = 1.0
     pub soft: f32 = 0.16
     pub plane: f32 = 0.0
+    pub tracks: Vec<TrackSpec> = []
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -72,6 +73,8 @@ pub struct ShotSpec {
     pub mode: str = "phase"
     pub seconds: f64 = 4.0
     pub seed: u32 = 1
+    pub start: f64 = 0.0
+    pub continues: bool = false
     pub focus_from: f32 = 0.8
     pub focus_to: f32 = 0.3
     pub rack_at: f64 = 0.8
@@ -176,8 +179,26 @@ priv fn field_specs(xs: [pblood.fields.Field]) -> Vec<FieldSpec> {
     fields
 }
 
+priv fn parse_keys(tr: TrackSpec, i: u64) -> Vec<Key> fails { SpecError } {
+    if tr.keys.len() == 0 { fail SpecError { msg: "shot $i: track '${tr.param}' has no key" } }
+    let keys: Vec<Key> = []
+    for k in tr.keys {
+        if keys.len() > 0 && k.t <= keys[keys.len() - 1].t { fail SpecError { msg: "shot $i: keys of '${tr.param}' must be in increasing time" } }
+        keys.push(Key { t: k.t, v: k.v, ease: parse_ease(k.ease)? })
+    }
+    keys
+}
+
+priv fn key_specs(xs: [Key]) -> Vec<KeySpec> {
+    let keys: Vec<KeySpec> = []
+    for k in xs { keys.push(KeySpec { t: k.t, v: k.v, ease: ease_label(k.ease) }) }
+    keys
+}
+
 priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     if !(ss.seconds > 0.0) { fail SpecError { msg: "shot $i: seconds must be > 0" } }
+    if !(ss.start >= 0.0 && ss.start <= MAX_START) { fail SpecError { msg: "shot $i: start must be in 0..$MAX_START seconds" } }
+    if ss.continues && i == 0 { fail SpecError { msg: "shot 0: the first shot has nothing to continue" } }
     let gen = pblood.contract.Generator.parse(ss.generator) ?? fail SpecError { msg: "shot $i: unknown generator '${ss.generator}'" }
     let mode = pblood.contract.Mode.parse(ss.mode) ?? fail SpecError { msg: "shot $i: unknown mode '${ss.mode}'" }
     // a checkpointed simulation is keyed by these values: animating them would replay it from
@@ -194,13 +215,7 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     for tr in ss.tracks {
         let param = Param.parse(tr.param) ?? fail SpecError { msg: "shot $i: unknown track param '${tr.param}'" }
         if simulated && param.shapes_simulation() { fail SpecError { msg: "shot $i: '${tr.param}' cannot be animated on ${ss.generator}, a checkpointed simulation" } }
-        if tr.keys.len() == 0 { fail SpecError { msg: "shot $i: track '${tr.param}' has no key" } }
-        let keys: Vec<Key> = []
-        for k in tr.keys {
-            if keys.len() > 0 && k.t <= keys[keys.len() - 1].t { fail SpecError { msg: "shot $i: keys of '${tr.param}' must be in increasing time" } }
-            keys.push(Key { t: k.t, v: k.v, ease: parse_ease(k.ease)? })
-        }
-        tracks.push(Track { param, keys })
+        tracks.push(Track { param, keys: parse_keys(tr, i)? })
     }
     let mods: Vec<AudioMod> = []
     for m in ss.audio {
@@ -216,10 +231,15 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         let g = pblood.contract.Generator.parse(l.generator) ?? fail SpecError { msg: "shot $i: unknown layer generator '${l.generator}'" }
         if g.simulated() && ss.speed.len() > 0 { fail SpecError { msg: "shot $i: its ${l.generator} layer steps once per frame and cannot be speed-ramped" } }
         if !(l.amount >= 0.0 && l.amount <= 1.0) { fail SpecError { msg: "shot $i: a layer's amount must be in 0..1" } }
+        let moves: Vec<LayerTrack> = []
+        for tr in l.tracks {
+            let param = LayerParam.parse(tr.param) ?? fail SpecError { msg: "shot $i: a layer animates amount, soft or plane, not '${tr.param}'" }
+            moves.push(LayerTrack { param, keys: parse_keys(tr, i)? })
+        }
         layers.push(Layer {
             generator: g, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, fields: parse_fields(l.fields, i)?,
             merge: pblood.contract.MergeKind.parse(l.merge) ?? fail SpecError { msg: "shot $i: unknown merge '${l.merge}' (stack|depth|noise)" },
-            amount: l.amount, soft: l.soft, plane: l.plane,
+            amount: l.amount, soft: l.soft, plane: l.plane, tracks: moves,
         })
     }
     let speed: Vec<SpeedKey> = []
@@ -231,10 +251,11 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     let titles: Vec<Title> = []
     for t in ss.titles {
         let align: u32 = if t.align == "left" { 0 } else if t.align == "center" { 1 } else if t.align == "right" { 2 } else { fail SpecError { msg: "shot $i: unknown title align '${t.align}'" } }
+        if !(t.size >= 8.0 && t.size <= 400.0) { fail SpecError { msg: "shot $i: title '${t.text}' has size ${t.size}: it is in pixels of a 1080-line picture, 8 to 400" } }
         titles.push(Title { text: t.text.clone(), at: t.at, hold: t.hold, x: t.x, y: t.y, size: t.size, align })
     }
     Shot {
-        generator: gen, mode, seconds: ss.seconds, seed: ss.seed,
+        generator: gen, mode, seconds: ss.seconds, seed: ss.seed, start: ss.start, continues: ss.continues,
         focus_from: ss.focus_from, focus_to: ss.focus_to, rack_at: ss.rack_at, rack_for: ss.rack_for, rack_ease: parse_ease(ss.rack_ease)?,
         zoom_from: ss.zoom_from, zoom_to: ss.zoom_to, pan_x: ss.pan_x, pan_y: ss.pan_y, roll: ss.roll,
         density: ss.density, scale: ss.scale, wobble: ss.wobble, flow: ss.flow,
@@ -261,17 +282,17 @@ pub fn encode_film(f: Film) -> str {
     for s in f.shots {
         let tracks: Vec<TrackSpec> = []
         for tr in s.tracks {
-            let keys: Vec<KeySpec> = []
-            for k in tr.keys { keys.push(KeySpec { t: k.t, v: k.v, ease: ease_label(k.ease) }) }
-            tracks.push(TrackSpec { param: tr.param.label(), keys })
+            tracks.push(TrackSpec { param: tr.param.label(), keys: key_specs(tr.keys) })
         }
         let audio: Vec<AudioSpec> = []
         for m in s.audio { audio.push(AudioSpec { param: m.param.label(), band: m.band.label(), amount: m.amount }) }
         let layers: Vec<LayerSpec> = []
         for l in s.layers {
+            let moves: Vec<TrackSpec> = []
+            for tr in l.tracks { moves.push(TrackSpec { param: tr.param.label(), keys: key_specs(tr.keys) }) }
             layers.push(LayerSpec {
                 generator: l.generator.label(), seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow,
-                fields: field_specs(l.fields), merge: l.merge.label(), amount: l.amount, soft: l.soft, plane: l.plane,
+                fields: field_specs(l.fields), merge: l.merge.label(), amount: l.amount, soft: l.soft, plane: l.plane, tracks: moves,
             })
         }
         let speed: Vec<SpeedSpec> = []
@@ -281,7 +302,7 @@ pub fn encode_film(f: Film) -> str {
             titles.push(TitleSpec { text: t.text.clone(), at: t.at, hold: t.hold, x: t.x, y: t.y, size: t.size, align: match t.align { 0 => "left", 2 => "right", _ => "center" } })
         }
         shots.push(ShotSpec {
-            generator: s.generator.label(), mode: s.mode.label(), seconds: s.seconds, seed: s.seed,
+            generator: s.generator.label(), mode: s.mode.label(), seconds: s.seconds, seed: s.seed, start: s.start, continues: s.continues,
             focus_from: s.focus_from, focus_to: s.focus_to, rack_at: s.rack_at, rack_for: s.rack_for, rack_ease: ease_label(s.rack_ease),
             zoom_from: s.zoom_from, zoom_to: s.zoom_to, pan_x: s.pan_x, pan_y: s.pan_y, roll: s.roll,
             density: s.density, scale: s.scale, wobble: s.wobble, flow: s.flow,

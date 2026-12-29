@@ -49,15 +49,24 @@ priv fn instructions() -> str {
     for i in 0u32..4 { modes.push(pblood.contract.Mode.from_id(i).label()) }
     let trans: Vec<str> = []
     for k in [pblood.contract.TransitionKind.Cut, .Dissolve, .DepthMask, .NoiseDissolve, .FocusWhip, .Transfer] { trans.push(k.label()) }
+    let look = pblood.shots.blank_frame()
+    pblood.optics.Look.for_mode(.PhaseContrast).write(mut look)
     let params: Vec<str> = []
-    for p in pblood.shots.Param.all() { params.push(p.label()) }
+    for p in pblood.shots.Param.all() { params.push("${p.label()} ${pblood.stats.f2(p.get(look))}") }
     let s = "Procedural-Blood renders films of procedural microscopy from a JSON description. Work in a loop: create_film, contact_sheet or render_frame to look, set_shot / add_transition / set_keyframes to correct, verify, export_film. Shots are numbered from 0; times are seconds inside the shot. Every edit is validated before it is saved.\n"
-    s.push("Generators: ${words(gens)}. Simulated ones grow from the start of the shot (give them 5 s or more) and cannot animate density, scale or wobble, nor use speed.\n")
-    s.push("Modes: ${words(modes)}.\nTransitions: ${words(trans)}. A transition belongs to the incoming shot, starts on the cut and lasts at most as long as that shot; the first shot has none.\n")
-    s.push("Keyframe params: ${words(params)}.\nEases: linear, smoothstep, quad_out, quad_in_out, cubic_in, cubic_out, cubic_in_out, expo_in, expo_out, expo_in_out, circ_in_out, bezier(x1, y1, x2, y2).\n")
-    s.push("Shot fields: generator, mode, seconds, seed, focus_from, focus_to (focal plane, 0..1), rack_at, rack_for, rack_ease, zoom_from, zoom_to, pan_x, pan_y, roll, density (0..1), scale, wobble, flow, lut (path of a .cube), caption, scale_bar (micrometres), reticle, ")
-    s.push("titles [{text, at, hold, x, y, size, align}], audio [{param, band: sub|bass|mid|high|onset, amount}], fields [{kind: radial|linear|wave|noise, target: size|opacity|reveal, invert, seed, x, y, radius, soft, angle, freq, speed, amount}], speed [{at, rate}], transition, tracks, layers. Up to ${pblood.contract.MAX_LAYERS} layers add other specimens to a shot, under the same camera and light: [{generator, seed, density, scale, wobble, flow, fields, merge: stack|depth|noise, amount (0..1), soft, plane (distance below the shot's own specimen)}]. Omitted fields have sensible defaults.\n")
-    s.push("A film is also a typed graph (inspect_graph, edit_graph): easier for layers and for reusing a node; set_shot is easier for values. Both write the same file. Wires carry one type, and only a feedback node may close a loop: a simulated generator needs one, wired to it and back into its state. Nodes are renamed after their shot when saved, so read the ids in the answer. inputs (* a list, ! required) -> output, then settings:\n")
+    s.push("Generators: ${words(gens)}. Simulated ones grow from nothing (give them 5 s or more, or a start) and cannot animate density, scale or wobble, nor use speed.\n")
+    s.push("Every shot starts its specimens over at age 0. To stay on the same subject (another light, another framing), repeat its generator, seed and settings and set continues: true: the specimens go on from the age the previous shot left them at, and match on both sides of the transition. The camera starts afresh too: open on the framing the previous shot ends with (zoom_from = its zoom_to, focus_from = its focus_to, a pan_x track if it had panned); notes in the answers tell what jumps. start: 5 opens on a specimen already 5 s old.\n")
+    s.push("Modes: ${words(modes)}.\n")
+    s.push("Transitions: ${words(trans)}. A transition belongs to the incoming shot, starts on the cut and lasts at most as long as that shot; the first shot has none. dissolve: crossfade; depth: the incoming shot shows plane after plane, nearest first; noise: a membrane tears open onto it; focus_whip: both go far out of focus around a hidden cut; transfer: the outgoing cells, seeds or veins fly to the places of the incoming ones as particles, everything else fades out then in (the frame is nearly empty half way).\n")
+    s.push("Keyframe params, with their value in phase mode: ${words(params)}. exposure is in stops, 0 being neutral (-3 is nearly black); focus is a depth, 0 (nearest) to 1; zoom 1 shows one frame height of specimen; roll and dic_angle are in radians.\n")
+    s.push("Eases: linear, smoothstep, quad_out, quad_in_out, cubic_in, cubic_out, cubic_in_out, expo_in, expo_out, expo_in_out, circ_in_out, bezier(x1, y1, x2, y2).\n")
+    s.push("A shot and its defaults: ${std.json.encode(pblood.shots.ShotSpec {})}\n")
+    s.push("focus goes focus_from -> focus_to from rack_at on, over rack_for seconds. lut is the path of a .cube, scale_bar is in micrometres. The items of its lists, with their defaults: ")
+    s.push("titles ${std.json.encode(pblood.shots.TitleSpec { text: "TITLE" })} (x and y are fractions of the picture, size is in pixels of a 1080-line picture, 8 to 400, hold is how long it stays); ")
+    s.push("fields ${std.json.encode(pblood.shots.FieldSpec { kind: "radial" })} (kind: radial, linear, wave, noise; target: size, opacity, reveal); ")
+    s.push("audio {param, band: sub|bass|mid|high|onset, amount}; speed {at, rate}; tracks {param, keys: [{t, v, ease}]}.\n")
+    s.push("layers adds up to ${pblood.contract.MAX_LAYERS} specimens to a shot, under the same camera and light: ${std.json.encode(pblood.shots.LayerSpec {})}. merge stack: light crosses both, amount is the strength of the layer; depth: the nearest hides the other, soft is the width of the seam; noise: a membrane opens onto the layer over the share amount of the picture, soft being its edge. plane is how far the layer lies below the shot's own specimen, in focus units (negative: above). amount, soft and plane can be keyframed: set_keyframes with layer.\n")
+    s.push("A film is also a typed graph (inspect_graph, edit_graph): easier to rewire layers and shots; set_shot is easier for values. Both write the same file. A node wired into two shots is written in both, as copies; two shots in a row wired to the same clock, or a clock wired to the previous one through after, go on with the same specimens. Wires carry one type, and only a feedback node may close a loop: a simulated generator needs one, wired to it and back into its state. Nodes are renamed after their shot when saved, so read the ids in the answer. inputs (* a list, ! required) -> output, then settings:\n")
     s.push(pblood.graph.catalogue())
     s
 }
@@ -94,11 +103,12 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ])?).with_annotations(edit.clone()),
         mcp.Tool.new("set_keyframes", "Replaces the keyframes of one parameter of a shot; an empty list removes them.", schema([
             film_arg(), index_arg(),
-            Arg { name: "param", kind: "string", note: "Parameter to animate, e.g. exposure or focus", required: true },
+            Arg { name: "param", kind: "string", note: "Parameter to animate, e.g. exposure or focus; amount, soft or plane with layer", required: true },
+            Arg { name: "layer", kind: "integer", note: "Extra layer of the shot to animate, from 0; leave out for the shot itself" },
             Arg { name: "keys", kind: "array", note: "[{\"t\": seconds, \"v\": value, \"ease\": name}] in increasing time", required: true },
         ])?).with_annotations(edit.clone()),
         mcp.Tool.new("inspect_graph", "The same film as a typed graph of nodes: generators, fields, signals, merges, optics, transitions and how they are wired.", schema([film_arg()])?).with_annotations(look.clone()),
-        mcp.Tool.new("edit_graph", "Rewires a film. Operations are applied in order, then the whole graph is checked: nothing is saved if a single one is wrong. Answers with the new graph.", schema([
+        mcp.Tool.new("edit_graph", "Rewires a film. Operations are applied in order, then the whole graph is checked: nothing is saved if a single one is wrong. Answers with the nodes that changed.", schema([
             film_arg(),
             Arg { name: "ops", kind: "array", note: "{op: add, node: {id, kind, params, in}} | {op: remove, id} | {op: set, id, params} (null restores a default) | {op: connect, from, to, port, at?} | {op: disconnect, from, to, port}", required: true },
         ])?).with_annotations(edit.clone()),
@@ -167,7 +177,7 @@ struct IndexArgs { film: str, index: u64 }
 struct TransitionArgs { film: str, index: u64, kind: str, seconds: f64 = 1.0, ease: str = "cubic_in_out", soft: f32 = 0.16 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
-struct KeysArgs { film: str, index: u64, param: str, keys: std.json.Value }
+struct KeysArgs { film: str, index: u64, param: str, keys: std.json.Value, layer: Option<u64> = .None }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 struct FrameArgs { film: str, frame: Option<u64> = .None, seconds: f64 = 0.0, width: u64 = 960, height: u64 = 540, view: str = "final" }
@@ -185,7 +195,10 @@ struct ExportArgs { film: str, format: str = "h264", width: u64 = 1920, height: 
 struct StatusArgs { job: u64, wait_seconds: u64 = 45, cancel: bool = false }
 
 @derive(std.Json)
-struct ShotInfo { index: u64, generator: str, layers: Vec<str>, mode: str, first_frame: u64, frames: u64, seconds: f64, transition: str, transition_seconds: f64, animated: Vec<str> }
+struct ShotInfo { index: u64, generator: str, layers: Vec<str>, mode: str, first_frame: u64, frames: u64, seconds: f64, opens_at_age: f64, transition: str, transition_seconds: f64, animated: Vec<str> }
+
+@derive(std.Json)
+struct Saved { film: str, frames: u64, seconds: f64, shots: Vec<ShotInfo>, edited: Option<std.json.Value>, notes: Vec<str> }
 
 @derive(std.Json)
 struct FilmInfo { film: str, name: str, fps: u32, frames: u64, seconds: f64, shots: Vec<ShotInfo>, source: std.json.Value }
@@ -207,31 +220,49 @@ priv fn load(path: str) -> pblood.shots.Film needs { std.sys.Fs } fails { Refuse
     pblood.shots.decode_film(text) catch { pblood.shots.SpecError { msg } => fail Refused { msg: "$path: $msg" } }
 }
 
-/// Saves an edited film and answers with its new timeline.
-priv fn save(path: str, text: str) -> mcp.Tool.Result needs { std.sys.Fs } fails { Refused, mcp.Error } {
+/// Saves a film and answers with its timeline and the JSON of the shot that changed.
+priv fn save(path: str, text: str, shot: Option<u64>) -> mcp.Tool.Result needs { std.sys.Fs } fails { Refused, mcp.Error } {
     write_film(path, text)?
-    inspect(path)?
+    let f = decoded(path, text)?
+    let edited: Option<std.json.Value> = .None
+    if shot is .Some(i) {
+        let all = pblood.json.items(parsed(text)?, "shots")
+        if i < all.len() { edited = .Some(parsed(all[i])?) }
+    }
+    mcp.Tool.Result.structured(Saved { film: path.clone(), frames: f.total_frames(), seconds: f.total_frames().to_f64() / f.fps.to_f64(), shots: timeline_of(f), edited, notes: f.seams() })?
 }
 
-priv fn inspect(path: str) -> mcp.Tool.Result needs { std.sys.Fs } fails { Refused, mcp.Error } {
-    let text = read_film(path)?
-    let f = pblood.shots.decode_film(text) catch { pblood.shots.SpecError { msg } => fail Refused { msg: "$path: $msg" } }
+priv fn decoded(path: str, text: str) -> pblood.shots.Film fails { Refused } {
+    pblood.shots.decode_film(text) catch { pblood.shots.SpecError { msg } => fail Refused { msg: "$path: $msg" } }
+}
+
+priv fn timeline_of(f: pblood.shots.Film) -> Vec<ShotInfo> {
     let shots: Vec<ShotInfo> = []
     let first: u64 = 0
     for i in 0..f.shots.len() {
         let animated: Vec<str> = []
         for t in f.shots[i].tracks { animated.push(t.param.label()) }
         let layers: Vec<str> = []
-        for l in f.shots[i].layers { layers.push("${l.generator.label()} (${l.merge.label()})") }
+        for l in f.shots[i].layers {
+            layers.push("${l.generator.label()} (${l.merge.label()})")
+            for t in l.tracks { animated.push("layer ${layers.len() - 1} ${t.param.label()}") }
+        }
         let n = f.clock().frames_for(f.shots[i].seconds)
         let tr = f.shots[i].transition
+        let age = f.age(i)
         shots.push(ShotInfo {
-            index: i, generator: f.shots[i].generator.label(), layers, mode: f.shots[i].mode.label(), first_frame: first, frames: n,
-            seconds: f.shots[i].seconds, transition: tr.kind.label(), transition_seconds: if tr.kind == .Cut { 0.0 } else { tr.seconds }, animated,
+            index: i, generator: f.shots[i].generator.label(), layers, mode: f.shots[i].mode.label(), first_frame: first, frames: n, seconds: f.shots[i].seconds,
+            opens_at_age: age.frames.to_f64() / f.fps.to_f64() + age.extra, transition: tr.kind.label(), transition_seconds: if tr.kind == .Cut { 0.0 } else { tr.seconds }, animated,
         })
         first += n
     }
-    mcp.Tool.Result.structured(FilmInfo { film: path.clone(), name: f.name.clone(), fps: f.fps, frames: first, seconds: first.to_f64() / f.fps.to_f64(), shots, source: parsed(text)? })?
+    shots
+}
+
+priv fn inspect(path: str) -> mcp.Tool.Result needs { std.sys.Fs } fails { Refused, mcp.Error } {
+    let text = read_film(path)?
+    let f = decoded(path, text)?
+    mcp.Tool.Result.structured(FilmInfo { film: path.clone(), name: f.name.clone(), fps: f.fps, frames: f.total_frames(), seconds: f.total_frames().to_f64() / f.fps.to_f64(), shots: timeline_of(f), source: parsed(text)? })?
 }
 
 priv fn create(a: CreateArgs) -> mcp.Tool.Result needs { std.sys.Fs } fails { Refused, mcp.Error } {
@@ -246,7 +277,7 @@ priv fn create(a: CreateArgs) -> mcp.Tool.Result needs { std.sys.Fs } fails { Re
     keys.push("shots"); values.push(a.shots.encode())
     let text = checked(pblood.json.object(keys, values))?
     new_file(a.film, text)?
-    inspect(a.film)?
+    save(a.film, text, .None)?
 }
 
 priv fn new_file(path: str, text: str) needs { std.sys.Fs } fails { Refused } {
@@ -264,18 +295,44 @@ priv fn must_be_new(path: str) needs { std.sys.Fs } fails { Refused } {
     if std.sys.Fs.exists(path) ?? true { fail Refused { msg: "$path already exists: edit it with set_shot or edit_graph, or choose another name" } }
 }
 
-/// `film` after `ops`, a JSON list of graph operations. What it returns is checked.
-pub fn rewire(film: str, ops: std.json.Value) -> str fails { Refused } {
+/// `film` after `ops`, a JSON list of graph operations, checked, and the nodes several of its
+/// shots shared, which it holds as copies.
+pub fn rewire(film: str, ops: std.json.Value) -> (str, Vec<str>) fails { Refused } {
     if !ops.is_array() { fail Refused { msg: "ops must be a list" } }
     let g = pblood.graph.from_film(film) catch { pblood.graph.Bad { msg } => fail Refused { msg } }
     for i in 0..ops.len() {
         let op = ops.at_view(i) ?? continue
         g.apply(op.encode()) catch { pblood.graph.Bad { msg } => fail Refused { msg: "operation $i: $msg" } }
     }
-    g.to_film() catch { pblood.graph.Bad { msg } => fail Refused { msg } }
+    let text = g.to_film() catch { pblood.graph.Bad { msg } => fail Refused { msg } }
+    (text, g.copies())
 }
 
-/// The graph of a film just read or written.
+/// What an edit did to the graph, node by node: the others are as they were.
+pub fn changes(old: str, new: str, copies: [str]) -> str fails { Refused } {
+    let a = pblood.graph.from_film(old) catch { pblood.graph.Bad { msg } => fail Refused { msg } }
+    let b = pblood.graph.from_film(new) catch { pblood.graph.Bad { msg } => fail Refused { msg } }
+    let s = "Saved. "
+    let gone: Vec<str> = []
+    for n in a.nodes { if b.find(n.id) is .None { gone.push(n.id.clone()) } }
+    let same: Vec<str> = []
+    let lines = ""
+    for n in b.nodes {
+        if a.find(n.id) is .Some(i) {
+            if a.nodes[i].encode() == n.encode() { same.push(n.id.clone()); continue }
+            lines.push("changed ${n.encode()}\n")
+        } else { lines.push("new     ${n.encode()}\n") }
+    }
+    s.push(if lines.is_empty() && gone.len() == 0 { "Nothing changed.\n" } else { "Nodes as they are named now:\n" })
+    s.push(lines)
+    if gone.len() > 0 { s.push("gone    ${words(gone)}\n") }
+    if same.len() > 0 { s.push("as before: ${words(same)}\n") }
+    for n in decoded("film", new)?.seams() { s.push("Note: $n\n") }
+    if copies.len() > 0 { s.push("Note: ${words(copies)} fed several shots. The film now holds one copy per shot, to edit separately.\n") }
+    s
+}
+
+/// The graph of a film.
 priv fn graph_of(film: str) -> mcp.Tool.Result fails { Refused } {
     let g = pblood.graph.from_film(film) catch { pblood.graph.Bad { msg } => fail Refused { msg } }
     mcp.Tool.Result.text(g.encode())
@@ -487,15 +544,20 @@ priv fn Progress.tell(mut p: Progress, done: u64, total: u64) needs { std.sys.St
 priv fn call(mut s: State, c: mcp.Tool.Call, mut p: Progress) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, mcp.Error, mcp.stdio.Error } {
     if c.name == "inspect_film" { return inspect(args<FilmArgs>(c)?.film)? }
     if c.name == "create_film" { return create(args<CreateArgs>(c)?)? }
-    if c.name == "set_shot" { let a = args<ShotArgs>(c)?; return save(a.film, apply(read_film(a.film)?, a.index, .Patch { json: a.shot.encode() })?)? }
-    if c.name == "remove_shot" { let a = args<IndexArgs>(c)?; return save(a.film, apply(read_film(a.film)?, a.index, .Remove)?)? }
-    if c.name == "set_keyframes" { let a = args<KeysArgs>(c)?; return save(a.film, apply(read_film(a.film)?, a.index, .Keys { param: a.param, json: a.keys.encode() })?)? }
+    if c.name == "set_shot" { let a = args<ShotArgs>(c)?; return save(a.film, apply(read_film(a.film)?, a.index, .Patch { json: a.shot.encode() })?, .Some(a.index))? }
+    if c.name == "remove_shot" { let a = args<IndexArgs>(c)?; return save(a.film, apply(read_film(a.film)?, a.index, .Remove)?, .None)? }
+    if c.name == "set_keyframes" { 
+        let a = args<KeysArgs>(c)?
+        let e: Edit = if a.layer is .Some(layer) { .LayerKeys { layer, param: a.param, json: a.keys.encode() } } else { .Keys { param: a.param, json: a.keys.encode() } }
+        return save(a.film, apply(read_film(a.film)?, a.index, e)?, .Some(a.index))?
+    }
     if c.name == "inspect_graph" { return graph_of(read_film(args<FilmArgs>(c)?.film)?)? }
     if c.name == "edit_graph" {
         let a = args<OpsArgs>(c)?
-        let text = rewire(read_film(a.film)?, a.ops)?
+        let old = read_film(a.film)?
+        let (text, copies) = rewire(old, a.ops)?
         write_film(a.film, text)?
-        return graph_of(text)?
+        return mcp.Tool.Result.text(changes(old, text, copies)?)
     }
     if c.name == "create_from_graph" {
         let a = args<NodesArgs>(c)?
@@ -503,13 +565,13 @@ priv fn call(mut s: State, c: mcp.Tool.Call, mut p: Progress) -> mcp.Tool.Result
         let g = pblood.graph.parse(pblood.json.object(["nodes"], [a.nodes.encode()])) catch { pblood.graph.Bad { msg } => fail Refused { msg } }
         let text = g.to_film() catch { pblood.graph.Bad { msg } => fail Refused { msg } }
         new_file(a.film, text)?
-        return inspect(a.film)?
+        return save(a.film, text, .None)?
     }
     if c.name == "add_transition" {
         let a = args<TransitionArgs>(c)?
         if a.index >= load(a.film)?.shots.len() { fail Refused { msg: "no shot ${a.index}" } }
         let t = if a.kind == "cut" { "null" } else { std.json.encode(pblood.shots.TransitionSpec { kind: a.kind, seconds: a.seconds, ease: a.ease, soft: a.soft }) }
-        return save(a.film, apply(read_film(a.film)?, a.index, .Patch { json: pblood.json.object(["transition"], [t]) })?)?
+        return save(a.film, apply(read_film(a.film)?, a.index, .Patch { json: pblood.json.object(["transition"], [t]) })?, .Some(a.index))?
     }
     if c.name == "render_frame" { return render_frame(mut s, args<FrameArgs>(c)?)? }
     if c.name == "contact_sheet" { return contact_sheet(mut s, args<SheetArgs>(c)?, mut p)? }

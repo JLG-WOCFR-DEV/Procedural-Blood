@@ -76,18 +76,34 @@ pub struct Key { pub t: f64, pub v: f32, pub ease: motion.Ease = .CubicInOut }
 /// Keyframes of one parameter, sorted by time.
 pub struct Track { pub param: Param, pub keys: Vec<Key> }
 
-pub fn Track.at(tr: Track, t: f64) -> f32 {
-    let n = tr.keys.len()
+/// What can be animated in the merge of an extra layer.
+@derive(Copy, Eq, Show)
+pub enum LayerParam { Amount, Soft, Plane }
+
+pub fn LayerParam.all() -> Vec<LayerParam> { [.Amount, .Soft, .Plane] }
+pub fn LayerParam.label(p: LayerParam) -> str { match p { .Amount => "amount", .Soft => "soft", .Plane => "plane" } }
+pub fn LayerParam.parse(s: str) -> Option<LayerParam> {
+    for p in LayerParam.all() { if p.label() == s { return .Some(p) } }
+    .None
+}
+
+/// Keyframes of one merge parameter, in shot time.
+pub struct LayerTrack { pub param: LayerParam, pub keys: Vec<Key> }
+
+pub fn Track.at(tr: Track, t: f64) -> f32 { keys_at(tr.keys, t) }
+
+pub fn keys_at(keys: [Key], t: f64) -> f32 {
+    let n = keys.len()
     if n == 0 { return 0.0 }
-    if t <= tr.keys[0].t { return tr.keys[0].v }
+    if t <= keys[0].t { return keys[0].v }
     for i in 1..n {
-        let b = tr.keys[i]
+        let b = keys[i]
         if t < b.t {
-            let a = tr.keys[i - 1]
+            let a = keys[i - 1]
             return a.v + (b.v - a.v) * motion.curve_window(timeline.sec(t), timeline.sec(a.t), timeline.sec(b.t - a.t), b.ease)
         }
     }
-    tr.keys[n - 1].v
+    keys[n - 1].v
 }
 
 /// Adds `amount * band(frame)` to a parameter.

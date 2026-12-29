@@ -1,0 +1,154 @@
+{
+  "name": "germination_01",
+  "fps": 60,
+  "seed": 7,
+  "audio": "synth",
+  "shots": [
+    {
+      "titles": [
+        {
+          "text": "GERMINATION",
+          "at": 0.7,
+          "hold": 2.4,
+          "x": 0.72,
+          "y": 0.42,
+          "size": 48,
+          "align": "center"
+        }
+      ],
+      "caption": "PL. I — TAPIS CELLULAIRE, CONTRASTE DE PHASE",
+      "scale_bar": 20,
+      "mode": "phase",
+      "focus_from": 0.35,
+      "focus_to": 0.5,
+      "zoom_from": 1,
+      "zoom_to": 1,
+      "generator": "cells",
+      "seed": 11,
+      "density": 0.6,
+      "seconds": 4
+    },
+    {
+      "caption": "PL. II — APPARITION DANS LE CHAMP",
+      "scale_bar": 20,
+      "mode": "phase",
+      "focus_from": 0.5,
+      "focus_to": 0.5,
+      "zoom_from": 1,
+      "zoom_to": 1,
+      "generator": "cells",
+      "seed": 11,
+      "density": 0.6,
+      "seconds": 5.6,
+      "layers": [
+        {
+          "generator": "physarum",
+          "seed": 5,
+          "merge": "noise",
+          "amount": 0.5,
+          "soft": 0.35
+        }
+      ],
+      "transition": {
+        "kind": "noise",
+        "seconds": 4,
+        "ease": "quad_in_out",
+        "soft": 0.35
+      }
+    },
+    {
+      "caption": "PL. III — MÊME CHAMP, FOND NOIR",
+      "scale_bar": 20,
+      "mode": "darkfield",
+      "focus_from": 0.5,
+      "focus_to": 0.5,
+      "zoom_from": 1,
+      "zoom_to": 1,
+      "generator": "cells",
+      "seed": 11,
+      "density": 0.6,
+      "seconds": 6.2,
+      "layers": [
+        {
+          "generator": "physarum",
+          "seed": 5,
+          "merge": "noise",
+          "amount": 0.5,
+          "soft": 0.35
+        }
+      ],
+      "tracks": [
+        {
+          "param": "zoom",
+          "keys": [
+            {
+              "t": 0,
+              "v": 1
+            },
+            {
+              "t": 2.8,
+              "v": 1,
+              "ease": "linear"
+            },
+            {
+              "t": 6.2,
+              "v": 1.14,
+              "ease": "quad_in_out"
+            }
+          ]
+        }
+      ],
+      "transition": {
+        "kind": "noise",
+        "seconds": 3.8,
+        "ease": "cubic_in",
+        "soft": 0.4
+      }
+    },
+    {
+      "caption": "PL. IV — DÉPLOIEMENT DE LA FRONDE",
+      "scale_bar": 20,
+      "mode": "darkfield",
+      "zoom_from": 1,
+      "zoom_to": 0.86,
+      "generator": "fern",
+      "seed": 3,
+      "seconds": 5.8,
+      "layers": [
+        {
+          "generator": "laminar",
+          "seed": 9,
+          "merge": "depth",
+          "amount": 0.85,
+          "plane": 0.6
+        }
+      ],
+      "tracks": [
+        {
+          "param": "exposure",
+          "keys": [
+            {
+              "t": 0,
+              "v": 0
+            },
+            {
+              "t": 4.5,
+              "v": 0,
+              "ease": "linear"
+            },
+            {
+              "t": 5.8,
+              "v": -3.2,
+              "ease": "quad_in_out"
+            }
+          ]
+        }
+      ],
+      "transition": {
+        "kind": "depth",
+        "seconds": 2.4,
+        "soft": 0.35
+      }
+    }
+  ]
+}

@@ -9,7 +9,7 @@ pub fn Graph.check(g: Graph) fails { Bad } {
         if g.nodes[i].kind == .Output { outputs += 1 }
     }
     if outputs != 1 { fail Bad { msg: "a graph needs exactly one output node: this one has $outputs" } }
-    for n in g.nodes { g.check_node(n)? }
+    for n in g.nodes { g.check_node(n)?; if n.kind == .Merge { g.check_merge(n)? } }
     g.check_cycles()?
     for n in g.nodes { g.check_loop(n)? }
     g.check_used()?
@@ -40,11 +40,46 @@ priv fn Graph.check_node(g: Graph, n: Node) fails { Bad } {
         for f in n.into("signals") {
             let j = g.find(f) ?? continue
             let name = g.nodes[j].word("param", "")
+            if pblood.shots.LayerParam.parse(name) is .Some(_) { fail Bad { msg: "${n.id}.signals: $f drives '$name', which belongs to a merge" } }
             let p = pblood.shots.Param.parse(name) ?? fail Bad { msg: "$f: unknown param '$name'" }
             if p.shapes_simulation() != (n.kind == .Generator) {
                 fail Bad { msg: "${n.id}.signals: $f drives '$name', which belongs to the ${if n.kind == .Generator { "optics" } else { "generator" }}" }
             }
         }
+    }
+}
+
+/// Nodes the film will hold several times, because several shots are made from them.
+pub fn Graph.copies(g: Graph) -> Vec<str> {
+    let uses: Vec<u64> = Vec.filled(g.nodes.len(), 0)
+    for n in g.nodes {
+        if n.kind != .Output { continue }
+        for end in n.into("shots") {
+            let seen: Vec<bool> = Vec.filled(g.nodes.len(), false)
+            let todo: Vec<u64> = []
+            if g.find(end) is .Some(i) { seen[i] = true; todo.push(i) }
+            while todo.len() > 0 {
+                let i = todo.pop() ?? break
+                uses[i] += 1
+                for w in g.nodes[i].wires {
+                    // these wires point at another shot
+                    if w.port == "from" || w.port == "after" { continue }
+                    for f in w.from { if g.find(f) is .Some(j) { if !seen[j] { seen[j] = true; todo.push(j) } } }
+                }
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for i in 0..g.nodes.len() { if uses[i] > 1 && g.nodes[i].kind != .Soundtrack { out.push(g.nodes[i].id.clone()) } }
+    out
+}
+
+priv fn Graph.check_merge(g: Graph, n: Node) fails { Bad } {
+    for f in n.into("signals") {
+        let j = g.find(f) ?? continue
+        let name = g.nodes[j].word("param", "")
+        if pblood.shots.LayerParam.parse(name) is .None { fail Bad { msg: "${n.id}.signals: a merge animates amount, soft or plane, and $f drives '$name'" } }
+        if g.nodes[j].kind == .Audio { fail Bad { msg: "${n.id}.signals: a merge follows keyframes only, and $f is audio" } }
     }
 }
 

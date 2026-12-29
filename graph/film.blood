@@ -40,7 +40,9 @@ pub fn from_film(film: str) -> Graph fails { Bad } {
     for i in 0..shots.len() {
         let v = json_of(shots[i])?
         let s = "s$i"
-        g.nodes.push(Node { id: "$s.clock", kind: .Clock, params: settings(v, .Clock) })
+        let clock = Node { id: "$s.clock", kind: .Clock, params: settings(v, .Clock) }
+        if (pblood.json.value(v, "continues") ?? "") == "true" { clock.wires.push(Wire { port: "after", from: ["s${i - 1}.clock"] }) }
+        g.nodes.push(clock)
         // signals keep their film order as node order, whichever node they drive
         let to_gen: Vec<str> = []
         let to_optics: Vec<str> = []
@@ -63,7 +65,14 @@ pub fn from_film(film: str) -> Graph fails { Bad } {
             let l = json_of(x)?
             g.add_generator(l, s, "$s.gen$k", [])?
             let id = "$s.merge$k"
-            g.nodes.push(Node { id: id.clone(), kind: .Merge, params: settings(l, .Merge), wires: [Wire { port: "under", from: [top] }, Wire { port: "over", from: ["$s.gen$k"] }] })
+            let moves: Vec<str> = []
+            for t in pblood.json.items(l, "tracks") {
+                moves.push("$id.track${moves.len()}")
+                g.nodes.push(Node { id: moves[moves.len() - 1].clone(), kind: .Track, params: settings(json_of(t)?, .Track) })
+            }
+            let m = Node { id: id.clone(), kind: .Merge, params: settings(l, .Merge), wires: [Wire { port: "under", from: [top] }, Wire { port: "over", from: ["$s.gen$k"] }] }
+            if moves.len() > 0 { m.wires.push(Wire { port: "signals", from: moves }) }
+            g.nodes.push(m)
             top = id
             k += 1
         }
@@ -113,7 +122,7 @@ priv fn Graph.take_generator(g: Graph, i: u64, mut o: Obj) {
 }
 
 /// One shot, from the node that ends it back to its generators.
-priv fn Graph.shot(g: Graph, end: u64, before: str) -> str fails { Bad } {
+priv fn Graph.shot(g: Graph, end: u64, before: str, mut last_clock: str) -> str fails { Bad } {
     let o = Obj {}
     let at = end
     let cut: Option<str> = .None
@@ -146,7 +155,16 @@ priv fn Graph.shot(g: Graph, end: u64, before: str) -> str fails { Bad } {
     let base = at
     g.take_generator(base, mut o)
     let clock = g.source(g.nodes[base], "time")?
-    o.take(g.nodes[clock])
+    if g.nodes[clock].id == last_clock {
+        // the same clock behind two shots in a row simply keeps running
+        for p in g.nodes[clock].params { if p.key != "start" { o.set(p.key, p.json) } }
+        o.set("continues", "true")
+    } else { o.take(g.nodes[clock]) }
+    if g.nodes[clock].id != last_clock { if g.nodes[clock].one("after") is .Some(a) {
+        if a != last_clock { fail Bad { msg: "${g.nodes[clock].id}.after is $a: a clock can only go on from ${if last_clock.is_empty() { "the shot before it, and this is the first" } else { "$last_clock, the clock of the shot before it" }}" } }
+        o.set("continues", "true")
+    } }
+    last_clock = g.nodes[clock].id.clone()
     let layers: Vec<str> = []
     for k in 0..merges.len() {
         let m = merges[merges.len() - 1 - k]
@@ -157,6 +175,9 @@ priv fn Graph.shot(g: Graph, end: u64, before: str) -> str fails { Bad } {
         let l = Obj {}
         g.take_generator(over, mut l)
         l.take(g.nodes[m])
+        let moves: Vec<str> = []
+        for f in g.nodes[m].into("signals") { if g.find(f) is .Some(j) { let x = Obj {}; x.take(g.nodes[j]); moves.push(x.json()) } }
+        if moves.len() > 0 { l.set("tracks", pblood.json.list(moves)) }
         layers.push(l.json())
     }
     if layers.len() > 0 { o.set("layers", pblood.json.list(layers)) }
@@ -189,7 +210,7 @@ priv fn Graph.playing(g: Graph) -> str {
 }
 
 /// The film a graph describes, checked and pretty-printed. A node shared by two shots is written
-/// in both.
+/// in both (see `copies`); a clock shared by two shots in a row runs on from one to the next.
 pub fn Graph.to_film(g: Graph) -> str fails { Bad } {
     g.check()?
     let o = Obj {}
@@ -199,10 +220,15 @@ pub fn Graph.to_film(g: Graph) -> str fails { Bad } {
         if n.one("sound") is .Some(s) { if g.find(s) is .Some(i) { o.set("audio", g.nodes[i].get("source") ?? "\"synth\"") } }
         let shots: Vec<str> = []
         let before = ""
+        let last_clock = ""
+        let clocks: Vec<str> = []
         for id in n.into("shots") {
             let i = g.find(id) ?? continue
-            shots.push(g.shot(i, before)?)
+            shots.push(g.shot(i, before, mut last_clock)?)
             before = id.clone()
+            let n = clocks.len()
+            for c in 0..n { if clocks[c] == last_clock && c + 1 < n && clocks[n - 1] != last_clock { fail Bad { msg: "$last_clock drives shots $c and $n, with others between them: give the second its own clock" } } }
+            clocks.push(last_clock.clone())
         }
         o.set("shots", pblood.json.list(shots))
     }

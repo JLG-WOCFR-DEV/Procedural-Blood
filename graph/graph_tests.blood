@@ -9,7 +9,7 @@ priv fn rich() -> str {
         \"audio\": [{ \"param\": \"exposure\", \"band\": \"bass\", \"amount\": 0.1 }] },
       { \"generator\": \"vogel\", \"mode\": \"darkfield\", \"seconds\": 2.5, \"seed\": 5, \"lut\": \"b.cube\", \"zoom_to\": 1.3,
         \"transition\": { \"kind\": \"noise\", \"seconds\": 1.0, \"soft\": 0.2 },
-        \"layers\": [{ \"generator\": \"laminar\", \"seed\": 3, \"merge\": \"stack\", \"amount\": 0.5, \"plane\": 0.2, \"fields\": [{ \"kind\": \"wave\" }] },
+        \"layers\": [{ \"generator\": \"laminar\", \"seed\": 3, \"merge\": \"stack\", \"amount\": 0.5, \"plane\": 0.2, \"tracks\": [{ \"param\": \"amount\", \"keys\": [{ \"t\": 0.0, \"v\": 0.0 }, { \"t\": 1.0, \"v\": 0.5 }] }], \"fields\": [{ \"kind\": \"wave\" }] },
                      { \"generator\": \"cells\", \"merge\": \"depth\" }],
         \"tracks\": [{ \"param\": \"dark_gain\", \"keys\": [{ \"t\": 0.0, \"v\": 1.0 }] }, { \"param\": \"density\", \"keys\": [{ \"t\": 0.0, \"v\": 0.5 }] }, { \"param\": \"focus\", \"keys\": [{ \"t\": 1.0, \"v\": 0.5 }] }] } ] }"
 }
@@ -49,13 +49,13 @@ test "every key of a shot belongs to a node" {
     let v = json_of(std.json.encode(pblood.shots.ShotSpec {}))?
     for k in pblood.json.keys_of(v) {
         // these become nodes and wires of their own
-        if k is "transition" | "tracks" | "audio" | "fields" | "layers" { continue }
+        if k is "continues" | "transition" | "tracks" | "audio" | "fields" | "layers" { continue }
         let owners: u64 = 0
         for kind in [Kind.Clock, .Generator, .Optics, .Overlay] { for p in kind.params() { if p == k { owners += 1 } } }
         assert owners == 1
     }
     for k in pblood.json.keys_of(json_of(std.json.encode(pblood.shots.LayerSpec {}))?) {
-        if k == "fields" { continue }
+        if k is "fields" | "tracks" { continue }
         let owners: u64 = 0
         for kind in [Kind.Generator, .Merge] { for p in kind.params() { if p == k { owners += 1 } } }
         assert owners == 1
@@ -128,6 +128,36 @@ test "shots are edited through the output" {
     assert f.shots[0].generator == .Vogel && f.shots[1].generator == .Physarum && f.shots[0].transition.kind == .Cut
     let swapped = edited(["{\"op\":\"disconnect\",\"from\":\"s0.overlay\",\"to\":\"output\",\"port\":\"shots\"}"])?
     assert why(swapped).contains("the first shot has nothing to transition from")
+}
+
+test "a clock goes on from the shot before it" {
+    let ops = ["{\"op\":\"connect\",\"from\":\"s0.clock\",\"to\":\"s1.clock\",\"port\":\"after\"}"]
+    let film = edited(ops)?.to_film()?
+    assert pblood.shots.decode_film(film)?.shots[1].continues
+    same_film(film)?
+    assert from_film(film)?.nodes[from_film(film)?.find("s1.clock") ?? 0].one("after") == .Some("s0.clock")
+    assert why(edited(["{\"op\":\"connect\",\"from\":\"s1.clock\",\"to\":\"s0.clock\",\"port\":\"after\"}"])?).contains("this is the first")
+}
+
+test "a shared clock runs on, unless other shots come between" {
+    let share = ["{\"op\":\"connect\",\"from\":\"s0.clock\",\"to\":\"s1.gen\",\"port\":\"time\"}", "{\"op\":\"connect\",\"from\":\"s0.clock\",\"to\":\"s1.gen1\",\"port\":\"time\"}",
+        "{\"op\":\"connect\",\"from\":\"s0.clock\",\"to\":\"s1.gen2\",\"port\":\"time\"}", "{\"op\":\"remove\",\"id\":\"s1.clock\"}"]
+    let g = edited(share)?
+    let f = pblood.shots.decode_film(g.to_film()?)?
+    assert f.shots[1].continues && f.shots[1].seconds == 2.0 && g.copies() == ["s0.clock"]
+    g.apply("{\"op\":\"add\",\"node\":{\"id\":\"c\",\"kind\":\"clock\"}}")?
+    g.apply("{\"op\":\"add\",\"node\":{\"id\":\"x\",\"kind\":\"generator\",\"in\":{\"time\":\"c\"}}}")?
+    g.apply("{\"op\":\"add\",\"node\":{\"id\":\"o\",\"kind\":\"optics\",\"in\":{\"layer\":\"x\"}}}")?
+    g.apply("{\"op\":\"connect\",\"from\":\"o\",\"to\":\"output\",\"port\":\"shots\",\"at\":1}")?
+    g.apply("{\"op\":\"connect\",\"from\":\"o\",\"to\":\"s1.transition\",\"port\":\"from\"}")?
+    assert why(g).contains("s0.clock drives shots 0 and 2, with others between them")
+}
+
+test "a merge is animated by its own signals" {
+    let f = pblood.shots.decode_film(edited([])?.to_film()?)?
+    assert f.shots[1].layers[0].tracks.len() == 1 && f.shots[1].layers[1].tracks.len() == 0
+    assert why(edited(["{\"op\":\"connect\",\"from\":\"s1.track0\",\"to\":\"s1.merge2\",\"port\":\"signals\"}"])?).contains("a merge animates amount, soft or plane")
+    assert why(edited(["{\"op\":\"connect\",\"from\":\"s1.merge1.track0\",\"to\":\"s1.optics\",\"port\":\"signals\"}"])?).contains("belongs to a merge")
 }
 
 test "a malformed graph says where" {

@@ -190,3 +190,35 @@ test "impossible layers are refused, and layers round-trip" {
     assert refused("{ \"shots\": [{ \"layers\": [{}, {}, {}] }] }")
     assert refused("{ \"shots\": [{ \"speed\": [{ \"at\": 0.0, \"rate\": 2.0 }], \"layers\": [{ \"generator\": \"laminar\" }] }] }")
 }
+
+test "a shot can go on with the specimens of the one before it" {
+    let shot = "\"generator\": \"cells\", \"seed\": 11, \"layers\": [{ \"generator\": \"physarum\", \"seed\": 5 }]"
+    let f = decode_film("{ \"shots\": [{ $shot, \"seconds\": 2.0, \"start\": 0.5 }, { $shot, \"mode\": \"dic\", \"seconds\": 2.0, \"continues\": true, \"transition\": { \"kind\": \"dissolve\" } }, { $shot, \"seconds\": 1.0 }] }")?
+    // both sides of the transition show the same instant of the same matter
+    let x = compose(f, Assets {}, 130, 640, 360, Overrides {})
+    assert x.u.t == x.ub.t && x.u.local_frame == 160 && x.ub.local_frame == 160
+    assert x.layers[0].local_frame == x.layers[1].local_frame && x.u.mode_b != x.u.mode
+    assert x.cells[0].x == x.cells[x.ub.cell_first.to_u64()].x && x.cells[0].radius == x.cells[x.ub.cell_first.to_u64()].radius
+    // the third one starts over
+    assert compose(f, Assets {}, 240, 640, 360, Overrides {}).u.local_frame == 0
+    assert refused("{ \"shots\": [{ \"continues\": true }] }") && refused("{ \"shots\": [{ \"start\": -1.0 }] }")
+}
+
+test "a continued shot takes the age a speed ramp gave" {
+    let f = decode_film("{ \"shots\": [{ \"seconds\": 2.0, \"speed\": [{ \"at\": 0.0, \"rate\": 2.0 }] }, { \"seconds\": 2.0, \"continues\": true }] }")?
+    let a = compose(f, Assets {}, 119, 640, 360, Overrides {}).u.t
+    let b = compose(f, Assets {}, 120, 640, 360, Overrides {}).u.t
+    assert b > a && (b - 4.0).abs() < 0.0001
+}
+
+priv fn goes_on(opening: str) -> Vec<str> fails { SpecError } {
+    decode_film("{ \"shots\": [{ \"seconds\": 2.0, \"zoom_to\": 1.3, \"focus_to\": 0.5, \"rack_for\": 1.0, \"pan_x\": -0.1 }, { $opening \"continues\": true }] }")?.seams()
+}
+
+test "a continued shot tells what jumps at its cut" {
+    let loose = goes_on("")?
+    assert loose.len() == 1 && loose[0].contains("zoom 1.30 -> 1.00 pan_x -0.10 -> 0.00 focus 0.50 -> 0.80")
+    let tight = goes_on("\"zoom_from\": 1.3, \"focus_from\": 0.5, \"tracks\": [{ \"param\": \"pan_x\", \"keys\": [{ \"t\": 0.0, \"v\": -0.1 }] }],")?
+    assert tight.len() == 0
+    assert goes_on("\"zoom_from\": 1.3, \"focus_from\": 0.5, \"seed\": 8,")?[1].contains("another specimen")
+}

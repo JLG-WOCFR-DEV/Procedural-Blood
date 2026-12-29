@@ -155,6 +155,28 @@ priv fn write_sound(sound: Option<audio.Buffer>, path: str) -> str needs { std.s
     path.clone()
 }
 
+priv fn db(x: f32) -> str { if x < 0.00001 { "silent" } else { pblood.stats.f2(20.0 * x.log10()) } }
+
+/// Length, peak and level of a soundtrack, and the level under each shot: what one can say of a
+/// sound without hearing it.
+priv fn sound_line(film: pblood.shots.Film, sound: Option<audio.Buffer>) -> str {
+    let .Some(b) = sound else { return "no soundtrack" }
+    let peak: f32 = 0.0
+    for v in b.samples { peak = std.num.max(peak, v.abs()) }
+    let s = "sound: ${pblood.stats.f2((b.frames().to_f64() / b.sample_rate.to_f64()).to_f32())} s, peak ${db(peak)} dBFS, level by shot"
+    let starts = film.starts()
+    for i in 0..starts.len() {
+        let end = if i + 1 < starts.len() { starts[i + 1] } else { film.total_frames().to_f64() / film.fps.to_f64() }
+        let a = std.num.min((starts[i] * b.sample_rate.to_f64()).to_u64() * 2, b.samples.len())
+        let z = std.num.min((end * b.sample_rate.to_f64()).to_u64() * 2, b.samples.len())
+        let sum: f64 = 0.0
+        for k in a..z { sum += b.samples[k].to_f64() * b.samples[k].to_f64() }
+        s.push(" ${db((sum / std.num.max(z - a, 1).to_f64()).sqrt().to_f32())}")
+    }
+    s.push(" dBFS")
+    s
+}
+
 priv fn cmd_score(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { pblood.shots.SpecError, audio.Error, std.sys.IoError, std.Malformed } {
     let film = load_film(a)?
     let t0 = std.perf.now_ns()
@@ -241,6 +263,7 @@ priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Pr
         if a.resume { say("  resumed: ${rep.kept} frames kept, ${rep.frames - rep.kept} rendered") }
     } else {
         say("  wrote $out (${pblood.stats.mib(rep.bytes)} MiB)")
+        say("  ${sound_line(film, ready.sound)}")
     }
     if a.verify {
         if rep.mismatches == 0 { say("  determinism: OK (reverse-order re-render is byte-identical)") }
