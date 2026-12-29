@@ -236,24 +236,29 @@ pub fn turn_setting(mut s: State, node: u32, key: u32, v: f32, now: u64) {
     write_setting(mut s, i, name, .Some(dial_json(s.board.net, i, name, v, here(s), s.fps)), .Some(Target.Setting { node, key }), now)
 }
 
-/// The value a parameter has when nothing drives it.
-priv fn natural(name: str, mode: pblood.contract.Mode) -> f32 {
+/// The value a parameter has when nothing drives it, for a signal that `on` follows.
+priv fn natural(g: pblood.graph.Graph, on: Option<u64>, name: str, mode: pblood.contract.Mode) -> f32 {
     if pblood.graph.merge_owns(name) { return std.num.parse_f32(fallback(.Merge, name)) ?? 0.0 }
-    if name == "trail" { return std.num.parse_f32(fallback(.Feedback, "amount")) ?? 1.0 }
     let u = pblood.shots.blank_frame()
     pblood.optics.Look.for_mode(mode).write(mut u)
-    if pblood.shots.Param.parse(name) is .Some(p) { p.get(u) } else { 0.0 }
+    let p = pblood.shots.Param.parse(name) ?? return 0.0
+    // a trail starts from its own settings
+    if p.trail_setting() is .Some(key) {
+        let set = if on is .Some(i) { if g.nodes[i].kind == .Feedback { current(g.nodes[i], key) } else { fallback(.Feedback, key) } } else { fallback(.Feedback, key) }
+        return std.num.parse_f32(set) ?? 0.0
+    }
+    p.get(u)
 }
 
-priv fn constant(name: str, s: State) -> str {
-    "[{\"t\":0,\"v\":${dec(natural(name, s.film.shots[s.film.cursor(s.frame).shot].mode).to_f64())}}]"
+priv fn constant(g: pblood.graph.Graph, on: Option<u64>, name: str, s: State) -> str {
+    "[{\"t\":0,\"v\":${dec(natural(g, on, name, s.film.shots[s.film.cursor(s.frame).shot].mode).to_f64())}}]"
 }
 
 pub fn reset_setting(mut s: State, node: u32, key: u32, now: u64) {
     let i = node.to_u64()
     if i >= s.board.net.nodes.len() { return }
     let name = key_name(s, i, key)
-    let json: Option<str> = if name == "keys" { .Some(constant(s.board.net.nodes[i].word("param", ""), s)) } else { .None }
+    let json: Option<str> = if name == "keys" { .Some(constant(s.board.net, reader(s.board.net, s.board.net.nodes[i].id), s.board.net.nodes[i].word("param", ""), s)) } else { .None }
     write_setting(mut s, i, name, json, .None, now)
 }
 
@@ -272,7 +277,7 @@ pub fn choose(mut s: State, key: u32, d: i32, now: u64) {
         // the values of one parameter mean nothing to another
         let g = s.board.net.clone()
         g.nodes[i].put("param", .Some(json))
-        g.nodes[i].put("keys", .Some(constant(next, s)))
+        g.nodes[i].put("keys", .Some(constant(s.board.net, reader(s.board.net, s.board.net.nodes[i].id), next, s)))
         settle(mut s, g, true, .None, false, now)
         return
     }
@@ -365,8 +370,7 @@ pub fn make(mut s: State, what: Piece, now: u64) {
             .Track => {
                 let i = driven(g, on, at)
                 let name = free_param(g, i)
-                // a trail starts from what it shows
-                let keys = if g.nodes[i].kind == .Feedback { "[{\"t\":0,\"v\":${current(g.nodes[i], "amount")}}]" } else { constant(name, s) }
+                let keys = constant(g, .Some(i), name, s)
                 made = g.add_signal(g.nodes[i].id.clone(), .Track, [param("param", std.json.encode(name)), param("keys", keys)])?
             },
             .Audio => {
@@ -397,7 +401,7 @@ pub fn add_loose(mut s: State, kind: pblood.graph.Kind, now: u64) {
     let n = pblood.graph.Node { id: id.clone(), kind }
     match kind {
         .Field => { n.params.push(param("kind", "\"radial\"")) },
-        .Track => { n.params.push(param("param", "\"exposure\"")); n.params.push(param("keys", constant("exposure", s))) },
+        .Track => { n.params.push(param("param", "\"exposure\"")); n.params.push(param("keys", constant(s.board.net, .None, "exposure", s))) },
         .Audio => { for (key, json) in [("param", "\"exposure\""), ("band", "\"bass\""), ("amount", "0.2")] { n.params.push(param(key, json)) } },
         .Transition => { n.params.push(param("kind", "\"dissolve\"")) },
         _ => {},

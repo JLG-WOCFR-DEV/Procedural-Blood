@@ -260,10 +260,12 @@ pub fn Graph.add_shot(mut g: Graph, k: u64) -> str fails { Bad } {
     if g.nodes[p.base].one("state") is .Some(m) {
         let j = g.at(m)?
         let params = g.nodes[j].params.clone()
-        // as much of it as the last frame shows
-        if g.nodes[j].into("signals").len() > 0 {
-            params = params.filter({ x => x.key != "amount" })
-            params.push(Param { key: "amount", json: decimal(now.trail) })
+        // where its signals leave it on the last frame
+        for id in g.nodes[j].into("signals") {
+            let p = pblood.shots.Param.parse(g.nodes[g.at(id)?].word("param", "")) ?? continue
+            let key = p.trail_setting() ?? continue
+            params = params.filter({ x => x.key != key })
+            params.push(Param { key, json: decimal(p.get(now)) })
         }
         n.wires.push(Wire { port: "state", from: ["$gen.memory"] })
         g.nodes.push(Node { id: "$gen.memory", kind: .Feedback, params, wires: [Wire { port: "layer", from: [gen.clone()] }] })

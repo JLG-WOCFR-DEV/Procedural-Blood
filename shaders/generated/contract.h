@@ -70,8 +70,12 @@ struct FrameU {
     float open_y;
     float open_pull;
     float trail;
+    float trail_drift_x;
+    float trail_drift_y;
+    float trail_grow;
+    float trail_spin;
 };
-static_assert(sizeof(FrameU) == 272, "FrameU: size");
+static_assert(sizeof(FrameU) == 288, "FrameU: size");
 static_assert(alignof(FrameU) == 4, "FrameU: align");
 static_assert(__builtin_offsetof(FrameU, width) == 0, "FrameU.width: offset");
 static_assert(__builtin_offsetof(FrameU, height) == 4, "FrameU.height: offset");
@@ -141,6 +145,10 @@ static_assert(__builtin_offsetof(FrameU, open_x) == 256, "FrameU.open_x: offset"
 static_assert(__builtin_offsetof(FrameU, open_y) == 260, "FrameU.open_y: offset");
 static_assert(__builtin_offsetof(FrameU, open_pull) == 264, "FrameU.open_pull: offset");
 static_assert(__builtin_offsetof(FrameU, trail) == 268, "FrameU.trail: offset");
+static_assert(__builtin_offsetof(FrameU, trail_drift_x) == 272, "FrameU.trail_drift_x: offset");
+static_assert(__builtin_offsetof(FrameU, trail_drift_y) == 276, "FrameU.trail_drift_y: offset");
+static_assert(__builtin_offsetof(FrameU, trail_grow) == 280, "FrameU.trail_grow: offset");
+static_assert(__builtin_offsetof(FrameU, trail_spin) == 284, "FrameU.trail_spin: offset");
 
 struct CellInst {
     float x;

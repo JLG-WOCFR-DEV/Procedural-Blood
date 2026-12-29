@@ -56,8 +56,9 @@ priv fn Film.trail_key(f: Film, shot: u64, on: u64, t: Trail, a: Assets, ov: Ove
     s.mode = ov.mode ?? s.mode
     s.generator = ov.generator ?? s.generator
     s.trail = .None
-    s.tracks = s.tracks.filter({ x => x.param.moves_trail() })
-    s.audio = s.audio.filter({ x => x.param.moves_trail() })
+    // the trail of a layer moves by its own settings
+    s.tracks = s.tracks.filter({ x => x.param.moves_trail() && !(on > 0 && x.param.steers_trail()) })
+    s.audio = s.audio.filter({ x => x.param.moves_trail() && !(on > 0 && x.param.steers_trail()) })
     let hears = s.audio.len() > 0
     if on > 0 {
         let l = s.layers[on - 1].clone()
@@ -78,9 +79,11 @@ priv fn Film.trail_key(f: Film, shot: u64, on: u64, t: Trail, a: Assets, ov: Ove
         let first = f.first_frame(shot)
         let tail = if shot + 1 < f.shots.len() { f.clock().frames_for(f.shots[shot + 1].transition.seconds) } else { 0 }
         let past = std.num.min(f.trail_past(shot, t), first)
+        let heard: Vec<u8> = []
         for n in first - past..first + f.clock().frames_for(f.shots[shot].seconds) + tail {
-            for b in [pblood.sound.Band.Sub, .Bass, .Mid, .High, .Onset] { h.update(std.bytes.of_str("${a.sound.at(b, n)} ")) }
+            for b in [pblood.sound.Band.Sub, .Bass, .Mid, .High, .Onset] { heard.push_u32_le(a.sound.at(b, n).to_bits()) }
         }
+        h.update(heard)
     }
     let d = h.finish()
     let k: u64 = 0
@@ -107,17 +110,22 @@ priv fn Film.leave_trail(f: Film, of: TrailOf, t: Trail, local: u64, a: Assets, 
     // the viewer can bring a simulation there
     if on == 0 && (ov.generator ?? f.shots[shot].generator).simulated() { return }
     let key = f.trail_key(shot, on, t, a, ov)
-    let dt = 1.0 / f.fps.to_f32()
-    let amount = if on > 0 { x.layers[layers + on - 3].trail } else if own == 0 { x.u.trail } else { x.ub.trail }
+    let u = if on > 0 { x.layers[layers + on - 3] } else if own == 0 { x.u } else { x.ub }
     x.trail_of.push(of)
-    x.trails.push(pblood.contract.TrailU {
+    x.trails.push(moved(u, f.fps, pblood.contract.TrailU {
         layer: (if on == 0 { own } else { layers + on - 1 }).to_u32(),
         key_lo: (key & 0xffff_ffff).to_u32(), key_hi: (key >> 32).to_u32(),
         step: (f.trail_past(shot, t) + local).to_u32(),
-        keep: 0.1f32.pow(dt / t.seconds), amount,
-        grow: (1.0 + t.grow).pow(dt), spin: t.spin * dt, drift_x: t.drift_x * dt, drift_y: t.drift_y * dt,
+        keep: 0.1f32.pow(1.0 / f.fps.to_f32() / t.seconds), amount: u.trail,
+        grow: 1.0, spin: 0.0, drift_x: 0.0, drift_y: 0.0,
         was_x: 0.0, was_y: 0.0, was_zoom: 1.0, was_roll: 0.0, margin: pblood.contract.TRAIL_MARGIN, since: 0,
-    })
+    }))
+}
+
+/// Step `n` of a trail, moving as `u` says: what the generator that leaves it has on that frame.
+priv fn moved(u: pblood.contract.FrameU, fps: u32, n: pblood.contract.TrailU) -> pblood.contract.TrailU {
+    let dt = 1.0 / fps.to_f32()
+    pblood.contract.TrailU { grow: (1.0 + u.trail_grow).pow(dt), spin: u.trail_spin * dt, drift_x: u.trail_drift_x * dt, drift_y: u.trail_drift_y * dt, ..n }
 }
 
 /// The inputs of a run of steps of one trail, on a grid of `w` by `h`.
@@ -158,7 +166,7 @@ pub fn Film.trail_steps(f: Film, a: Assets, ov: Overrides, of: TrailOf, at: pblo
         u.cam_zoom = u.cam_zoom / at.margin
         u.aperture = u.aperture / at.margin
         if s >= from {
-            let n = at
+            let n = moved(u, f.fps, at)
             n.step = s.to_u32()
             let c = was ?? u
             n.was_x = c.cam_x

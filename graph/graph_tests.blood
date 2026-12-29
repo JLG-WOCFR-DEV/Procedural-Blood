@@ -175,6 +175,7 @@ test "the signals of a layer go to its merge or to its generator" {
     assert why(edited(["{\"op\":\"connect\",\"from\":\"s1.merge2.track2\",\"to\":\"s1.optics\",\"port\":\"signals\"}"])?).contains("belongs to a feedback node")
     assert why(edited(["{\"op\":\"connect\",\"from\":\"s1.track0\",\"to\":\"s1.gen2.memory\",\"port\":\"signals\"}"])?).contains("belongs to the optics")
     assert why(edited(["{\"op\":\"connect\",\"from\":\"s1.merge2.track2\",\"to\":\"s0.gen.memory\",\"port\":\"signals\"}"])?).contains("only a trail follows them")
+    assert owner(.TrailSpin) == .Feedback && owner(.Trail) == .Feedback && !merge_owns("trail_grow")
 }
 
 test "a malformed graph says where" {

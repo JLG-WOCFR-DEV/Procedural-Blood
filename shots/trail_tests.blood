@@ -126,6 +126,9 @@ test "a trail is driven only where there is one" {
         assert why("{ \"shots\": [{ \"trail\": {}, \"layers\": [{ $x }] }] }").contains("leaves none")
         assert why("{ \"shots\": [{ $x, \"layers\": [{ \"trail\": {} }] }] }").contains("leaves none")
     }
+    let turns = "\"tracks\": [{ \"param\": \"trail_spin\", \"keys\": [{ \"t\": 0, \"v\": 1 }] }]"
+    assert why("{ \"shots\": [{ \"trail\": {}, $turns }] }").is_empty()
+    assert why("{ \"shots\": [{ $turns }] }").contains("'trail_spin'") && why("{ \"shots\": [{ \"trail\": {}, \"layers\": [{ $turns }] }] }").contains("'trail_spin'")
 }
 
 test "only the one who asks gets a trail that skips its beginning" {
@@ -161,4 +164,29 @@ test "each generator of a shot has a trail of its own" {
     // the viewer can bring a simulation in place of the shot's own: its layers keep theirs
     let v = compose(f, Assets {}, 60, 640, 360, Overrides { generator: .Some(.Physarum) })
     assert v.trails.len() == 2 && v.trails[0].layer == 2 && v.trail_of[0].on == 1
+}
+
+test "the motion of a trail follows keyframes and the sound, step by step" {
+    let own = TrailOf { shot: 0, on: 0 }
+    let turning = ", \"tracks\": [{ \"param\": \"trail_spin\", \"keys\": [{ \"t\": 0, \"v\": -1 }, { \"t\": 2, \"v\": 1, \"ease\": \"linear\" }] }], \"layers\": [{ \"generator\": \"cells\", \"trail\": { \"drift_x\": 0.3 } }]"
+    let f = film(turning)?
+    let x = trails_at(f, 100)
+    let s = f.trail_steps(Assets {}, Overrides {}, own, x[0], 0, 119, 320, 180)
+    // each step has the spin of its own frame, wherever the replay goes
+    assert (s.trails[0].spin * 60.0 + 1.0).abs() < 0.001 && s.trails[60].spin.abs() < 0.001 && (s.trails[90].spin * 60.0 - 0.5).abs() < 0.001
+    assert f.trail_steps(Assets {}, Overrides {}, own, x[0], 90, 90, 320, 180).trails[0].spin == s.trails[90].spin
+    // what is not driven keeps its setting
+    assert (s.trails[90].grow.pow(60.0) - 1.2).abs() < 0.001
+    // it is another trail, but not for the layer next to it
+    assert x[0].key_lo != trails_at(film("")?, 100)[0].key_lo
+    let still = trails_at(film(", \"layers\": [{ \"generator\": \"cells\", \"trail\": { \"drift_x\": 0.3 } }]")?, 100)
+    assert x[1].key_lo == still[1].key_lo && x[1].spin == 0.0
+    // a layer steers its own, the sound adds to it within bounds
+    let loud = Assets { sound: pblood.sound.Features { frames: 1, levels: [1.0, 1.0, 1.0, 1.0, 1.0] } }
+    let l = film(", \"layers\": [{ \"generator\": \"cells\", \"trail\": { \"drift_x\": 0.3 }, \"audio\": [{ \"param\": \"trail_drift_x\", \"band\": \"bass\", \"amount\": 0.3 }, { \"param\": \"trail_grow\", \"band\": \"bass\", \"amount\": -5 }] }]")?
+    let y = compose(l, loud, 0, 640, 360, Overrides {})
+    let q = l.trail_steps(loud, Overrides {}, TrailOf { shot: 0, on: 1 }, y.trails[1], 0, 0, 320, 180).trails[0]
+    assert (q.drift_x * 60.0 - 0.6).abs() < 0.001 && (q.grow.pow(60.0) - 0.1).abs() < 0.001
+    assert y.trails[1].key_lo != compose(l, Assets {}, 0, 640, 360, Overrides {}).trails[1].key_lo
+    assert y.trails[0].key_lo == trails_at(film("")?, 0)[0].key_lo
 }

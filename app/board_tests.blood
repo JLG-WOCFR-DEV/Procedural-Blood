@@ -188,9 +188,16 @@ test "a trail selected is what new signals drive" {
     update(mut s, Msg.Make { what: .Audio }, 0)
     let k = s.film.shots[0].audio.len()
     assert s.film.shots[0].audio[k - 1].param == .Trail && s.film.shots[0].audio[k - 1].amount == -0.8
+    // the next one drives something else, from what the trail is set to
+    press(mut s, middle(s, id))
+    update(mut s, Msg.Make { what: .Track }, 0)
+    assert s.board.net.nodes[s.board.picked() ?? 0].word("param", "") == "trail_drift_x"
+    choose(mut s, 0, 1, 0)
+    assert s.board.net.nodes[s.board.picked() ?? 0].word("param", "") == "trail_drift_y" && !s.board.draft
     // the shot's own tab has its knob too
     let knobs = look_knobs(s.film, 0, 0.0)
-    assert knobs[knobs.len() - 1].label == "trail" && knobs[knobs.len() - 1].value == 1.0
+    let n = knobs.len()
+    assert knobs[n - 5].label == "trail" && knobs[n - 5].value == 1.0 && knobs[n - 1].label == "trail_spin" && knobs[n - 1].value == 0.0
     for x in look_knobs(s.film, 1, 0.0) { assert x.label != "trail" }
 }
 

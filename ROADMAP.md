@@ -269,7 +269,15 @@ le studio en M6.
   - **Défaut corrigé au passage** : en pause dans une transition à deux traînées, modifier un seul des deux plans faisait jeter l'état
     de l'autre, et l'image était refusée. Les traînées d'une image ne se prennent plus leur place.
   - Film de référence allongé d'un plan à trois traînées : 66 images. L'ancien moteur donne les mêmes 61 premières.
-- [ ] **Limites restantes du feedback et des couches.** Réglages d'une traînée fixes sur la durée du plan (sauf l'intensité), et un générateur ne
+- [x] **Mouvement de la traînée animable.** `trail_drift_x`, `trail_drift_y`, `trail_grow` et `trail_spin` suivent des images-clés ou le son, dans
+  un plan comme dans une couche, dans le graphe (nœud `feedback`), l'éditeur et l'onglet `look`. Chaque pas prend les valeurs de sa propre
+  image : l'état ne dépend toujours que du numéro d'image.
+  - **Vérifié** avec six traînées animées à la fois, son compris : 16 sauts, 200 images à rebours et trois finitions identiques à la
+    lecture, bit à bit. Le film de référence d'avant donne les mêmes 66 images ; son dernier plan anime maintenant ces réglages.
+  - **Coût** : aucun pas ni aucune mémoire de plus. La clé d'une traînée qui écoute le son se calcule plus vite qu'avant : composer une
+    image à trois traînées passe de 258 à 71 µs dans l'essai.
+  - Contrairement à l'intensité, changer un de ces réglages refait la traînée.
+- [ ] **Limites restantes du feedback et des couches.** La durée d'une traînée (`seconds`) est fixe dans un plan, et un générateur ne
   reprend que sa propre image, pas celle d'un autre. Hors du studio, un saut
   lointain rejoue tout ce qui précède ; dans le studio, une traînée de 10 s ne gagne rien avant 20 s de plan.
   Le mode du microscope, l'exposition et l'étalonnage restent ceux du plan : l'optique ne passe qu'une fois, sur la scène fusionnée.

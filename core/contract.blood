@@ -166,7 +166,7 @@ pub const MAX_OVERLAYS: u64 = 16
 pub const MAX_TEXTS: u64 = 32
 pub const MAX_LUTS: u64 = 8
 
-/// Per-frame uniforms (272 bytes, 16-byte aligned), bound at `buffer(0)` of every kernel.
+/// Per-frame uniforms (288 bytes, 16-byte aligned), bound at `buffer(0)` of every kernel.
 @repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
 pub struct FrameU {
     // resolution
@@ -254,6 +254,11 @@ pub struct FrameU {
     pub open_pull: f32
     /// How much of this generator's trail shows; `TrailU.amount` is what the shaders read.
     pub trail: f32
+    /// How that trail moves by itself, each second; Blood turns it into the steps of `TrailU`.
+    pub trail_drift_x: f32
+    pub trail_drift_y: f32
+    pub trail_grow: f32
+    pub trail_spin: f32
 }
 
 /// One hero cell produced by Blood morphogenesis (`buffer(1)` for `Cells`).

@@ -270,8 +270,8 @@ priv fn parse_trail(x: Option<TrailSpec>, g: pblood.contract.Generator, i: u64) 
     if g.simulated() { fail SpecError { msg: "shot $i: ${g.label()} cannot have a trail, it is a simulation and has its own memory; cells, voronoi, vogel and fern can" } }
     if !(t.seconds >= 0.05 && t.seconds <= MAX_TRAIL) { fail SpecError { msg: "shot $i: a trail's seconds must be in 0.05..$MAX_TRAIL" } }
     if !(t.amount >= 0.0 && t.amount <= 1.0) { fail SpecError { msg: "shot $i: a trail's amount must be in 0..1" } }
-    if !(t.grow >= -0.9 && t.grow <= 4.0) { fail SpecError { msg: "shot $i: a trail's grow must be in -0.9..4 per second" } }
-    for v in [t.drift_x, t.drift_y, t.spin] { if !(v >= -10.0 && v <= 10.0) { fail SpecError { msg: "shot $i: a trail's drift_x, drift_y and spin must be in -10..10 per second" } } }
+    if !(t.grow >= MIN_GROW && t.grow <= MAX_GROW) { fail SpecError { msg: "shot $i: a trail's grow must be in $MIN_GROW..$MAX_GROW per second" } }
+    for v in [t.drift_x, t.drift_y, t.spin] { if !(v >= -MAX_DRIFT && v <= MAX_DRIFT) { fail SpecError { msg: "shot $i: a trail's drift_x, drift_y and spin must be in -$MAX_DRIFT..$MAX_DRIFT per second" } } }
     .Some(Trail { seconds: t.seconds, amount: t.amount, drift_x: t.drift_x, drift_y: t.drift_y, grow: t.grow, spin: t.spin })
 }
 
@@ -326,10 +326,10 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         let hears: Vec<LayerAudio> = []
         for m in l.audio { hears.push(LayerAudio { param: layer_param(m.param, g, i)?, band: parse_band(m.band, i)?, amount: m.amount }) }
         if l.trail is .None {
-            let moves_it = false
-            for tr in moves { if tr.param == .Trail { moves_it = true } }
-            for m in hears { if m.param == .Trail { moves_it = true } }
-            if moves_it { fail SpecError { msg: "shot $i: 'trail' is driven in a layer of ${g.label()} that leaves none: give it a trail, or remove what drives it" } }
+            let moved = ""
+            for tr in moves { if tr.param.on_trail() { moved = tr.param.label() } }
+            for m in hears { if m.param.on_trail() { moved = m.param.label() } }
+            if !moved.is_empty() { fail SpecError { msg: "shot $i: '$moved' is driven in a layer of ${g.label()} that leaves none: give it a trail, or remove what drives it" } }
         }
         layers.push(Layer {
             generator: g, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, fields: parse_fields(l.fields, i)?,
@@ -338,10 +338,10 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         })
     }
     let trail = parse_trail(ss.trail, gen, i)?
-    let moves_it = false
-    for tr in tracks { if tr.param == .Trail { moves_it = true } }
-    for m in mods { if m.param == .Trail { moves_it = true } }
-    if moves_it && trail is .None { fail SpecError { msg: "shot $i: 'trail' is driven, but the shot's own generator leaves none: give it a trail, or remove what drives it" } }
+    let moved = ""
+    for tr in tracks { if tr.param.trail_setting() is .Some(_) { moved = tr.param.label() } }
+    for m in mods { if m.param.trail_setting() is .Some(_) { moved = m.param.label() } }
+    if !moved.is_empty() && trail is .None { fail SpecError { msg: "shot $i: '$moved' is driven, but the shot's own generator leaves none: give it a trail, or remove what drives it" } }
     let speed: Vec<SpeedKey> = []
     for k in ss.speed { speed.push(SpeedKey { at: k.at, rate: k.rate }) }
     if speed.len() > 0 {

@@ -77,7 +77,7 @@ pub fn blank_frame() -> pblood.contract.FrameU {
         mode_b: 1, lut_a: 0, lut_b: 0, lut_b_mix: 0.0,
         cell_first: 0, seg_first: 0, field_first: 0, field_count: 0,
         part_count: 0, overlay_count: 0, focus_whip: 0.0, ink: 1.0,
-        open_x: 0.0, open_y: 0.0, open_pull: 0.0, trail: 0.0,
+        open_x: 0.0, open_y: 0.0, open_pull: 0.0, trail: 0.0, trail_drift_x: 0.0, trail_drift_y: 0.0, trail_grow: 0.0, trail_spin: 0.0,
     }
 }
 
@@ -116,6 +116,15 @@ pub fn Film.lived(f: Film, shot: u64, local: u64, simulated: bool) -> f64 {
     if ramp is .Ok(r) { lived - t + r.at(t) } else { lived }
 }
 
+/// The settings of `t` that can be animated.
+pub fn Trail.write(t: Trail, mut u: pblood.contract.FrameU) {
+    u.trail = t.amount
+    u.trail_drift_x = t.drift_x
+    u.trail_drift_y = t.drift_y
+    u.trail_grow = t.grow
+    u.trail_spin = t.spin
+}
+
 /// Camera, focal plane and trail of `s` at local time `t`, before its keyframes.
 priv fn Shot.frame_up(s: Shot, mut u: pblood.contract.FrameU, t: f64) {
     let tf = t.to_f32()
@@ -125,7 +134,7 @@ priv fn Shot.frame_up(s: Shot, mut u: pblood.contract.FrameU, t: f64) {
     u.cam_y = s.pan_y * tf / secs
     u.cam_roll = s.roll * tf / secs
     u.focus = s.focus_at(t)
-    u.trail = shown(s.trail)
+    trail_or_none(s.trail).write(mut u)
 }
 
 /// Camera, focal plane and trail of `shot` at local time `t`, keyframes included; the rest is blank.
@@ -306,6 +315,10 @@ fn Film.extra(f: Film, shot: u64, i: u64, t: f64, u: pblood.contract.FrameU, a: 
     l.phase_gain = now.relief
     l.dark_gain = now.glow
     l.trail = now.trail
+    l.trail_drift_x = now.trail_drift_x
+    l.trail_drift_y = now.trail_drift_y
+    l.trail_grow = now.trail_grow
+    l.trail_spin = now.trail_spin
     l.trans_seed = l.seed ^ 0x51ab
     l.open_x = f.shots[shot].layers[i].open_x
     l.open_y = f.shots[shot].layers[i].open_y
@@ -322,7 +335,8 @@ priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 /// not a number: the `optics` kernel evaluates both and mixes them with the transition's mask.
 priv fn blend_optics(mut u: pblood.contract.FrameU, b: pblood.contract.FrameU, p: f32) {
     for q in Param.all() {
-        if q is .Focus | .Zoom | .PanX | .PanY | .Roll | .Density | .Scale | .Wobble | .Trail { continue }
+        if q is .Focus | .Zoom | .PanX | .PanY | .Roll | .Density | .Scale | .Wobble { continue }
+        if q.trail_setting() is .Some(_) { continue }
         q.set(mut u, mix(q.get(u), q.get(b), p))
     }
     u.halo_radius = mix(u.halo_radius, b.halo_radius, p)
