@@ -67,10 +67,14 @@ pub struct LayerSpec {
     pub amount: f32 = 1.0
     pub soft: f32 = 0.16
     pub plane: f32 = 0.0
+    pub stain: f32 = 1.0
+    pub relief: f32 = 1.0
+    pub glow: f32 = 0.0
     pub open_x: f32 = 0.0
     pub open_y: f32 = 0.0
     pub open_pull: f32 = 0.0
     pub tracks: Vec<TrackSpec> = []
+    pub audio: Vec<AudioSpec> = []
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -210,6 +214,28 @@ priv fn key_specs(xs: [Key]) -> Vec<KeySpec> {
     keys
 }
 
+priv fn parse_band(s: str, i: u64) -> pblood.sound.Band fails { SpecError } {
+    pblood.sound.Band.parse(s) ?? fail SpecError { msg: "shot $i: unknown band '$s' (sub|bass|mid|high|onset)" }
+}
+
+/// A parameter of a layer made of `g`, which keyframes or the sound move.
+priv fn layer_param(name: str, g: pblood.contract.Generator, i: u64) -> LayerParam fails { SpecError } {
+    let p = LayerParam.parse(name) ?? fail SpecError { msg: "shot $i: nothing in a layer is called '$name' (${layer_words(false)})" }
+    if g.simulated() && p.shapes_simulation() { fail SpecError { msg: "shot $i: '$name' cannot be animated on a layer of ${g.label()}, a checkpointed simulation" } }
+    p
+}
+
+/// The parameters of a layer that can be animated, all of them or those of its merge.
+pub fn layer_words(merge: bool) -> str {
+    let s = ""
+    for p in LayerParam.all() {
+        if merge && p.shapes_simulation() { continue }
+        if !s.is_empty() { s.push(", ") }
+        s.push(p.label())
+    }
+    s
+}
+
 priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     if !(ss.seconds > 0.0) { fail SpecError { msg: "shot $i: seconds must be > 0" } }
     if !(ss.start >= 0.0 && ss.start <= MAX_START) { fail SpecError { msg: "shot $i: start must be in 0..$MAX_START seconds" } }
@@ -239,8 +265,7 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     for m in ss.audio {
         let param = Param.parse(m.param) ?? fail SpecError { msg: "shot $i: unknown audio param '${m.param}'" }
         if simulated && param.shapes_simulation() { fail SpecError { msg: "shot $i: '${m.param}' cannot follow audio on ${ss.generator}, a checkpointed simulation" } }
-        let band = pblood.sound.Band.parse(m.band) ?? fail SpecError { msg: "shot $i: unknown band '${m.band}' (sub|bass|mid|high|onset)" }
-        mods.push(AudioMod { param, band, amount: m.amount })
+        mods.push(AudioMod { param, band: parse_band(m.band, i)?, amount: m.amount })
     }
     let fields = parse_fields(ss.fields, i)?
     if ss.layers.len() > pblood.contract.MAX_LAYERS { fail SpecError { msg: "shot $i: at most ${pblood.contract.MAX_LAYERS} layers over its own generator" } }
@@ -249,15 +274,18 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         let g = pblood.contract.Generator.parse(l.generator) ?? fail SpecError { msg: "shot $i: unknown layer generator '${l.generator}'" }
         if !(l.amount >= 0.0 && l.amount <= 1.0) { fail SpecError { msg: "shot $i: a layer's amount must be in 0..1" } }
         if !(l.open_pull >= 0.0 && l.open_pull <= 1.0) { fail SpecError { msg: "shot $i: a layer's open_pull must be in 0..1" } }
+        if !(l.stain >= 0.0 && l.stain <= MAX_LIGHT && l.glow >= 0.0 && l.glow <= MAX_LIGHT) { fail SpecError { msg: "shot $i: a layer's stain and glow must be in 0..$MAX_LIGHT" } }
+        if !(l.relief >= -MAX_LIGHT && l.relief <= MAX_LIGHT) { fail SpecError { msg: "shot $i: a layer's relief must be in -$MAX_LIGHT..$MAX_LIGHT" } }
         let moves: Vec<LayerTrack> = []
         for tr in l.tracks {
-            let param = LayerParam.parse(tr.param) ?? fail SpecError { msg: "shot $i: a layer animates amount, soft or plane, not '${tr.param}'" }
-            moves.push(LayerTrack { param, keys: parse_keys(tr, i)? })
+            moves.push(LayerTrack { param: layer_param(tr.param, g, i)?, keys: parse_keys(tr, i)? })
         }
+        let hears: Vec<LayerAudio> = []
+        for m in l.audio { hears.push(LayerAudio { param: layer_param(m.param, g, i)?, band: parse_band(m.band, i)?, amount: m.amount }) }
         layers.push(Layer {
             generator: g, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, fields: parse_fields(l.fields, i)?,
             merge: pblood.contract.MergeKind.parse(l.merge) ?? fail SpecError { msg: "shot $i: unknown merge '${l.merge}' (stack|depth|noise)" },
-            amount: l.amount, soft: l.soft, plane: l.plane, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves,
+            amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves, audio: hears,
         })
     }
     let speed: Vec<SpeedKey> = []
@@ -308,9 +336,11 @@ pub fn encode_film(f: Film) -> str {
         for l in s.layers {
             let moves: Vec<TrackSpec> = []
             for tr in l.tracks { moves.push(TrackSpec { param: tr.param.label(), keys: key_specs(tr.keys) }) }
+            let hears: Vec<AudioSpec> = []
+            for m in l.audio { hears.push(AudioSpec { param: m.param.label(), band: m.band.label(), amount: m.amount }) }
             layers.push(LayerSpec {
                 generator: l.generator.label(), seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow,
-                fields: field_specs(l.fields), merge: l.merge.label(), amount: l.amount, soft: l.soft, plane: l.plane, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves,
+                fields: field_specs(l.fields), merge: l.merge.label(), amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves, audio: hears,
             })
         }
         let speed: Vec<SpeedSpec> = []

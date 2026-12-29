@@ -85,12 +85,15 @@ test "an edited graph answers with what changed and what was copied" {
     assert s.contains("changed {\"id\":\"s1.gen\"") && s.contains("as before: s0.clock, s0.gen, s0.optics") && s.contains("s0.clock, s0.gen fed several shots")
 }
 
-test "the merge of a layer has its own keyframes" {
+test "a layer has its own keyframes" {
     let film = "{ \"shots\": [{ \"layers\": [{ \"generator\": \"fern\", \"merge\": \"noise\" }] }] }"
     let a = apply(film, 0, .LayerKeys { layer: 0, param: "amount", json: "[{\"t\":0,\"v\":0},{\"t\":2,\"v\":0.6}]" })?
     let f = pblood.shots.decode_film(a)?
     let l = f.shots[0].layers[0]
-    assert l.at(0.0).0 == 0.0 && l.at(1.0).0 > 0.0 && l.at(1.0).0 < 0.6 && l.at(3.0).0 == 0.6
+    let quiet = pblood.sound.Features {}
+    assert l.at(0.0, quiet, 0).amount == 0.0 && l.at(1.0, quiet, 0).amount > 0.0 && l.at(1.0, quiet, 0).amount < 0.6 && l.at(3.0, quiet, 0).amount == 0.6
+    let b = pblood.shots.decode_film(apply(a, 0, .LayerKeys { layer: 0, param: "glow", json: "[{\"t\":0,\"v\":2}]" })?)?
+    assert b.shots[0].layers[0].tracks.len() == 2 && b.shots[0].layers[0].at(1.0, quiet, 0).glow == 2.0
     for bad in [Edit.LayerKeys { layer: 1, param: "amount", json: "[]" }, .LayerKeys { layer: 0, param: "exposure", json: "[{\"t\":0,\"v\":0}]" }] {
         assert (try apply(film, 0, bad)).is_err()
     }

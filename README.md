@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 149 tests
+blood test                                   # 150 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -114,10 +114,20 @@ The camera does start over: open on the framing the previous shot ended with, or
 | `soft` | width of the seam of `depth` and `noise` |
 | `open_x`, `open_y`, `open_pull` | `noise` only: the membrane opens first around this point of the specimen, as far as `open_pull` (0 to 1) says; it follows the camera |
 | `plane` | distance below the shot's own specimen, in focus units (negative: above) |
+| `stain` | multiplies what this layer absorbs, 0 to 8: at 0 it is a clear specimen, seen only by its relief; shows most in bright field |
+| `relief` | multiplies how strongly it bends light, -8 to 8: negative inverts its contrast; shows in phase, DIC and dark field |
+| `glow` | light its matter gives off by itself, 0 (none, the default) to 8; shows in every mode |
 | `generator`, `seed`, `density`, `scale`, `wobble`, `flow`, `fields` | as in a shot; the shot's `tracks` and `audio` drive its own generator only |
-| `tracks` | keyframes of `amount`, `soft` or `plane`, e.g. `[{ "param": "amount", "keys": [{ "t": 0, "v": 0 }, { "t": 3, "v": 0.6 }] }]` |
+| `tracks` | keyframes of `amount`, `soft`, `plane`, `stain`, `relief`, `glow`, `density`, `scale` or `wobble`, e.g. `[{ "param": "amount", "keys": [{ "t": 0, "v": 0 }, { "t": 3, "v": 0.6 }] }]` |
+| `audio` | the same parameters driven by the soundtrack, as in a shot: `[{ "param": "glow", "band": "bass", "amount": 0.9 }]` |
+
+`density`, `scale` and `wobble` stay fixed on a simulated layer. The microscope mode, exposure and grade belong to the shot and act on all its layers.
 
 ![films/layers_01.json: stack, noise and depth merges](docs/layers.jpg)
+
+[`films/pulse_01.json`](films/pulse_01.json): a layer that glows with the bass, one that takes up a stain, one that beats and glows.
+
+![films/pulse_01.json: the light of one layer, by sound and by keyframes](docs/pulse.jpg)
 
 ### The film as a typed graph
 
@@ -204,8 +214,8 @@ weak spot, 19 and 28: from one seed to the next they differ as much as from one 
 
 ### Reference hashes
 
-`--verify` compares a render with itself; `pblood golden` compares it with the past. It renders 50 frames of
-[`golden/reference.json`](golden/reference.json) (every generator, microscope mode, transition, merge and field, animated merges, specimens that go on over two shots) at 1080p `--strict`, forwards
+`--verify` compares a render with itself; `pblood golden` compares it with the past. It renders 54 frames of
+[`golden/reference.json`](golden/reference.json) (every generator, microscope mode, transition, merge and field, animated merges, light and specimens of a layer, specimens that go on over two shots) at 1080p `--strict`, forwards
 then backwards, and compares them with [`golden/hashes.json`](golden/hashes.json). It exits with 1 when a frame moved, and says whether the
 scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
 
@@ -326,7 +336,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `graph/kinds.blood`, `graph/graph.blood` | node kinds, ports and types; the graph and its JSON |
 | `graph/check.blood`, `graph/film.blood`, `graph/edit.blood`, `graph/build.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations, whole pieces added to a shot |
 | `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit |
-| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
+| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
 | `export/golden.blood`, `golden/` | reference film and its recorded hashes, per macOS build and GPU |

@@ -171,6 +171,28 @@ test "layers share the camera and optics of their shot, not its specimen" {
     assert raw.segs.len() == x.segs.len() && raw.segs[40].bx == x.segs[40].bx
 }
 
+test "a layer has its own light, and moves and listens by itself" {
+    let f = decode_film("{ \"audio\": \"synth\", \"shots\": [{ \"seconds\": 2.0, \"layers\": [
+        { \"generator\": \"fern\", \"stain\": 0.5, \"relief\": -2.0, \"tracks\": [{ \"param\": \"scale\", \"keys\": [{ \"t\": 0.0, \"v\": 0.6 }, { \"t\": 1.0, \"v\": 1.4 }] }],
+          \"audio\": [{ \"param\": \"glow\", \"band\": \"bass\", \"amount\": 2.0 }, { \"param\": \"amount\", \"band\": \"bass\", \"amount\": -0.25 }, { \"param\": \"density\", \"band\": \"bass\", \"amount\": 9.0 }] },
+        { \"generator\": \"cells\", \"seed\": 2 }] }] }")?
+    // the bass sounds on frame 60 only
+    let levels: Vec<f32> = Vec.filled(120 * 5, 0.0)
+    levels[60 * 5 + 1] = 0.5
+    let x = compose(f, Assets { sound: pblood.sound.Features { frames: 120, levels } }, 60, 640, 360, Overrides {})
+    let v = x.layers[0]
+    assert v.absorb == 0.5 && v.phase_gain == -2.0 && v.dark_gain == 1.0 && v.trans_p == 0.875 && v.density == 1.0 && v.scale == 1.4
+    // the other layer and the shot do not hear it, and the layer's light is not the shot's
+    let w = x.layers[1]
+    assert w.absorb == 1.0 && w.phase_gain == 1.0 && w.dark_gain == 0.0 && w.trans_p == 1.0 && w.scale == 1.0
+    let still = compose(f, Assets {}, 60, 640, 360, Overrides {})
+    assert x.u.absorb == still.u.absorb && x.u.phase_gain == still.u.phase_gain && x.u.exposure == still.u.exposure && x.u.density == still.u.density
+    assert still.layers[0].dark_gain == 0.0 && still.layers[0].trans_p == 1.0
+    // the specimen itself grows
+    let young = compose(f, Assets {}, 0, 640, 360, Overrides {})
+    assert (young.layers[0].scale - 0.6).abs() < 0.0001 && young.layers[1].scale == 1.0
+}
+
 test "during a transition each layer follows its own shot" {
     let f = decode_film(layered())?
     let x = compose(f, Assets { skeletons: f.skeletons() }, 150, 640, 360, Overrides {})
@@ -188,6 +210,13 @@ test "impossible layers are refused, and layers round-trip" {
     assert refused("{ \"shots\": [{ \"layers\": [{ \"merge\": \"add\" }] }] }")
     assert refused("{ \"shots\": [{ \"layers\": [{ \"amount\": 1.5 }] }] }")
     assert refused("{ \"shots\": [{ \"layers\": [{}, {}, {}] }] }")
+    for (key, v, ok) in [("stain", "-0.1", false), ("glow", "9", false), ("relief", "-9", false), ("relief", "-1", true), ("stain", "0", true)] {
+        assert refused("{ \"shots\": [{ \"layers\": [{ \"$key\": $v }] }] }") != ok
+    }
+    for (gen, param, ok) in [("cells", "scale", true), ("physarum", "scale", false), ("physarum", "glow", true), ("cells", "exposure", false)] {
+        assert refused("{ \"shots\": [{ \"layers\": [{ \"generator\": \"$gen\", \"audio\": [{ \"param\": \"$param\", \"band\": \"bass\", \"amount\": 0.2 }] }] }] }") != ok
+        assert refused("{ \"shots\": [{ \"layers\": [{ \"generator\": \"$gen\", \"tracks\": [{ \"param\": \"$param\", \"keys\": [{ \"t\": 0, \"v\": 1 }] }] }] }] }") != ok
+    }
     assert refused("{ \"shots\": [{ \"generator\": \"laminar\", \"speed\": [{ \"at\": 0.0, \"rate\": 2.0 }] }] }")
 }
 

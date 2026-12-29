@@ -93,7 +93,7 @@ test "selecting a node brings the playhead into its shot, and its dials rewrite 
     press(mut s, middle(s, "s1.merge1"))
     assert s.board.pick == "s1.merge1" && s.film.cursor(s.frame).shot == 1 && s.film.cursor(s.frame).local_t == 0.5
     let ks = shown_knobs(s)
-    assert ks.len() == 6 && ks[0].label == "amount" && ks[0].value == 1.0
+    assert ks.len() == 9 && ks[0].label == "amount" && ks[0].value == 1.0
     update(mut s, Msg.Turn { target: ks[0].target, v: 0.4 }, 0)
     assert s.film.shots[1].layers[0].amount == 0.4 && s.active == .Some(ks[0].target) && s.doc.dirty()
     update(mut s, Msg.Nudge { n: 1 }, 1)
@@ -138,8 +138,19 @@ test "the buttons add pieces and select them" {
     assert s.film.shots[0].layers.len() == 1 && s.board.pick == "s0.gen1" && !s.board.draft
     update(mut s, Msg.Make { what: .Field }, 0)
     assert s.film.shots[0].layers[0].fields.len() == 1
+    // the sound reaches the specimen of a layer, or its light through the merge
+    press(mut s, middle(s, "s0.gen1"))
     update(mut s, Msg.Make { what: .Audio }, 0)
-    assert s.film.audio == "synth" && s.film.shots[0].audio.len() == 1
+    assert s.film.audio == "synth" && s.film.shots[0].audio.len() == 0 && s.film.shots[0].layers[0].audio[0].param == .Scale
+    press(mut s, middle(s, "s0.merge1"))
+    update(mut s, Msg.Make { what: .Audio }, 0)
+    assert s.film.shots[0].layers[0].audio.len() == 2 && s.film.shots[0].layers[0].audio[1].param == .Glow
+    // and may drive anything else its reader owns
+    let names = match control(s.board.net, s.board.picked() ?? 0, "param") { .Choice { of } => of, _ => [] }
+    assert names.len() == 6 && names[5] == "glow"
+    press(mut s, middle(s, "s0.optics"))
+    update(mut s, Msg.Make { what: .Audio }, 0)
+    assert s.film.shots[0].audio.len() == 1
     update(mut s, Msg.Make { what: .Shot }, 0)
     assert s.film.shots.len() == 3 && s.film.shots[1].continues && s.film.cursor(s.frame).shot == 1 && s.board.pick == "s1.optics"
     update(mut s, Msg.Make { what: .Overlay }, 0)
@@ -263,14 +274,14 @@ test "the wheel and the pointer reach the board through the window" {
 test "an opening point and caption times show up once they mean something" {
     let s = opened()?
     press(mut s, middle(s, "s1.merge1"))
-    assert shown_knobs(s).len() == 6
+    assert shown_knobs(s).len() == 9
     let i = s.board.picked() ?? 0
     let keys = s.board.net.nodes[i].kind.params()
     for k in 0..keys.len() { if keys[k] == "merge" { update(mut s, Msg.Choose { key: k.to_u32(), d: -1 }, 0) } }
-    assert s.film.shots[1].layers[0].merge == .Depth && shown_knobs(s).len() == 3
+    assert s.film.shots[1].layers[0].merge == .Depth && shown_knobs(s).len() == 6
     update(mut s, Msg.Undo, 0)
     let ks = shown_knobs(s)
-    assert s.film.shots[1].layers[0].merge == .Noise && ks.len() == 6 && ks[5].label == "open_pull"
-    update(mut s, Msg.Turn { target: ks[5].target, v: 0.7 }, 0)
+    assert s.film.shots[1].layers[0].merge == .Noise && ks.len() == 9 && ks[8].label == "open_pull"
+    update(mut s, Msg.Turn { target: ks[8].target, v: 0.7 }, 0)
     assert s.film.shots[1].layers[0].open_pull == 0.7
 }

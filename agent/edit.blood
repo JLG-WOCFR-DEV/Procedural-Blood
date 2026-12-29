@@ -49,7 +49,7 @@ pub enum Edit {
     Remove
     /// Replaces the keys of one parameter; an empty list removes the track.
     Keys { param: str, json: str }
-    /// The same for the merge of extra layer `layer`, from 0.
+    /// The same for extra layer `layer`, from 0.
     LayerKeys { layer: u64, param: str, json: str }
     /// Merges fields into the object under `key`, such as the transition.
     Nested { key: str, json: str }

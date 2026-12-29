@@ -216,7 +216,7 @@ priv fn eases() -> Vec<str> {
 priv fn drivable(g: pblood.graph.Graph, i: u64) -> Vec<str> {
     let out: Vec<str> = []
     let who: Option<pblood.graph.Kind> = if reader(g, g.nodes[i].id) is .Some(r) { .Some(g.nodes[r].kind) } else { .None }
-    if who == .Some(.Merge) || who is .None { for p in pblood.shots.LayerParam.all() { if g.nodes[i].kind == .Track { out.push(p.label()) } } }
+    if who == .Some(.Merge) || who is .None { for p in pblood.shots.LayerParam.all() { if !p.shapes_simulation() { out.push(p.label()) } } }
     if who == .Some(.Merge) { return out }
     for p in pblood.shots.Param.all() { if who is .None || p.shapes_simulation() == (who == .Some(.Generator)) { out.push(p.label()) } }
     out
@@ -225,7 +225,13 @@ priv fn drivable(g: pblood.graph.Graph, i: u64) -> Vec<str> {
 /// Bounds of the parameter called `name`, of a shot or of a merge.
 priv fn named_range(name: str) -> Range {
     if pblood.shots.Param.parse(name) is .Some(p) { return param_range(p) }
-    if name == "soft" { Range { lo: 0.005, hi: 0.6, step: 0.005 } } else if name == "plane" { Range { lo: -1.0, hi: 1.0, step: 0.01 } } else { Range { lo: 0.0, hi: 1.0, step: 0.01 } }
+    match name {
+        "soft" => Range { lo: 0.005, hi: 0.6, step: 0.005 },
+        "plane" => Range { lo: -1.0, hi: 1.0, step: 0.01 },
+        "stain" | "glow" => Range { lo: 0.0, hi: 4.0, step: 0.02 },
+        "relief" => Range { lo: -4.0, hi: 4.0, step: 0.02 },
+        _ => Range { lo: 0.0, hi: 1.0, step: 0.01 },
+    }
 }
 
 pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
@@ -258,6 +264,7 @@ pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
         "soft" => if k == .Field { dial(0.01, 1.5, 0.01) } else { dial(0.005, 0.6, 0.005) },
         "amount" => if k == .Audio { dial(-2.0, 2.0, 0.02) } else if k == .Field { dial(0.0, 2.0, 0.01) } else { dial(0.0, 1.0, 0.01) },
         "plane" | "open_x" | "open_y" => dial(-1.0, 1.0, 0.01),
+        "stain" | "relief" | "glow" => Control.Dial { range: named_range(key) },
         "open_pull" => dial(0.0, 1.0, 0.01),
         "caption_at" | "caption_hold" => dial(0.0, 10.0, 0.05),
         "caption_fade" => dial(0.0, 3.0, 0.05),

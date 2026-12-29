@@ -231,15 +231,15 @@ priv fn Film.extras(f: Film, shot: u64, t: f64, u: pblood.contract.FrameU, a: As
     let slot = f.skeleton_slot(shot) + 1
     for i in 0..f.shots[shot].layers.len() {
         let l = u
-        let (amount, soft, plane) = f.shots[shot].layers[i].at(t)
+        let now = f.shots[shot].layers[i].at(t, a.sound, u.frame.to_u64())
         let g = f.shots[shot].layers[i].generator
         l.gen_kind = g.id()
         l.seed = f.seed * 7919 + f.shots[shot].layers[i].seed
-        l.density = f.shots[shot].layers[i].density
-        l.scale = f.shots[shot].layers[i].scale
-        l.wobble = f.shots[shot].layers[i].wobble
+        l.density = now.density
+        l.scale = now.scale
+        l.wobble = now.wobble
         l.flow = f.shots[shot].layers[i].flow
-        l.focus = u.focus - plane
+        l.focus = u.focus - now.plane
         l.focus_whip = 0.0
         l.hidden = 0
         if g.simulated() {
@@ -247,8 +247,12 @@ priv fn Film.extras(f: Film, shot: u64, t: f64, u: pblood.contract.FrameU, a: As
             l.dt = 1.0 / f.fps.to_f32()
         }
         l.trans_kind = f.shots[shot].layers[i].merge.id()
-        l.trans_p = amount
-        l.trans_soft = std.num.max(soft, 0.005)
+        l.trans_p = now.amount
+        l.trans_soft = std.num.max(now.soft, 0.005)
+        // the optics run once, on the shot's own values: a layer's hold what `layer_merge` does to it
+        l.absorb = now.stain
+        l.phase_gain = now.relief
+        l.dark_gain = now.glow
         l.trans_seed = l.seed ^ 0x51ab
         l.open_x = f.shots[shot].layers[i].open_x
         l.open_y = f.shots[shot].layers[i].open_y

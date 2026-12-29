@@ -40,13 +40,18 @@ priv fn Graph.check_node(g: Graph, n: Node) fails { Bad } {
         for f in n.into("signals") {
             let j = g.find(f) ?? continue
             let name = g.nodes[j].word("param", "")
-            if pblood.shots.LayerParam.parse(name) is .Some(_) { fail Bad { msg: "${n.id}.signals: $f drives '$name', which belongs to a merge" } }
+            if merge_owns(name) { fail Bad { msg: "${n.id}.signals: $f drives '$name', which belongs to a merge" } }
             let p = pblood.shots.Param.parse(name) ?? fail Bad { msg: "$f: unknown param '$name'" }
             if p.shapes_simulation() != (n.kind == .Generator) {
                 fail Bad { msg: "${n.id}.signals: $f drives '$name', which belongs to the ${if n.kind == .Generator { "optics" } else { "generator" }}" }
             }
         }
     }
+}
+
+/// True when `name` is what a merge does to its layer; the rest of a layer is its generator's.
+pub fn merge_owns(name: str) -> bool {
+    if pblood.shots.LayerParam.parse(name) is .Some(p) { !p.shapes_simulation() } else { false }
 }
 
 /// Nodes the film will hold several times, because several shots are made from them.
@@ -78,8 +83,9 @@ priv fn Graph.check_merge(g: Graph, n: Node) fails { Bad } {
     for f in n.into("signals") {
         let j = g.find(f) ?? continue
         let name = g.nodes[j].word("param", "")
-        if pblood.shots.LayerParam.parse(name) is .None { fail Bad { msg: "${n.id}.signals: a merge animates amount, soft or plane, and $f drives '$name'" } }
-        if g.nodes[j].kind == .Audio { fail Bad { msg: "${n.id}.signals: a merge follows keyframes only, and $f is audio" } }
+        if merge_owns(name) { continue }
+        let whose = if pblood.shots.LayerParam.parse(name) is .Some(_) { ", which belongs to the generator of the layer, ${n.one("over") ?? ""}" } else { "" }
+        fail Bad { msg: "${n.id}.signals: a merge animates ${pblood.shots.layer_words(true)}, and $f drives '$name'$whose" }
     }
 }
 

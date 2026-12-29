@@ -189,7 +189,7 @@ le studio en M6.
     avec des couches, 826 Mio avec le physarum.
 - [x] **Empreintes de référence** (`pblood golden`). `--verify` compare un rendu à lui-même ; ceci le compare au passé, donc
   détecte aussi un changement venu du shader, du moteur, de macOS ou du GPU.
-  - 50 images d'un film dédié (sept générateurs, quatre modes, cinq transitions, trois fusions et leurs réglages animés, quatre
+  - 54 images d'un film dédié (sept générateurs, quatre modes, cinq transitions, trois fusions et leurs réglages animés, quatre
     champs, spécimens qui se poursuivent d'un plan à l'autre) en 1080p `--strict`, rendues dans les deux sens. Un test refuse un
     film de référence qui ne couvrirait plus tout.
   - Deux empreintes par image : la scène (G-buffer) et l'image finale, pour savoir d'où vient l'écart. Elles sont rangées par
@@ -216,8 +216,14 @@ le studio en M6.
     `render --verify` affiche désormais le nombre de pas rejoués.
   - Reste : un saut au hasard dans un plan de 24 s peut encore rejouer environ 500 pas. Temps à mesurer au calme.
 - [ ] **Limites du graphe.** Un `feedback` libre (réinjecter n'importe quelle couche) est refusé : il lui faudrait ses propres
-  checkpoints, sinon une image dépendrait de l'ordre de lecture. D'une couche, on anime `amount`, `soft` et `plane`,
-  mais ni la lumière ni le spécimen, et rien n'y est piloté par le son. Les noms de nœuds ne sont pas conservés dans le film.
+  checkpoints, sinon une image dépendrait de l'ordre de lecture. Les noms de nœuds ne sont pas conservés dans le film.
+  Le mode du microscope, l'exposition et l'étalonnage restent ceux du plan : l'optique ne passe qu'une fois, sur la scène fusionnée.
+- [x] **Lumière, spécimen et son par couche.** `stain` (absorption), `relief` (déphasage, contraste inversé si négatif) et `glow`
+  (lumière propre) agissent sur une seule couche, à la fusion. Clés et bandes audio pilotent ces trois réglages, ceux de la
+  fusion, et `density`, `scale`, `wobble` si la couche n'est pas simulée. Même chose dans le graphe, l'éditeur et le MCP.
+  - Exemple : [`films/pulse_01.json`](films/pulse_01.json), identique bit à bit à rebours en 960x540.
+  - Rien n'a bougé pour les films existants : les 50 images de référence étaient identiques avant l'ajout de deux plans au film de
+    référence, qui en compte maintenant 54.
 - [x] **Un vrai agent au montage.** Claude Opus 5.6, avec les seuls outils de `pblood mcp` et une note d'intention, a monté
   [`germination_01`](films/germination_01.json) (21,6 s) ; un second, neuf, l'a repris d'après des notes de réalisateur :
   [`germination_02`](films/germination_02.json) (22,8 s). Les deux sont exportés en 1080p, 1 à 2 $ et 11 à 20 min chacun.

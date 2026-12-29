@@ -76,18 +76,53 @@ pub struct Key { pub t: f64, pub v: f32, pub ease: motion.Ease = .CubicInOut }
 /// Keyframes of one parameter, sorted by time.
 pub struct Track { pub param: Param, pub keys: Vec<Key> }
 
-/// What can be animated in the merge of an extra layer.
+/// What can be animated in an extra layer: how it is merged, the light it takes, its specimen.
 @derive(Copy, Eq, Show)
-pub enum LayerParam { Amount, Soft, Plane }
+pub enum LayerParam { Amount, Soft, Plane, Stain, Relief, Glow, Density, Scale, Wobble }
 
-pub fn LayerParam.all() -> Vec<LayerParam> { [.Amount, .Soft, .Plane] }
-pub fn LayerParam.label(p: LayerParam) -> str { match p { .Amount => "amount", .Soft => "soft", .Plane => "plane" } }
+pub fn LayerParam.all() -> Vec<LayerParam> { [.Amount, .Soft, .Plane, .Stain, .Relief, .Glow, .Density, .Scale, .Wobble] }
+pub fn LayerParam.label(p: LayerParam) -> str {
+    match p {
+        .Amount => "amount", .Soft => "soft", .Plane => "plane", .Stain => "stain", .Relief => "relief", .Glow => "glow",
+        .Density => "density", .Scale => "scale", .Wobble => "wobble",
+    }
+}
 pub fn LayerParam.parse(s: str) -> Option<LayerParam> {
     for p in LayerParam.all() { if p.label() == s { return .Some(p) } }
     .None
 }
 
-/// Keyframes of one merge parameter, in shot time.
+/// True for what defines the specimen, as for `Param`: refused on a simulated layer.
+pub fn LayerParam.shapes_simulation(p: LayerParam) -> bool { p is .Density | .Scale | .Wobble }
+
+/// The values a layer has on one frame.
+@derive(Copy, Show)
+pub struct LayerNow {
+    pub amount: f32, pub soft: f32, pub plane: f32
+    pub stain: f32, pub relief: f32, pub glow: f32
+    pub density: f32, pub scale: f32, pub wobble: f32
+}
+
+pub fn LayerParam.get(p: LayerParam, n: LayerNow) -> f32 {
+    match p {
+        .Amount => n.amount, .Soft => n.soft, .Plane => n.plane, .Stain => n.stain, .Relief => n.relief, .Glow => n.glow,
+        .Density => n.density, .Scale => n.scale, .Wobble => n.wobble,
+    }
+}
+
+pub fn LayerParam.set(p: LayerParam, mut n: LayerNow, v: f32) {
+    match p {
+        .Amount => { n.amount = std.num.clamp(v, 0.0, 1.0) }, .Soft => { n.soft = v }, .Plane => { n.plane = v },
+        .Stain => { n.stain = std.num.clamp(v, 0.0, MAX_LIGHT) }, .Relief => { n.relief = std.num.clamp(v, -MAX_LIGHT, MAX_LIGHT) },
+        .Glow => { n.glow = std.num.clamp(v, 0.0, MAX_LIGHT) },
+        .Density => { n.density = std.num.clamp(v, 0.0, 1.0) }, .Scale => { n.scale = std.num.max(v, 0.05) }, .Wobble => { n.wobble = v },
+    }
+}
+
+/// Bound of `stain`, `relief` (either sign) and `glow`.
+pub const MAX_LIGHT: f32 = 8.0
+
+/// Keyframes of one parameter of a layer, in shot time.
 pub struct LayerTrack { pub param: LayerParam, pub keys: Vec<Key> }
 
 pub fn Track.at(tr: Track, t: f64) -> f32 { keys_at(tr.keys, t) }
@@ -109,6 +144,10 @@ pub fn keys_at(keys: [Key], t: f64) -> f32 {
 /// Adds `amount * band(frame)` to a parameter.
 @derive(Copy, Show)
 pub struct AudioMod { pub param: Param, pub band: pblood.sound.Band, pub amount: f32 }
+
+/// The same for a parameter of an extra layer.
+@derive(Copy, Show)
+pub struct LayerAudio { pub param: LayerParam, pub band: pblood.sound.Band, pub amount: f32 }
 
 /// Generator playback rate from `at` seconds on; rates are eased between keys (speed ramps).
 @derive(Copy, Show)

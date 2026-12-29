@@ -135,7 +135,8 @@ pub fn TransitionKind.hidden(k: TransitionKind, p: f32) -> u32 {
 }
 
 /// How an extra layer of a shot joins the ones under it, in the G-buffer (`layer_merge`). The
-/// layer's own `FrameU` carries it in `trans_kind`, `trans_p` (amount), `trans_soft`, `trans_seed`.
+/// layer's own `FrameU` carries it in `trans_kind`, `trans_p` (amount), `trans_soft`, `trans_seed`, and
+/// its light in `absorb` (stain), `phase_gain` (relief) and `dark_gain` (glow).
 @derive(Copy, Eq, Show)
 pub enum MergeKind {
     /// Two specimens on top of each other: absorbance and optical paths add up.

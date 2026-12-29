@@ -46,6 +46,11 @@ pub struct Layer {
     pub soft: f32 = 0.16
     /// Distance under the shot's own specimen (negative: above it), in focus units.
     pub plane: f32 = 0.0
+    /// The light the layer takes, relative to the shot's: how much it absorbs, how strongly it bends
+    /// light (negative: contrast inverted), and what it gives off by itself.
+    pub stain: f32 = 1.0
+    pub relief: f32 = 1.0
+    pub glow: f32 = 0.0
     /// The noise mask opens first around (`open_x`, `open_y`) in the
     /// specimen; `open_pull` is how much that point
     /// decides: 0 leaves the noise alone, 1 opens one ragged hole there.
@@ -53,18 +58,18 @@ pub struct Layer {
     pub open_y: f32 = 0.0
     pub open_pull: f32 = 0.0
     pub tracks: Vec<LayerTrack> = []
+    pub audio: Vec<LayerAudio> = []
 }
 
-/// `amount`, `soft` and `plane` of the layer at shot time `t`.
-pub fn Layer.at(l: Layer, t: f64) -> (f32, f32, f32) {
-    let amount = l.amount
-    let soft = l.soft
-    let plane = l.plane
-    for tr in l.tracks {
-        let v = keys_at(tr.keys, t)
-        match tr.param { .Amount => { amount = std.num.clamp(v, 0.0, 1.0) }, .Soft => { soft = v }, .Plane => { plane = v } }
+/// The layer at shot time `t`, with what the sound of the film's frame `frame` adds.
+pub fn Layer.at(l: Layer, t: f64, sound: pblood.sound.Features, frame: u64) -> LayerNow {
+    let n = LayerNow {
+        amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow,
+        density: l.density, scale: l.scale, wobble: l.wobble,
     }
-    (amount, soft, plane)
+    for tr in l.tracks { tr.param.set(mut n, keys_at(tr.keys, t)) }
+    for m in l.audio { m.param.set(mut n, m.param.get(n) + m.amount * sound.at(m.band, frame)) }
+    n
 }
 
 /// Longest a specimen may have lived when a shot opens on it, in seconds.

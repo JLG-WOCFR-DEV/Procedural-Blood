@@ -91,6 +91,28 @@
           { "param": "amount", "keys": [{ "t": 0.0, "v": 1.0 }, { "t": 1.4, "v": 0.3, "ease": "linear" }] }
         ] }
       ]
+    },
+    {
+      "generator": "vogel", "mode": "phase", "seconds": 1.5, "seed": 53, "focus_from": 0.5, "focus_to": 0.5,
+      "layers": [
+        { "generator": "cells", "seed": 23, "merge": "stack", "stain": 2.0, "tracks": [
+          { "param": "relief", "keys": [{ "t": 0.0, "v": 2.0 }, { "t": 1.4, "v": -1.0, "ease": "linear" }] },
+          { "param": "glow", "keys": [{ "t": 0.0, "v": 0.0 }, { "t": 1.4, "v": 0.5 }] }
+        ], "audio": [{ "param": "glow", "band": "bass", "amount": 0.4 }] }
+      ]
+    },
+    {
+      "generator": "voronoi", "mode": "brightfield", "seconds": 1.5, "seed": 37, "focus_from": 0.5, "focus_to": 0.5,
+      "layers": [
+        { "generator": "fern", "seed": 71, "merge": "depth", "plane": -0.1, "tracks": [
+          { "param": "stain", "keys": [{ "t": 0.0, "v": 0.0 }, { "t": 1.4, "v": 3.0, "ease": "linear" }] },
+          { "param": "scale", "keys": [{ "t": 0.0, "v": 0.7 }, { "t": 1.4, "v": 1.2 }] },
+          { "param": "wobble", "keys": [{ "t": 0.0, "v": 0.4 }, { "t": 1.4, "v": 1.6 }] }
+        ], "audio": [{ "param": "scale", "band": "bass", "amount": 0.2 }] },
+        { "generator": "cells", "seed": 29, "merge": "noise", "amount": 0.5, "tracks": [
+          { "param": "density", "keys": [{ "t": 0.0, "v": 0.3 }, { "t": 1.4, "v": 0.95 }] }
+        ] }
+      ]
     }
   ]
 }

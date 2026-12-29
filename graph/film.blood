@@ -28,6 +28,23 @@ priv fn Graph.add_generator(mut g: Graph, v: std.json.Value, base: str, id: str,
     if loops { g.nodes.push(Node { id: "$id.memory", kind: .Feedback, wires: [Wire { port: "layer", from: [id.clone()] }] }) }
 }
 
+/// Adds the tracks and audio nodes of `v`, a shot or a layer, and sorts them by the node they drive:
+/// its generator, or what shows it. They keep their film order as node order.
+priv fn Graph.add_signals(mut g: Graph, v: std.json.Value, base: str, source: str, mut to_gen: Vec<str>, mut others: Vec<str>) fails { Bad } {
+    for key in ["tracks", "audio"] {
+        let kind: Kind = if key == "tracks" { .Track } else { .Audio }
+        let k: u64 = 0
+        for x in pblood.json.items(v, key) {
+            let n = Node { id: "$base.${kind.label()}$k", kind, params: settings(json_of(x)?, kind) }
+            if kind == .Audio && !source.is_empty() { n.wires.push(Wire { port: "sound", from: ["sound"] }) }
+            let shapes = if pblood.shots.Param.parse(n.word("param", "")) is .Some(p) { p.shapes_simulation() } else { false }
+            if shapes { to_gen.push(n.id.clone()) } else { others.push(n.id.clone()) }
+            g.nodes.push(n)
+            k += 1
+        }
+    }
+}
+
 /// The graph of a film. Shot 2 is made of `s2.clock`, `s2.gen`, `s2.optics` and so on.
 pub fn from_film(film: str) -> Graph fails { Bad } {
     let _ = pblood.shots.decode_film(film) catch { pblood.shots.SpecError { msg } => fail Bad { msg } }
@@ -43,33 +60,19 @@ pub fn from_film(film: str) -> Graph fails { Bad } {
         let clock = Node { id: "$s.clock", kind: .Clock, params: settings(v, .Clock) }
         if (pblood.json.value(v, "continues") ?? "") == "true" { clock.wires.push(Wire { port: "after", from: ["s${i - 1}.clock"] }) }
         g.nodes.push(clock)
-        // signals keep their film order as node order, whichever node they drive
         let to_gen: Vec<str> = []
         let to_optics: Vec<str> = []
-        for key in ["tracks", "audio"] {
-            let kind: Kind = if key == "tracks" { .Track } else { .Audio }
-            let k: u64 = 0
-            for x in pblood.json.items(v, key) {
-                let n = Node { id: "$s.${kind.label()}$k", kind, params: settings(json_of(x)?, kind) }
-                if kind == .Audio && !source.is_empty() { n.wires.push(Wire { port: "sound", from: ["sound"] }) }
-                let shapes = if pblood.shots.Param.parse(n.word("param", "")) is .Some(p) { p.shapes_simulation() } else { false }
-                if shapes { to_gen.push(n.id.clone()) } else { to_optics.push(n.id.clone()) }
-                g.nodes.push(n)
-                k += 1
-            }
-        }
+        g.add_signals(v, s, source, mut to_gen, mut to_optics)?
         g.add_generator(v, s, "$s.gen", to_gen)?
         let top = "$s.gen"
         let k: u64 = 1
         for x in pblood.json.items(v, "layers") {
             let l = json_of(x)?
-            g.add_generator(l, s, "$s.gen$k", [])?
             let id = "$s.merge$k"
             let moves: Vec<str> = []
-            for t in pblood.json.items(l, "tracks") {
-                moves.push("$id.track${moves.len()}")
-                g.nodes.push(Node { id: moves[moves.len() - 1].clone(), kind: .Track, params: settings(json_of(t)?, .Track) })
-            }
+            let shapes: Vec<str> = []
+            g.add_signals(l, id, source, mut shapes, mut moves)?
+            g.add_generator(l, s, "$s.gen$k", shapes)?
             let m = Node { id: id.clone(), kind: .Merge, params: settings(l, .Merge), wires: [Wire { port: "under", from: [top] }, Wire { port: "over", from: ["$s.gen$k"] }] }
             if moves.len() > 0 { m.wires.push(Wire { port: "signals", from: moves }) }
             g.nodes.push(m)
@@ -119,6 +122,27 @@ priv fn Graph.take_generator(g: Graph, i: u64, mut o: Obj) {
         if g.find(f) is .Some(j) { let x = Obj {}; x.take(g.nodes[j]); fields.push(x.json()) }
     }
     if fields.len() > 0 { o.set("fields", pblood.json.list(fields)) }
+}
+
+/// The tracks and audio nodes that drive the generator `gen` and what shows it, `eye`.
+priv fn Graph.take_signals(g: Graph, gen: u64, eye: u64, mut o: Obj) fails { Bad } {
+    let tracks: Vec<str> = []
+    let audio: Vec<str> = []
+    let signals = g.nodes[gen].into("signals")
+    for s in g.nodes[eye].into("signals") { signals.push(s.clone()) }
+    let sound = g.playing()
+    for i in 0..g.nodes.len() {
+        for s in signals {
+            if s != g.nodes[i].id { continue }
+            let x = Obj {}
+            x.take(g.nodes[i])
+            if g.nodes[i].kind == .Track { tracks.push(x.json()); continue }
+            if (g.nodes[i].one("sound") ?? "") != sound { fail Bad { msg: if sound.is_empty() { "$s follows a soundtrack the output does not play" } else { "$s.sound must be $sound, the soundtrack the output plays" } } }
+            audio.push(x.json())
+        }
+    }
+    if tracks.len() > 0 { o.set("tracks", pblood.json.list(tracks)) }
+    if audio.len() > 0 { o.set("audio", pblood.json.list(audio)) }
 }
 
 /// One shot, from the node that ends it back to its generators.
@@ -171,34 +195,15 @@ priv fn Graph.shot(g: Graph, end: u64, before: str, mut last_clock: str) -> str 
         let over = g.source(g.nodes[m], "over")?
         if g.nodes[over].kind != .Generator { fail Bad { msg: "${g.nodes[m].id}.over is ${g.nodes[over].id}, another merge: layers pile up one at a time, chain merges through 'under'" } }
         if g.source(g.nodes[over], "time")? != clock { fail Bad { msg: "${g.nodes[over].id} and ${g.nodes[base].id} are in the same shot: they must share ${g.nodes[clock].id}" } }
-        if g.nodes[over].into("signals").len() > 0 { fail Bad { msg: "${g.nodes[over].id}.signals: only the shot's own generator (${g.nodes[base].id}) can be animated" } }
         let l = Obj {}
         g.take_generator(over, mut l)
         l.take(g.nodes[m])
-        let moves: Vec<str> = []
-        for f in g.nodes[m].into("signals") { if g.find(f) is .Some(j) { let x = Obj {}; x.take(g.nodes[j]); moves.push(x.json()) } }
-        if moves.len() > 0 { l.set("tracks", pblood.json.list(moves)) }
+        g.take_signals(over, m, mut l)?
         layers.push(l.json())
     }
     if layers.len() > 0 { o.set("layers", pblood.json.list(layers)) }
 
-    let tracks: Vec<str> = []
-    let audio: Vec<str> = []
-    let signals = g.nodes[base].into("signals")
-    for s in g.nodes[optics].into("signals") { signals.push(s.clone()) }
-    let sound = g.playing()
-    for i in 0..g.nodes.len() {
-        for s in signals {
-            if s != g.nodes[i].id { continue }
-            let x = Obj {}
-            x.take(g.nodes[i])
-            if g.nodes[i].kind == .Track { tracks.push(x.json()); continue }
-            if (g.nodes[i].one("sound") ?? "") != sound { fail Bad { msg: if sound.is_empty() { "$s follows a soundtrack the output does not play" } else { "$s.sound must be $sound, the soundtrack the output plays" } } }
-            audio.push(x.json())
-        }
-    }
-    if tracks.len() > 0 { o.set("tracks", pblood.json.list(tracks)) }
-    if audio.len() > 0 { o.set("audio", pblood.json.list(audio)) }
+    g.take_signals(base, optics, mut o)?
     if cut is .Some(t) { o.set("transition", t) }
     o.json()
 }

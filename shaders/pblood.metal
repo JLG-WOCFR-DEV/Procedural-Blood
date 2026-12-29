@@ -1515,13 +1515,22 @@ kernel void layer_merge(constant FrameU &u [[buffer(0)]],
     float4 A0 = float4(a0.read(gid)), A1 = float4(a1.read(gid)), A2 = float4(a2.read(gid));
     // the layer was rendered in its own depths: `focus` differs by the distance between the planes
     B2.x = clamp(B2.x + u.focus - l.focus, 0.0, 1.0);
+    // The light of this layer alone. What hides and mixes stays its matter, however little it absorbs.
+    float cover = B0.a, stain = l.absorb, relief = l.phase_gain, glow = l.dark_gain;
+    if (stain != 1.0 || relief != 1.0 || glow != 0.0) {
+        B0 = float4(B0.rgb * stain, min(B0.a * stain, 1.0));
+        B1 = float4(normalize(float3(B1.xy * relief, max(B1.z, 1e-3))), B1.w * relief);
+        // matter that gives light is seen by it, in every mode, rather than through the lamp's
+        B2.z += glow * cover;
+        B2.w = mix(B2.w, 1.0, min(glow, 1.0) * cover);
+    }
     if (l.trans_kind == 2u) {
         // the nearest layer hides the other where it has matter
         float over = smoothstep(-soft, soft, A2.x - B2.x);
-        ka = 1.0 - over * amount * B0.a;
+        ka = 1.0 - over * amount * cover;
         kb = amount * (1.0 - (1.0 - over) * A0.a);
     }
-    float da = A0.a * ka, db = B0.a * kb;
+    float da = A0.a * ka, db = cover * kb;
     float4 g0 = A0 * ka + B0 * kb;
     float3 nrm = A1.xyz * ka + B1.xyz * kb + float3(0.0, 0.0, 1e-3);
     if (l.trans_kind == 1u) {
