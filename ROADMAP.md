@@ -216,8 +216,11 @@ le studio en M6.
     `render --verify` affiche désormais le nombre de pas rejoués.
   - Reste : un saut au hasard dans un plan de 24 s peut encore rejouer environ 500 pas. Temps à mesurer au calme.
 - [ ] **Limites du graphe.** Un `feedback` libre (réinjecter n'importe quelle couche) est refusé : il lui faudrait ses propres
-  checkpoints, sinon une image dépendrait de l'ordre de lecture. Les noms de nœuds ne sont pas conservés dans le film.
+  checkpoints, sinon une image dépendrait de l'ordre de lecture.
   Le mode du microscope, l'exposition et l'étalonnage restent ceux du plan : l'optique ne passe qu'une fois, sur la scène fusionnée.
+- [x] **Noms de nœuds conservés.** Un nom donné dans l'éditeur, dans un graphe ou par un agent (`rename`) est écrit dans le film, à
+  côté de ce qu'il désigne, et suit son nœud quand les plans bougent. Les nœuds sans nom gardent celui de leur rang, et un film
+  que personne n'a nommé ne change pas d'un octet. Deux copies d'un même plan : la première garde le nom.
 - [x] **Lumière, spécimen et son par couche.** `stain` (absorption), `relief` (déphasage, contraste inversé si négatif) et `glow`
   (lumière propre) agissent sur une seule couche, à la fusion. Clés et bandes audio pilotent ces trois réglages, ceux de la
   fusion, et `density`, `scale`, `wobble` si la couche n'est pas simulée. Même chose dans le graphe, l'éditeur et le MCP.

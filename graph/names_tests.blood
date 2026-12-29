@@ -1,0 +1,81 @@
+namespace pblood.graph
+
+/// The graph of the README, every node named by its author.
+priv fn named() -> str {
+    "{ \"nodes\": [
+        { \"id\": \"c\", \"kind\": \"clock\", \"params\": { \"seconds\": 4 } },
+        { \"id\": \"cells\", \"kind\": \"generator\", \"in\": { \"time\": \"c\", \"fields\": [\"halo\"] } },
+        { \"id\": \"halo\", \"kind\": \"field\", \"params\": { \"kind\": \"radial\" } },
+        { \"id\": \"slime\", \"kind\": \"generator\", \"params\": { \"generator\": \"physarum\" }, \"in\": { \"time\": \"c\", \"state\": \"memory\" } },
+        { \"id\": \"memory\", \"kind\": \"feedback\", \"in\": { \"layer\": \"slime\" } },
+        { \"id\": \"music\", \"kind\": \"soundtrack\", \"params\": { \"source\": \"synth\" } },
+        { \"id\": \"beat\", \"kind\": \"audio\", \"params\": { \"param\": \"glow\", \"band\": \"bass\", \"amount\": 1 }, \"in\": { \"sound\": \"music\" } },
+        { \"id\": \"mix\", \"kind\": \"merge\", \"in\": { \"under\": \"cells\", \"over\": \"slime\", \"signals\": [\"beat\"] } },
+        { \"id\": \"dawn\", \"kind\": \"track\", \"params\": { \"param\": \"exposure\", \"keys\": [{ \"t\": 0, \"v\": 1 }] } },
+        { \"id\": \"scope\", \"kind\": \"optics\", \"in\": { \"layer\": \"mix\", \"signals\": [\"dawn\"] } },
+        { \"id\": \"légende\", \"kind\": \"overlay\", \"params\": { \"caption\": \"A\" }, \"in\": { \"shot\": \"scope\" } },
+        { \"id\": \"s1.moss\", \"kind\": \"generator\", \"params\": { \"generator\": \"fern\" }, \"in\": { \"time\": \"later\" } },
+        { \"id\": \"later\", \"kind\": \"clock\" },
+        { \"id\": \"eye\", \"kind\": \"optics\", \"in\": { \"layer\": \"s1.moss\" } },
+        { \"id\": \"melt\", \"kind\": \"transition\", \"params\": { \"kind\": \"dissolve\" }, \"in\": { \"from\": \"légende\", \"to\": \"eye\" } },
+        { \"id\": \"film\", \"kind\": \"output\", \"in\": { \"shots\": [\"légende\", \"melt\"], \"sound\": \"music\" } } ] }"
+}
+
+test "every node keeps the name its author gave it" {
+    let g = parse(named())?
+    let back = from_film(g.to_film()?)?
+    assert back.nodes.len() == g.nodes.len()
+    for n in g.nodes {
+        let m = back.nodes[back.find(n.id) ?? fail Bad { msg: "lost ${n.id}" }]
+        assert m.kind == n.kind && m.wires.len() == n.wires.len()
+        for w in n.wires { assert words(m.into(w.port)) == words(w.from) }
+    }
+    // names change nothing to the film
+    assert back.to_film()? == g.to_film()?
+}
+
+test "a film nobody named says nothing of names" {
+    let plain = "{ \"audio\": \"synth\", \"shots\": [{ \"generator\": \"laminar\", \"caption\": \"A\", \"fields\": [{ \"kind\": \"wave\" }], \"layers\": [{ \"generator\": \"physarum\", \"audio\": [{ \"param\": \"glow\", \"band\": \"mid\", \"amount\": 1 }] }] },
+        { \"transition\": { \"kind\": \"noise\" }, \"tracks\": [{ \"param\": \"scale\", \"keys\": [{ \"t\": 0, \"v\": 1 }] }] }] }"
+    let g = from_film(plain)?
+    for n in g.nodes { assert automatic(n.id) && n.name().is_empty() }
+    // pieces added by the buttons neither
+    let _ = g.add_shot(1)?
+    let _ = g.add_layer("s1.gen")?
+    let _ = g.add_field("s1.gen")?
+    g.remove_shot(0)?
+    let text = g.to_film()?
+    assert !text.contains("\"names\"") && !text.contains("\"name\"")
+}
+
+test "a name written for a shot follows it, and copies do not fight over one" {
+    let g = from_film(parse(named())?.to_film()?)?
+    g.remove_shot(0)?
+    let after = from_film(g.to_film()?)?
+    assert after.find("s0.moss") is .Some(_) && after.find("eye") is .Some(_) && after.find("slime") is .None
+    // the same shot twice, as an agent would copy it
+    let shot = "{ \"names\": { \"gen\": \"moss\", \"optics\": \".eye\" } }"
+    let twice = from_film("{ \"shots\": [$shot, $shot] }")?
+    assert twice.find("moss") is .Some(_) && twice.find("s1.gen") is .Some(_) && twice.find("s0.eye") is .Some(_) && twice.find("s1.eye") is .Some(_)
+}
+
+test "renaming follows the wires, and refuses what cannot be a name" {
+    let g = from_film("{ \"shots\": [{ \"generator\": \"physarum\" }, { \"continues\": true }] }")?
+    assert g.rename("s0.gen", " slime ")? == "slime"
+    assert g.nodes[g.find("s0.optics") ?? 0].one("layer") == .Some("slime") && g.nodes[g.find("s0.gen.memory") ?? 0].one("layer") == .Some("slime")
+    g.apply("{\"op\":\"rename\",\"id\":\"s0.clock\",\"to\":\"time\"}")?
+    for bad in ["slime", "s1.gen", "s4.track2", "output", "sound", "new_field", "0123456789012345678901234567890123456789x"] { assert (try g.rename("s0.optics", bad)).is_err() }
+    let back = from_film(g.to_film()?)?
+    assert back.nodes[back.find("s1.clock") ?? 0].one("after") == .Some("time")
+    // an empty name gives the automatic one back
+    let id = back.rename("slime", "")?
+    assert automatic(id) && !back.to_film()?.contains("slime")
+}
+
+test "a named generator that becomes a simulation gets a memory nobody named" {
+    let g = from_film("{ \"shots\": [{ \"names\": { \"gen\": \"moss\" } }] }")?
+    g.nodes[g.find("moss") ?? 0].put("generator", .Some("\"physarum\""))
+    g.fit_memory("moss")?
+    let text = g.to_film()?
+    assert text.contains("moss") && !text.contains("memory")
+}

@@ -1,0 +1,88 @@
+/// The names of the nodes. A film gives each node an id after its rank, `s2.gen1`, which changes with
+/// the edit; a name given by an author is written in the film, beside what the node describes, and
+/// stays. `s2.moss` is a name too: `moss`, in whichever shot the node is.
+namespace pblood.graph
+
+pub const MAX_NAME: u64 = 40
+
+/// Where the shot prefix `s2.` of an id ends, 0 when it has none.
+priv fn after_shot(id: str) -> u64 {
+    let i: u64 = 1
+    while i < id.len() && id.byte(i) >= 48 && id.byte(i) <= 57 { i += 1 }
+    if i > 1 && i < id.len() && id.byte(0) == 115 && id.byte(i) == 46 { i + 1 } else { 0 }
+}
+
+/// `word` without the number at its end.
+priv fn stem(word: str) -> str {
+    let n = word.len()
+    while n > 0 && word.byte(n - 1) >= 48 && word.byte(n - 1) <= 57 { n -= 1 }
+    word[..n].clone()
+}
+
+/// True for the ids a film or an edit makes up: they say nothing its author chose.
+pub fn automatic(id: str) -> bool {
+    if stem(id) is "output" | "sound" { return true }
+    let at = after_shot(id)
+    if id[at..].starts_with("new_") { return true }
+    if at == 0 { return false }
+    let rest = id[at..].clone()
+    for w in rest.split(".") {
+        if !(stem(w) is "clock" | "gen" | "memory" | "field" | "track" | "audio" | "merge" | "optics" | "overlay" | "transition") { return false }
+    }
+    true
+}
+
+/// What the film keeps of an id: nothing of an automatic one, `.moss` for `s2.moss`.
+pub fn given(id: str) -> str {
+    if automatic(id) { return "" }
+    let at = after_shot(id)
+    if at > 0 { ".${id[at..]}" } else { id.clone() }
+}
+
+/// The name to show, "" for a node nobody named.
+pub fn Node.name(n: Node) -> str {
+    let s = given(n.id)
+    if s.starts_with(".") { s[1..].clone() } else { s }
+}
+
+/// Gives another id to a node, everywhere it is wired.
+priv fn Graph.call(mut g: Graph, i: u64, id: str) {
+    let old = g.nodes[i].id.clone()
+    g.nodes[i].id = id.clone()
+    for j in 0..g.nodes.len() {
+        for w in 0..g.nodes[j].wires.len() {
+            for f in 0..g.nodes[j].wires[w].from.len() { if g.nodes[j].wires[w].from[f] == old { g.nodes[j].wires[w].from[f] = id.clone() } }
+        }
+    }
+}
+
+/// Puts the names found in a film, given with the automatic id of their node. A name that is already
+/// taken, as when a shot was copied, leaves the node its automatic one.
+fn Graph.christen(mut g: Graph, names: [(str, str)]) {
+    for (id, name) in names {
+        let i = g.find(id) ?? continue
+        let full = if name.starts_with(".") { "${id[..after_shot(id)]}${name[1..]}" } else { name.clone() }
+        if full.is_empty() || automatic(full) || g.find(full) is .Some(_) { continue }
+        g.call(i, full)
+    }
+}
+
+priv fn letters(s: str) -> u64 { let n: u64 = 0; for _ in s.chars() { n += 1 }; n }
+
+/// Renames the node `id`; an empty name gives it back an automatic one. Returns its new id.
+pub fn Graph.rename(mut g: Graph, id: str, to: str) -> str fails { Bad } {
+    let i = g.at(id)?
+    let name = to.trim().clone()
+    if name == id { return name }
+    if name.is_empty() {
+        if automatic(id) { return id.clone() }
+        let auto = g.fresh(match g.nodes[i].kind { .Output => "output", .Soundtrack => "sound", _ => "${g.prefix(i)}new_${g.nodes[i].kind.label()}" })
+        g.call(i, auto)
+        return auto
+    }
+    if letters(name) > MAX_NAME { fail Bad { msg: "a name has at most $MAX_NAME characters" } }
+    if automatic(name) { fail Bad { msg: "'$name' is a name the film gives by itself, after the place of a node: choose another" } }
+    if g.find(name) is .Some(_) { fail Bad { msg: "there is already a node '$name'" } }
+    g.call(i, name)
+    name
+}

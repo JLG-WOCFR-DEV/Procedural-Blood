@@ -200,6 +200,7 @@ fn inspector(s: State, mut v: ui.View<Msg>) {
         v.text("id", "${n.id}   ${n.kind.label()}", head)
         v.button("cut_b", "remove", Msg.CutOut)
     }
+    v.field("name", "name", s.board.typed ?? n.name(), ui.FieldSpec { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: 28.0 } }) { move t => Msg.Name { text: t } }
     let keys = n.kind.params()
     let side = v.style(ui.Style { color: .Some(ink(180, 220, 204, 1.0)), bg: .Some(ink(18, 44, 44, 1.0)), hover_bg: .Some(ink(30, 66, 64, 1.0)), radius: 3.0, font: ui.Font { size_pt: 12.0 }, pad: ui.Insets { left: 7.0, top: 0.0, right: 0.0, bottom: 0.0 } })
     for k in 0..keys.len() {

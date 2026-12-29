@@ -147,10 +147,12 @@ priv fn naming(k: pblood.graph.Kind) -> str {
     match k { .Generator => "generator", .Optics => "mode", .Merge => "merge", .Transition | .Field => "kind", .Track | .Audio => "param", .Output => "name", _ => "" }
 }
 
+/// The name an author gave comes first, then what the node is.
 pub fn title_of(n: pblood.graph.Node) -> str {
     let key = naming(n.kind)
-    if key.is_empty() { return n.kind.label() }
-    let v = n.word(key, unquoted(fallback(n.kind, key)))
+    let v = if key.is_empty() { "" } else { n.word(key, unquoted(fallback(n.kind, key))) }
+    let name = n.name()
+    if !name.is_empty() { return "$name  ${if v.is_empty() { n.kind.label() } else { v }}" }
     if v.is_empty() { n.kind.label() } else if n.kind == .Generator { v } else { "${n.kind.label()}  $v" }
 }
 

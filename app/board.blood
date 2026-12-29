@@ -29,6 +29,8 @@ pub struct Board {
     pub why: str = ""
     /// Id of the selected node, "" when there is none.
     pub pick: str = ""
+    /// The name being typed for it, as typed: it may not be one it can have yet.
+    pub typed: Option<str> = .None
     pub lens: Lens = Lens {}
     /// The lens in use when the pointer went down.
     pub seen: Lens = Lens {}
@@ -47,16 +49,18 @@ fn on_board(s: State) -> bool { s.tab == BOARD_TAB }
 fn show_net(mut s: State) {
     if !on_board(s) { return }
     let g = pblood.graph.from_film(s.doc.text) catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
+    // a name comes and goes with undo: stay on the same node
+    if g.find(s.board.pick) is .None { s.board.pick = s.board.net.twin(s.board.pick, g) ?? "" }
     s.board.net = g
+    s.board.typed = .None
     s.board.draft = false
     s.board.past = []
     s.board.why = ""
     s.board.hold = .Nothing
-    if s.board.picked() is .None { s.board.pick = "" }
 }
 
 priv fn choose_node(mut s: State, id: str) {
-    if s.board.pick != id { s.active = .None }
+    if s.board.pick != id { s.active = .None; s.board.typed = .None }
     s.board.pick = id.clone()
 }
 
@@ -257,6 +261,27 @@ pub fn write_words(mut s: State, key: u32, text: str, now: u64) {
     write_setting(mut s, i, name, json, .Some(Target.Setting { node: i.to_u32(), key }), now)
 }
 
+/// Names the selected node; an empty name gives it back the one the film makes up.
+pub fn name_node(mut s: State, text: str, now: u64) {
+    let i = s.board.picked() ?? return
+    s.board.typed = .Some(text.clone())
+    let g = s.board.net.clone()
+    let id = g.rename(g.nodes[i].id.clone(), text) catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
+    if id == s.board.pick { s.status = ""; return }
+    if s.board.draft { s.board.past.push(s.board.net.clone()); s.board.net = g; s.board.pick = id; return }
+    let film = g.to_film() catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
+    s.doc.put(film, .Some(Target.Setting { node: i.to_u32(), key: NAME_KEY }), s.film.cursor(s.frame).shot, now)
+    s.status = ""
+    s.leaving = false
+    s.board.net = g
+    s.board.pick = id
+    adopt(mut s, 0, now)
+    s.board.typed = .Some(text.clone())
+}
+
+/// The place of the name among the settings of a node, in the undo history.
+priv const NAME_KEY: u32 = 1000
+
 /// Adds or removes a keyframe of the selected track at the playhead.
 pub fn flip_node_key(mut s: State, now: u64) {
     let i = s.board.picked() ?? return
@@ -364,11 +389,13 @@ pub fn sweep(mut s: State, now: u64) {
 /// One step back in the draft; false when there is none.
 pub fn undo_draft(mut s: State) -> bool {
     if !on_board(s) || !s.board.draft { return false }
-    s.board.net = s.board.past.pop() ?? return false
+    let g = s.board.past.pop() ?? return false
+    if g.find(s.board.pick) is .None { s.board.pick = s.board.net.twin(s.board.pick, g) ?? "" }
+    s.board.net = g
+    s.board.typed = .None
     s.board.draft = s.board.past.len() > 0
     s.board.why = ""
     if s.board.draft { let r = try s.board.net.to_film(); if r is .Err(pblood.graph.Bad { msg }) { s.board.why = msg } }
-    if s.board.picked() is .None { s.board.pick = "" }
     s.active = .None
     true
 }

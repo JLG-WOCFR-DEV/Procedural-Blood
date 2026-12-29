@@ -72,7 +72,7 @@ pub fn Graph.fresh(g: Graph, base: str) -> str {
 }
 
 /// `s2.` for a node of the third shot.
-priv fn Graph.prefix(g: Graph, i: u64) -> str { if g.shots_of()[i] is .Some(k) { "s$k." } else { "" } }
+fn Graph.prefix(g: Graph, i: u64) -> str { if g.shots_of()[i] is .Some(k) { "s$k." } else { "" } }
 
 /// Plugs `to` wherever `id` gives matter or a picture, except into the nodes named in `but`.
 priv fn Graph.reroute(mut g: Graph, id: str, to: str, but: [str]) {
@@ -90,10 +90,10 @@ priv fn Graph.reroute(mut g: Graph, id: str, to: str, but: [str]) {
     }
 }
 
-priv fn Graph.at(g: Graph, id: str) -> u64 fails { Bad } { g.find(id) ?? fail Bad { msg: "no node '$id'" } }
+fn Graph.at(g: Graph, id: str) -> u64 fails { Bad } { g.find(id) ?? fail Bad { msg: "no node '$id'" } }
 
 /// The node of `b` that stands where `id` stands in `g`, following the wires from the output: a film
-/// names its nodes by their rank, so an edit renames them.
+/// names after their rank the nodes nobody named, so an edit renames them.
 pub fn Graph.twin(g: Graph, id: str, b: Graph) -> Option<str> {
     let want = g.find(id) ?? return .None
     let seen = Vec<bool>.filled(g.nodes.len(), false)
@@ -375,7 +375,7 @@ pub fn Graph.fit_memory(mut g: Graph, id: str) fails { Bad } {
     let has = g.nodes[i].one("state")
     if g.nodes[i].simulated() {
         if has is .Some(_) { return }
-        let m = g.fresh("$id.memory")
+        let m = g.fresh(if automatic(id) { "$id.memory" } else { "${g.prefix(i)}new_memory" })
         g.nodes.push(Node { id: m.clone(), kind: .Feedback, wires: [Wire { port: "layer", from: [id.clone()] }] })
         g.nodes[i].plug("state", [m])
     } else if has is .Some(m) {

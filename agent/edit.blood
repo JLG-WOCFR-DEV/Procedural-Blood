@@ -58,10 +58,11 @@ pub enum Edit {
 /// `owner` (a shot or a layer) with the keys of one parameter replaced.
 priv fn with_keys(owner: str, param: str, json: str) -> str fails { Refused } {
     let tracks: Vec<str> = []
+    let old = pblood.json.object(["param"], [std.json.encode(param)])
     for t in pblood.json.items(parsed(owner)?, "tracks") {
-        if pblood.json.text(parsed(t)?, "param") != .Some(param.clone()) { tracks.push(t.clone()) }
+        if pblood.json.text(parsed(t)?, "param") != .Some(param.clone()) { tracks.push(t.clone()) } else { old = t.clone() }
     }
-    if parsed(json)?.len() > 0 { tracks.push(pblood.json.object(["param", "keys"], [std.json.encode(param), json.clone()])) }
+    if parsed(json)?.len() > 0 { tracks.push(merge(old, pblood.json.object(["keys"], [json.clone()]))?) }
     merge(owner, pblood.json.object(["tracks"], [if tracks.len() > 0 { pblood.json.list(tracks) } else { "null" }]))?
 }
 

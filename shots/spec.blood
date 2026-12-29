@@ -4,14 +4,24 @@ namespace pblood.shots
 @derive(Show)
 pub struct SpecError { pub msg: str }
 
+/// Names given to the nodes a film, a shot or a layer becomes in the graph. The engine ignores them.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct FilmNames { @std.Json(omit_empty) pub output: str = "", @std.Json(omit_empty) pub sound: str = "" }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct ShotNames { @std.Json(omit_empty) pub clock: str = "", @std.Json(omit_empty) pub gen: str = "", @std.Json(omit_empty) pub memory: str = "", @std.Json(omit_empty) pub optics: str = "", @std.Json(omit_empty) pub overlay: str = "" }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct LayerNames { @std.Json(omit_empty) pub gen: str = "", @std.Json(omit_empty) pub memory: str = "", @std.Json(omit_empty) pub merge: str = "" }
+
 @derive(std.Json) @std.Json(deny_unknown_fields)
 pub struct KeySpec { pub t: f64, pub v: f32, pub ease: str = "cubic_in_out" }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
-pub struct TrackSpec { pub param: str, pub keys: Vec<KeySpec> }
+pub struct TrackSpec { pub param: str, pub keys: Vec<KeySpec>, @std.Json(omit_empty) pub name: str = "" }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
-pub struct AudioSpec { pub param: str, pub band: str, pub amount: f32 }
+pub struct AudioSpec { pub param: str, pub band: str, pub amount: f32, @std.Json(omit_empty) pub name: str = "" }
 
 @derive(std.Json, Copy) @std.Json(deny_unknown_fields)
 pub struct SpeedSpec { pub at: f64, pub rate: f64 }
@@ -30,6 +40,8 @@ pub struct FieldSpec {
     pub freq: f32 = 2.0
     pub speed: f32 = 0.0
     pub amount: f32 = 1.0
+    /// The name of its node in the graph, when its author gave it one.
+    @std.Json(omit_empty) pub name: str = ""
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -41,6 +53,8 @@ pub struct TransitionSpec {
     pub open_x: f32 = 0.0
     pub open_y: f32 = 0.0
     pub open_pull: f32 = 0.0
+    /// The name of its node in the graph, when its author gave it one.
+    @std.Json(omit_empty) pub name: str = ""
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -75,6 +89,7 @@ pub struct LayerSpec {
     pub open_pull: f32 = 0.0
     pub tracks: Vec<TrackSpec> = []
     pub audio: Vec<AudioSpec> = []
+    @std.Json(omit_empty) pub names: Option<LayerNames> = .None
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -113,6 +128,7 @@ pub struct ShotSpec {
     pub caption_fade: f64 = 0.9
     pub scale_bar: u32 = 0
     pub reticle: bool = false
+    @std.Json(omit_empty) pub names: Option<ShotNames> = .None
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -124,6 +140,7 @@ pub struct FilmSpec {
     pub audio: str = ""
     pub um_per_unit: f32 = 120.0
     pub shots: Vec<ShotSpec> = []
+    @std.Json(omit_empty) pub names: Option<FilmNames> = .None
 }
 
 priv fn parse_ease(s: str) -> motion.Ease fails { SpecError } {

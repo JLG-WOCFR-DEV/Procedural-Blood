@@ -25,6 +25,14 @@ test "keyframes replace one track and leave the others" {
     assert none.shots[0].tracks.len() == 1
 }
 
+test "keyframes keep the name of their track" {
+    let a = apply(FILM, 0, .Patch { json: "{\"tracks\":[{\"param\":\"focus\",\"name\":\"breath\",\"keys\":[{\"t\":0,\"v\":1}]}]}" })?
+    let b = apply(a, 0, .Keys { param: "focus", json: "[{\"t\":0,\"v\":0.25}]" })?
+    let g = pblood.graph.from_film(b)?
+    let n = g.nodes[g.find("breath") ?? 0]
+    assert n.kind == .Track && (n.get("keys") ?? "").contains("0.25")
+}
+
 test "an edit that breaks the film is refused" {
     let edits: Vec<(u64, Edit)> = [
         (7, .Remove),

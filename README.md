@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 154 tests
+blood test                                   # 161 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -162,8 +162,11 @@ or a cycle does not go through a `feedback` node. Feedback stands for what a sim
 `venation` and `physarum` need one looping on themselves, the other generators must not have any. A free feedback, on any layer, has no
 equivalent in the engine and is refused. `pblood graph` alone prints every kind with its settings.
 
-Nodes are named after their shot when a film is read (`s1.gen`, `s1.merge1`, `s1.optics`). A node shared by two others is written in both places in
-the film, and comes back as two nodes. Two shots in a row on the same clock are one specimen going on: the second gets `continues`.
+The names you give to nodes are kept in the film, beside what they name: `"name"` in a track, an audio band, a field or a transition,
+`"names": { "gen": "moss" }` in a shot (`clock`, `gen`, `memory`, `optics`, `overlay`), a layer (`gen`, `memory`, `merge`) or the film (`output`, `sound`).
+They change nothing to the picture. A name like `s1.moss` follows its shot: it becomes `s0.moss` when the first shot goes. Nodes nobody named are called
+after their place (`s1.gen`, `s1.merge1`, `s1.optics`), which changes with the edit. A node shared by two others is written in both places in
+the film, and comes back as two nodes; the first one keeps the name. Two shots in a row on the same clock are one specimen going on: the second gets `continues`.
 
 ### Letting an agent edit films
 
@@ -177,7 +180,7 @@ the film, and comes back as two nodes. Two shots in a row on the same clock are 
 |---|---|
 | `guide` | every name, unit and default of a film; short instructions tell the agent to read it first |
 | `create_film`, `set_shot`, `remove_shot`, `add_transition`, `set_keyframes` | edit a film; the whole film is validated before anything is saved. The answer gives the timeline, the edited shot, and what jumps at the cut of a continued shot |
-| `inspect_graph`, `edit_graph`, `create_from_graph` | the same film as a typed graph: read it, rewire it (`add`, `remove`, `set`, `connect`, `disconnect`), or write it whole |
+| `inspect_graph`, `edit_graph`, `create_from_graph` | the same film as a typed graph: read it, rewire it (`add`, `remove`, `set`, `connect`, `disconnect`, `rename`), or write it whole |
 | `inspect_film`, `render_frame`, `contact_sheet` | timeline, one frame (or a G-buffer view), evenly spaced frames, as images |
 | `preview_film` | renders a small film with its sound for the person, and tells the agent what stills hide: how much each shot moves, jumps outside the cuts, stretches where nothing moves |
 | `estimate_export` | how long an export would take and what it would weigh |
@@ -296,7 +299,7 @@ The `graph` tab (or N) shows [the film's graph](#the-film-as-a-typed-graph), one
   sockets that accept it light up. Drag a socket to lift its wire; drop it in the void to unplug it.
 - **Pieces**: `layer`, `field`, `track`, `audio`, `overlay`, `transition` and `shot` arrive wired to the selected node or to its shot. A new
   shot goes on from the one before it, with the same specimen and framing. A second row adds nodes you wire yourself.
-- **Settings** of the selected node are in the panel: knobs, choices, texts, and keyframes for a `track`.
+- **Settings** of the selected node are in the panel: its name, knobs, choices, texts, and keyframes for a `track`.
 - **Always a film**: a change that makes a valid film is applied at once. A wiring that does not yet is kept as a draft: the editor says
   what is missing and the picture shows the last complete film. Cmd+S never writes a draft.
 
@@ -343,7 +346,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `shots/film.blood`, `shots/spec.blood`, `shots/compose.blood` | film, JSON spec, cuts, rack focus, pure frame composition |
 | `shots/tracks.blood`, `shots/transfer.blood`, `shots/overlay.blood` | animated parameters, particle transfer between shots, titles and scale bars |
 | `graph/kinds.blood`, `graph/graph.blood` | node kinds, ports and types; the graph and its JSON |
-| `graph/check.blood`, `graph/film.blood`, `graph/edit.blood`, `graph/build.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations, whole pieces added to a shot |
+| `graph/check.blood`, `graph/film.blood`, `graph/edit.blood`, `graph/build.blood`, `graph/names.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations, whole pieces added to a shot, names of the nodes |
 | `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit |
 | `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |

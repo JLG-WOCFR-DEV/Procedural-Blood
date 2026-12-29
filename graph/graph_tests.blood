@@ -50,13 +50,13 @@ test "every key of a shot belongs to a node" {
     let v = json_of(std.json.encode(pblood.shots.ShotSpec {}))?
     for k in pblood.json.keys_of(v) {
         // these become nodes and wires of their own
-        if k is "continues" | "transition" | "tracks" | "audio" | "fields" | "layers" { continue }
+        if k is "continues" | "transition" | "tracks" | "audio" | "fields" | "layers" | "names" { continue }
         let owners: u64 = 0
         for kind in [Kind.Clock, .Generator, .Optics, .Overlay] { for p in kind.params() { if p == k { owners += 1 } } }
         assert owners == 1
     }
     for k in pblood.json.keys_of(json_of(std.json.encode(pblood.shots.LayerSpec {}))?) {
-        if k is "fields" | "tracks" | "audio" { continue }
+        if k is "fields" | "tracks" | "audio" | "names" { continue }
         let owners: u64 = 0
         for kind in [Kind.Generator, .Merge] { for p in kind.params() { if p == k { owners += 1 } } }
         assert owners == 1

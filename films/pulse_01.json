@@ -12,6 +12,7 @@
       "layers": [
         {
           "generator": "fern", "seed": 71, "merge": "stack", "relief": 0.6,
+          "names": { "gen": "glowing fern", "merge": "glow over cells" },
           "tracks": [{ "param": "glow", "keys": [{ "t": 1.0, "v": 0.0 }, { "t": 4.0, "v": 0.35 }] }],
           "audio": [{ "param": "glow", "band": "bass", "amount": 0.9 }]
         }
@@ -25,7 +26,8 @@
       "layers": [
         {
           "generator": "fern", "seed": 71, "merge": "stack",
-          "tracks": [{ "param": "stain", "keys": [{ "t": 0.8, "v": 0.0 }, { "t": 4.0, "v": 3.0, "ease": "quad_in_out" }] }]
+          "names": { "gen": "stained fern" },
+          "tracks": [{ "name": "stain comes in", "param": "stain", "keys": [{ "t": 0.8, "v": 0.0 }, { "t": 4.0, "v": 3.0, "ease": "quad_in_out" }] }]
         }
       ]
     },
@@ -37,6 +39,7 @@
       "layers": [
         {
           "generator": "cells", "seed": 23, "density": 0.6, "merge": "depth", "plane": -0.05, "scale": 1.2,
+          "names": { "gen": "beating cells" },
           "audio": [
             { "param": "scale", "band": "bass", "amount": 0.05 },
             { "param": "glow", "band": "bass", "amount": 0.45 }

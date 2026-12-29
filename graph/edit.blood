@@ -4,14 +4,15 @@ namespace pblood.graph
 /// Applies one operation:
 /// `{"op": "add", "node": {…}}`, `{"op": "remove", "id"}`, `{"op": "set", "id", "params": {…}}`
 /// (null restores a default), `{"op": "connect", "from", "to", "port", "at"?}` (replaces the wire of
-/// a single port, inserts into a list at `at`, else at its end) or
-/// `{"op": "disconnect", "from", "to", "port"}`.
+/// a single port, inserts into a list at `at`, else at its end),
+/// `{"op": "disconnect", "from", "to", "port"}` or `{"op": "rename", "id", "to"}`.
 pub fn Graph.apply(mut g: Graph, op: str) fails { Bad } {
     let v = json_of(op)?
-    let name = pblood.json.text(v, "op") ?? fail Bad { msg: "an operation needs op: add, remove, set, connect or disconnect" }
+    let name = pblood.json.text(v, "op") ?? fail Bad { msg: "an operation needs op: add, remove, set, connect, disconnect or rename" }
     let known: Vec<str> = if name == "add" { ["op", "node"] } else if name == "remove" { ["op", "id"] } else if name == "set" { ["op", "id", "params"] }
         else if name == "connect" { ["op", "from", "to", "port", "at"] } else if name == "disconnect" { ["op", "from", "to", "port"] }
-        else { fail Bad { msg: "unknown op '$name' (add, remove, set, connect, disconnect)" } }
+        else if name == "rename" { ["op", "id", "to"] }
+        else { fail Bad { msg: "unknown op '$name' (add, remove, set, connect, disconnect, rename)" } }
     for k in pblood.json.keys_of(v) {
         let ok = false
         for x in known { if x == k { ok = true } }
@@ -35,6 +36,12 @@ pub fn Graph.apply(mut g: Graph, op: str) fails { Bad } {
         let p = v.get_view("params") ?? fail Bad { msg: "set needs params" }
         if !p.is_object() { fail Bad { msg: "params must be an object" } }
         for k in pblood.json.keys_of(p) { g.nodes[i].put(k, pblood.json.value(p, k)) }
+        return
+    }
+    if name == "rename" {
+        let i = g.named(v, "id")?
+        let to = pblood.json.text(v, "to") ?? fail Bad { msg: "rename needs 'to', a name, or \"\" for the one the film gives" }
+        let _ = g.rename(g.nodes[i].id.clone(), to)?
         return
     }
     let from = g.named(v, "from")?
