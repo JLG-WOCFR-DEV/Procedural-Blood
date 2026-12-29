@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 142 tests
+blood test                                   # 153 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -26,6 +26,9 @@ blood build pblood.main -o build/pblood      # binary in build/
 ./build/pblood render --preset master --film films/specimen_02_all6.json           # 4K60 ProRes 4444 --strict --verify
 ./build/pblood render --preset proxy  --film films/specimen_02_all6.json           # 720p H.264 --fast
 ./build/pblood render --film films/specimen_02_all6.json --from 180 --to 245 --format hevc --strict --verify
+
+# How long will it take? A few frames of each shot and a short run of the encoder say so
+./build/pblood estimate --preset master --film films/launch_01.json
 
 # Archival: lossless video, or scene-linear EXR with the G-buffer as separate passes
 ./build/pblood render --film films/launch_01.json --format ffv1 --verify           # FFV1 RGB48, decoded again and compared
@@ -73,6 +76,8 @@ Everything in a shot is optional except what you want to change; unknown keys ar
 | `fields[].kind` / `target` | `radial`, `linear`, `wave`, `noise` / `size`, `opacity`, `reveal` (up to 4 fields) |
 | `audio[].band` | `sub`, `bass`, `mid`, `high`, `onset` |
 | `layers[].merge` | `stack`, `depth`, `noise` (up to 2 layers, see below) |
+| `transition.open_x`, `open_y`, `open_pull` | `noise` only: the membrane opens first around a point, in picture heights from the centre; `open_pull` goes from 0 (the seed decides) to 1 (one ragged hole there) |
+| `caption_at`, `caption_hold`, `caption_fade` | when the caption comes, how long it stays (0: to the end of the shot), how long it takes to come and go; defaults 0.3, 0 and 0.9 s |
 | `speed` | playback-rate keys, e.g. `[{"at": 0, "rate": 1.6}, {"at": 2, "rate": 0.35}]` (not on a shot whose own generator is simulated; simulated layers keep their pace) |
 | film-level `audio` | a sound file, `"synth"` (scored from the edit), or `""` |
 
@@ -107,6 +112,7 @@ The camera does start over: open on the framing the previous shot ended with, or
 | `merge` | `stack`: light crosses both, absorbance and optical paths add up; `depth`: the nearest hides the other; `noise`: a slowly moving membrane opens onto the layer |
 | `amount` | 0 to 1: strength of the layer, or the share of the field the membrane uncovers |
 | `soft` | width of the seam of `depth` and `noise` |
+| `open_x`, `open_y`, `open_pull` | `noise` only: the membrane opens first around this point of the specimen, as far as `open_pull` (0 to 1) says; it follows the camera |
 | `plane` | distance below the shot's own specimen, in focus units (negative: above) |
 | `generator`, `seed`, `density`, `scale`, `wobble`, `flow`, `fields` | as in a shot; the shot's `tracks` and `audio` drive its own generator only |
 | `tracks` | keyframes of `amount`, `soft` or `plane`, e.g. `[{ "param": "amount", "keys": [{ "t": 0, "v": 0 }, { "t": 3, "v": 0.6 }] }]` |
@@ -163,9 +169,11 @@ the film, and comes back as two nodes. Two shots in a row on the same clock are 
 | `create_film`, `set_shot`, `remove_shot`, `add_transition`, `set_keyframes` | edit a film; the whole film is validated before anything is saved. The answer gives the timeline, the edited shot, and what jumps at the cut of a continued shot |
 | `inspect_graph`, `edit_graph`, `create_from_graph` | the same film as a typed graph: read it, rewire it (`add`, `remove`, `set`, `connect`, `disconnect`), or write it whole |
 | `inspect_film`, `render_frame`, `contact_sheet` | timeline, one frame (or a G-buffer view), evenly spaced frames, as images |
+| `preview_film` | renders a small film with its sound for the person, and tells the agent what stills hide: how much each shot moves, jumps outside the cuts, stretches where nothing moves |
+| `estimate_export` | how long an export would take and what it would weigh |
 | `vary_shot` | the shot with other seeds and settings on one sheet, with tags, the `set_shot` fields and the measured look of each; sorted by a measure or by resemblance |
 | `verify` | renders frames forwards then backwards and compares them bit for bit |
-| `export_film`, `export_status` | exports in a separate process; long exports are picked up, or stopped, with `export_status` |
+| `export_film`, `export_status` | exports in a separate process; long exports are picked up, or stopped, with `export_status`, which gives the time left |
 
 Films are read and written inside the project folder only, exports land in `out/`.
 
@@ -215,6 +223,13 @@ scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
 - **`--bless`** after a change you want, then commit `hashes.json` with it. References of other systems are dropped if this one's pictures moved.
 - Editing the reference film or its LUTs makes the hashes void, so tune other films instead.
 
+### Drafts and estimates
+
+- **`--format draft`**: H.264 from the hardware encoder, light on the processor. To look at, not to deliver.
+- **`pblood estimate`** takes the options of `render`. It renders a burst in every shot and transition, sends 72 frames through the real
+  encoder, and removes its trial file. It measures the machine as busy as it is: an export started later can differ.
+- `--progress` lines end with the seconds left, at the pace held so far.
+
 ### Archival formats
 
 - **`ffv1`** (`.mkv`): 16-bit RGB without any YUV conversion. With `--verify`, the file is decoded and compared with the rendered frames.
@@ -232,6 +247,7 @@ scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
   They edit the film in memory. **Cmd+S writes the file**, touching only the values you turned.
 - **Keyframes**: a look knob is a constant until you press ◇, which sets a key at the playhead. From then on, turning it sets a key.
 - **Timeline**: shots, transitions, soundtrack and keyframes. Press or drag to scrub.
+- **Sound**: playing the film plays its soundtrack, kept within 45 ms of the picture's clock. An edit that changes the score is heard at once.
 - **Histogram** of the picture on screen, with the share of pixels in the first and last bins.
 - **Nothing is lost**: every edit can be undone, a file changed by another program is never overwritten without a second Cmd+S, and
   edits still unsaved when the window closes are kept in `out/unsaved_<name>.json`.
@@ -240,6 +256,7 @@ scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
 |---|---|
 | N | the graph editor |
 | Space | play / pause |
+| M | sound on / off |
 | ← → | step one frame (`Shift` = ±10) |
 | ↑ ↓ | turn the selected knob one step (`Shift` = ±10) |
 | Backspace | selected knob back to its default |
@@ -298,7 +315,7 @@ gen       hero cells, fern, vein skeletons             HAL     two-octave film h
 export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, graphics, vignette, grain
 ```
 
-- **One GPU contract.** `FrameU` (256 B) and the instance structs are declared in Blood. The headers of the shader *and* of the Objective-C engine are generated, and a stale one is refused at startup.
+- **One GPU contract.** `FrameU` (272 B) and the instance structs are declared in Blood. The headers of the shader *and* of the Objective-C engine are generated, and a stale one is refused at startup.
 - **Explicit precision tiers.** `--strict` (`MTLMathModeSafe`, default) guarantees IEEE-stable bit-exact determinism verified by `--verify`; `--fast` (`MTLMathModeFast`) is opt-in for previews.
 - **Single command buffer + GPU counters.** Only a simulation replayed over more than 30 steps, after a jump, is committed in pieces ahead of its frame. Per-pass times are raw GPU timestamps, and exports read back asynchronously through two buffers.
 - **Failures are loud.** A frame the GPU could not finish stops the export with its number and Metal's reason.
@@ -322,11 +339,12 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
 | `export/golden.blood`, `golden/` | reference film and its recorded hashes, per macOS build and GPU |
+| `export/estimate.blood`, `export/motion.blood`, `export/sound.blood` | how long an export will take, what moves in a film, level of the soundtrack |
 | `vary/vary.blood`, `export/sheet.blood` | variations of a shot: bounds, drawing, tags; contact sheets |
 | `measure/look.blood` | what a picture looks like in a few numbers: cover, size, direction, spectrum, colour |
 | `trial/triplets.blood`, `trial/page.html`, `trial/plates.json` | the 200 triplets: questions, page, report |
 | `export/bench.blood`, `export/stats.blood` | benchmark suite with baselines, p50/p95 |
-| `agent/server.blood`, `agent/edit.blood` | `pblood mcp`: film tools for agents, validated JSON edits |
+| `agent/server.blood`, `agent/edit.blood`, `agent/preview.blood` | `pblood mcp`: film tools for agents, validated JSON edits, strip and motion curve of a preview |
 | `app/viewer.blood`, `app/panel.blood` | `pkg/ui` window and its loop; knobs, timeline strip, histogram |
 | `app/studio.blood`, `app/replay.blood` | what a knob edits, undo and keyframes; event scripts for tests |
 | `app/nodes.blood`, `app/board.blood`, `app/board_view.blood` | graph editor: placement of the cards and hit tests; wiring, drafts and pieces; drawing |

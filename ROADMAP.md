@@ -226,8 +226,16 @@ le studio en M6.
     plan dont une couche est simulée, outil `guide` (les instructions du serveur étaient tronquées par le client), unités et valeurs
     par défaut, réponses réduites à ce qui a changé, alerte quand le cadrage saute à la coupe d'un plan qui continue, niveau du son
     par plan dans le rapport d'export.
-  - **Reste ouvert** : choisir l'endroit où s'ouvre une membrane, durée et fondu des légendes, un aperçu animé, écouter le son,
-    une estimation de la durée d'un export.
+  - **Les cinq demandes restées ouvertes sont faites** :
+    - `open_x`, `open_y`, `open_pull` : l'endroit où s'ouvre une membrane, sur une couche ou une transition `noise`. À 0, la graine décide
+      comme avant : les anciens films sont inchangés (`pblood golden` : 50 images sur 50 identiques).
+    - `caption_at`, `caption_hold`, `caption_fade` : la légende vient et part quand on veut ; la barre d'échelle et le réticule ne bougent pas.
+    - `preview_film` : un petit film sonore pour la personne et, pour l'agent, une bande d'images sur la courbe du mouvement, les sauts
+      hors des coupes, les passages immobiles et le niveau du son. 25,5 s de film en 66 s sur une machine saturée.
+    - Le studio joue la bande-son (touche M pour la couper), recalée au-delà de 45 ms d'écart. Mesuré sans la faire entendre : 14 ms au plus.
+    - `pblood estimate`, `estimate_export`, et le temps restant dans `export_status`. Essayé sur trois exports 1080p, machine chargée :
+      35 s pour 18 à 37 annoncées, 24 s pour 18 à 35, 20 s pour 20 à 23. L'écart suit la charge du moment ; à reprendre au calme.
+      En H.264, le temps restant est trop optimiste au début : l'encodeur avale les premières images avant de freiner.
 - [x] **Éditeur visuel** du graphe : onglet `graph` du studio (touche N), une bande par plan sous l'image en direct.
   - Tirer un fil, le débrancher, régler un nœud, le retirer ; ajouter d'un bouton une couche, un champ, une piste, un pilotage par
     le son, une légende, une transition ou un plan qui prolonge le précédent.

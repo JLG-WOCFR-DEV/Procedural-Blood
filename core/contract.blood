@@ -165,7 +165,7 @@ pub const MAX_OVERLAYS: u64 = 16
 pub const MAX_TEXTS: u64 = 32
 pub const MAX_LUTS: u64 = 8
 
-/// Per-frame uniforms (256 bytes, 16-byte aligned), bound at `buffer(0)` of every kernel.
+/// Per-frame uniforms (272 bytes, 16-byte aligned), bound at `buffer(0)` of every kernel.
 @repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
 pub struct FrameU {
     // resolution
@@ -246,6 +246,12 @@ pub struct FrameU {
     pub overlay_count: u32
     pub focus_whip: f32
     pub ink: f32
+    // M6: where the membrane of a noise merge (specimen units) or transition (picture units) opens
+    // first, and how much that point decides rather than the noise alone
+    pub open_x: f32
+    pub open_y: f32
+    pub open_pull: f32
+    pub spare: f32
 }
 
 /// One hero cell produced by Blood morphogenesis (`buffer(1)` for `Cells`).

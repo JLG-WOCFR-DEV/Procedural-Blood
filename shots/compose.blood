@@ -71,6 +71,7 @@ pub fn blank_frame() -> pblood.contract.FrameU {
         mode_b: 1, lut_a: 0, lut_b: 0, lut_b_mix: 0.0,
         cell_first: 0, seg_first: 0, field_first: 0, field_count: 0,
         part_count: 0, overlay_count: 0, focus_whip: 0.0, ink: 1.0,
+        open_x: 0.0, open_y: 0.0, open_pull: 0.0, spare: 0.0,
     }
 }
 
@@ -249,6 +250,9 @@ priv fn Film.extras(f: Film, shot: u64, t: f64, u: pblood.contract.FrameU, a: As
         l.trans_p = amount
         l.trans_soft = std.num.max(soft, 0.005)
         l.trans_seed = l.seed ^ 0x51ab
+        l.open_x = f.shots[shot].layers[i].open_x
+        l.open_y = f.shots[shot].layers[i].open_y
+        l.open_pull = f.shots[shot].layers[i].open_pull
         l.field_first = x.fields.len().to_u32()
         instances(mut l, f.shots[shot].layers[i].fields, a.skeletons, slot + i, mut x.cells, mut x.segs)
         for q in f.shots[shot].layers[i].fields { x.fields.push(q.inst()) }
@@ -308,6 +312,9 @@ pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) ->
     u.hidden = tr.kind.hidden(p)
     u.trans_soft = std.num.max(tr.soft, 0.005)
     u.trans_seed = ub.seed ^ 0x7a3d
+    u.open_x = tr.open_x
+    u.open_y = tr.open_y
+    u.open_pull = tr.open_pull
     if tr.kind == .FocusWhip {
         // everything racks far out of focus, the swap hides under the widest bokeh
         let bell = (raw * 3.1415927).sin()

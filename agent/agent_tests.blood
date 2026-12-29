@@ -49,7 +49,7 @@ test "paths stay inside the project" {
 
 test "every tool has a valid schema and the guide names every generator" {
     let c = mcp.Catalog.new(mcp.Catalog.Spec { tools: tools()? })?
-    assert c.tools().len() == 16
+    assert c.tools().len() == 18
     // Claude Code keeps the first 2,048 characters of a server's instructions
     assert instructions().len() < 2000
     let s = guide()
@@ -94,4 +94,29 @@ test "the merge of a layer has its own keyframes" {
     for bad in [Edit.LayerKeys { layer: 1, param: "amount", json: "[]" }, .LayerKeys { layer: 0, param: "exposure", json: "[{\"t\":0,\"v\":0}]" }] {
         assert (try apply(film, 0, bad)).is_err()
     }
+}
+
+test "a preview tells what moves, what jumps and what stays still" {
+    let f = pblood.shots.decode_film("{ \"fps\": 10, \"shots\": [{ \"generator\": \"cells\", \"seconds\": 3.0 }, { \"generator\": \"fern\", \"seconds\": 3.0 }] }")?
+    assert first_frames(f) == [0, 30] && strip_frames(0, 60).len() == 12 && strip_frames(5, 3) == [5, 6, 7]
+    assert swaps(f) == [0, 30]
+    let whip = pblood.shots.decode_film("{ \"fps\": 10, \"shots\": [{ \"seconds\": 3.0 }, { \"seconds\": 3.0, \"transition\": { \"kind\": \"focus_whip\", \"seconds\": 1.0 } }] }")?
+    assert swaps(whip) == [0, 34, 35, 36]
+    let w = Watched { first: 0, wanted: [] }
+    for i in 0..60u64 { w.moves.push(if i == 30 || i == 40 { 12.0 } else if i > 45 { 0.0 } else { 1.0 }) }
+    let bad = pblood.export.jumps(w.moves, 0, [30])
+    assert bad == [40]
+    let s = w.report(f, bad)
+    assert s.contains("0: 1.00 (at most 1.00)") && s.contains("frame 40: shot 1") && s.contains("frames 46 to 59")
+    // the picture: no strip here, the curve alone
+    let img = w.sheet([0, 30], bad)
+    assert img.pixels.len() == img.w.to_u64() * img.h.to_u64() * 4
+}
+
+test "the frames of a strip are averaged two by two" {
+    let px: Vec<u8> = Vec.filled(4 * 2 * 6, 0)
+    // the high bytes of the red of the first four pixels
+    px[1] = 40; px[7] = 80; px[25] = 120; px[31] = 160
+    let half = halved(px, 4, 2)
+    assert half.len() == 8 && half[0] == 100 && half[1] == 0 && half[3] == 255 && half[4] == 0
 }

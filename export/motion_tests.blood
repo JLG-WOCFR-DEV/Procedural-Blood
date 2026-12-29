@@ -1,0 +1,50 @@
+namespace pblood.export
+
+test "a jump is told from a cut and from fast motion" {
+    let d: Vec<f32> = Vec.filled(60, 1.0)
+    d[0] = 0.0
+    d[20] = 9.0
+    d[40] = 9.0
+    assert jumps(d, 100, [140]) == [120]
+    // a fast stretch is not a row of jumps
+    for i in 25..38 { d[i] = 6.0 }
+    assert jumps(d, 100, [120, 140]).len() == 0
+}
+
+test "still stretches need their length" {
+    let d: Vec<f32> = Vec.filled(50, 0.4)
+    for i in 10..30 { d[i] = 0.01 }
+    for i in 40..50 { d[i] = 0.01 }
+    assert stills(d, 200, 15) == [Stretch { first: 210, last: 229 }]
+    assert stills(d, 200, 10).len() == 2
+}
+
+test "squares ignore grain and see a change of light" {
+    let a: Vec<u8> = Vec.filled(16 * 16 * 6, 100)
+    let b = a.clone()
+    // one pixel up, its neighbour down
+    for i in 0..128u64 { b[i * 12 + 3] = 110; b[i * 12 + 9] = 90 }
+    assert difference(squares(a, 16, 16), squares(b, 16, 16)) == 0.0
+    for i in 0..256u64 { b[i * 6 + 3] = 103 }
+    assert (difference(squares(a, 16, 16), squares(b, 16, 16)) - 3.0).abs() < 0.0001
+}
+
+test "an export is estimated part by part, at the pace of its slowest stage" {
+    let f = pblood.shots.decode_film("{ \"shots\": [{ \"generator\": \"cells\", \"seconds\": 2.0 }, { \"generator\": \"fern\", \"seconds\": 3.0, \"transition\": { \"kind\": \"dissolve\", \"seconds\": 1.0 } }] }")?
+    assert parts(f, 0, 299) == [Part { first: 0, frames: 120 }, Part { first: 120, frames: 60 }, Part { first: 180, frames: 120 }]
+    assert parts(f, 130, 200) == [Part { first: 130, frames: 50 }, Part { first: 180, frames: 21 }]
+    let ps = parts(f, 0, 299)
+    // the encoder needs 20 ms a frame, more than any part but the transition
+    let (slow, bound) = total_ms(ps, [5.0, 30.0, 8.0], 20.0, 5.0)
+    assert bound && slow == 120.0 * 20.0 + 60.0 * 30.0 + 120.0 * 20.0
+    let (fast, free) = total_ms(ps, [5.0, 30.0, 8.0], 5.0, 5.0)
+    assert !free && fast == 120.0 * 5.0 + 60.0 * 30.0 + 120.0 * 8.0
+    assert duration(75.4) == "75 s" && duration(600.0) == "10 min" && duration(4800.0) == "1 h 20 min"
+}
+
+test "the time left follows the pace so far" {
+    let m = Meter { on: true, total: 100, done: 11, start: 0 }
+    assert m.left(5_000_000_000) == 44
+    m.done = 1
+    assert m.left(5_000_000_000) == 0
+}

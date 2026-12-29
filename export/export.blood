@@ -8,7 +8,16 @@
 namespace pblood.export
 
 @derive(Copy, Eq, Show)
-pub enum Format { Png16, Exr, ProRes, Hevc, H264, Ffv1 }
+pub enum Format {
+    Png16
+    Exr
+    ProRes
+    Hevc
+    H264
+    Ffv1
+    /// H.264 from the hardware encoder: quick and light on the processor, to look at.
+    Draft
+}
 
 pub fn Format.parse(s: str) -> Option<Format> {
     if s == "png16" || s == "png" { .Some(.Png16) }
@@ -17,15 +26,16 @@ pub fn Format.parse(s: str) -> Option<Format> {
     else if s == "prores" || s == "prores4444" { .Some(.ProRes) }
     else if s == "hevc" || s == "h265" { .Some(.Hevc) }
     else if s == "h264" || s == "mp4" { .Some(.H264) }
+    else if s == "draft" { .Some(.Draft) }
     else { .None }
 }
 
 pub fn Format.label(f: Format) -> str {
-    match f { .Png16 => "png16", .Exr => "exr", .Ffv1 => "ffv1", .ProRes => "prores4444", .Hevc => "hevc10", .H264 => "h264" }
+    match f { .Png16 => "png16", .Exr => "exr", .Ffv1 => "ffv1", .ProRes => "prores4444", .Hevc => "hevc10", .H264 => "h264", .Draft => "draft" }
 }
 
 pub fn Format.ext(f: Format) -> str {
-    match f { .Png16 | .Exr => "", .Ffv1 => ".mkv", .ProRes => ".mov", .Hevc => ".mp4", .H264 => ".mp4" }
+    match f { .Png16 | .Exr => "", .Ffv1 => ".mkv", .ProRes => ".mov", .Hevc | .H264 | .Draft => ".mp4" }
 }
 
 /// One file per frame, as opposed to a video file.
@@ -50,7 +60,7 @@ pub struct Options {
     pub resume: bool = false
     /// Identifies the export for `resume`: same film, settings and engine, same bytes.
     pub job: str = ""
-    /// Writes `progress N/M` to stderr about once a second.
+    /// Writes `progress N/M left SECONDS` to stderr about once a second.
     pub progress: bool = false
 }
 
@@ -83,16 +93,23 @@ priv fn ms_since(t0: u64) -> f32 { (std.perf.now_ns() - t0).to_f32() / 1000000.0
 
 /// Counts rendered frames, the verification's included.
 @derive(Copy)
-struct Meter { on: bool, total: u64, done: u64 = 0, last: u64 = 0 }
+struct Meter { on: bool, total: u64, done: u64 = 0, last: u64 = 0, start: u64 = 0 }
 
 priv fn meter(o: Options) -> Meter { Meter { on: o.progress, total: (o.last + 1 - o.first) * (if o.verify { 2 } else { 1 }) } }
+
+/// Seconds left at the pace held since the first frame, which also paid for the start.
+fn Meter.left(m: Meter, now: u64) -> u64 {
+    if m.done < 2 { return 0 }
+    (now - m.start) / (m.done - 1) * (m.total - std.num.min(m.done, m.total)) / 1_000_000_000
+}
 
 priv fn Meter.tick(mut m: Meter) needs { std.sys.Stdio } {
     m.done += 1
     let now = std.perf.now_ns()
+    if m.done == 1 { m.start = now }
     if !m.on || (now - m.last < 1_000_000_000 && m.done < m.total) { return }
     m.last = now
-    std.sys.Stdio.eprintln("progress ${m.done}/${m.total}")
+    std.sys.Stdio.eprintln("progress ${m.done}/${m.total} left ${m.left(now)}")
 }
 
 priv fn frame_name(i: u64, ext: str) -> str {
@@ -337,6 +354,12 @@ pub fn ffmpeg_args(fmt: Format, w: u64, h: u64, fps: u32, wav: str, from_frame: 
                 args.push(a.clone())
             }
         },
+        .Draft => {
+            for a in ["-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                      "-vf", TAGS, "-colorspace", "bt709", out_path.clone()] {
+                args.push(a.clone())
+            }
+        },
         _ => {
             for a in ["-c:v", "libx264", "-crf", "14", "-preset", "medium", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                       "-vf", TAGS, "-colorspace", "bt709", out_path.clone()] {
@@ -347,8 +370,9 @@ pub fn ffmpeg_args(fmt: Format, w: u64, h: u64, fps: u32, wav: str, from_frame: 
     args
 }
 
-/// Pipelined double-buffered GPU -> FFmpeg stdin export (zero temporary PNGs on disk).
-pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ExportError, std.sys.IoError } {
+/// Pipelined double-buffered GPU -> FFmpeg stdin export (zero temporary PNGs on disk). `look` is
+/// shown every frame in order, as RGB48, before the encoder gets it; it answers false to stop.
+pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, o: Options, look: (u64, [u8]) -> bool from { look }) -> Report needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ExportError, std.sys.IoError } {
     let rep = Report {}
     let m = meter(o)
     let t0 = std.perf.now_ns()
@@ -397,6 +421,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
         rep.readback_ms.push(ms_since(tr))
         push_timings(e, mut rep)
         if o.verify { hashes.push(hex(raw)); if o.format == .Ffv1 { whole.update(raw) } }
+        if !look(f - 1, raw) { child.abort(); fail ExportError { msg: "stopped at frame ${f - 1}" } }
         let te = std.perf.now_ns()
         child.write_all(raw.view_of()) catch { err => { child.abort(); fail err } }
         rep.encode_ms.push(ms_since(te))
@@ -415,6 +440,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
     rep.readback_ms.push(ms_since(tr))
     push_timings(e, mut rep)
     if o.verify { hashes.push(hex(raw)); if o.format == .Ffv1 { whole.update(raw) } }
+    if !look(o.last, raw) { child.abort(); fail ExportError { msg: "stopped at frame ${o.last}" } }
     let te = std.perf.now_ns()
     child.write_all(raw.view_of()) catch { err => { child.abort(); fail err } }
     rep.encode_ms.push(ms_since(te))

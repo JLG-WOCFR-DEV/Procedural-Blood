@@ -1,0 +1,65 @@
+/// What moves in a film, frame after frame, for someone who cannot watch it: how much each frame
+/// differs from the one before, where nothing moves, and where the picture jumps.
+namespace pblood.export
+
+/// Side of the squares a frame is averaged over, in pixels: film grain drowns in them.
+const CELL: u64 = 8
+
+/// The mean green level of each square of an RGB48 picture, out of 255.
+pub fn squares(px: [u8], w: u64, h: u64) -> Vec<f32> {
+    let cols = w / CELL
+    let rows = h / CELL
+    let sums: Vec<u32> = Vec.filled(cols * rows, 0)
+    for y in 0..rows * CELL {
+        let row = (y / CELL) * cols
+        // green is the second sample, its high byte the second one
+        let at = y * w * 6 + 3
+        for x in 0..cols * CELL { sums[row + x / CELL] += px[at + x * 6].to_u32() }
+    }
+    let out: Vec<f32> = Vec.with_capacity(sums.len())
+    for s in sums { out.push(s.to_f32() / (CELL * CELL).to_f32()) }
+    out
+}
+
+/// Mean difference between two frames given by their squares, in levels of 255.
+pub fn difference(a: [f32], b: [f32]) -> f32 {
+    if a.len() != b.len() || a.len() == 0 { return 0.0 }
+    let sum: f32 = 0.0
+    for i in 0..a.len() { sum += (a[i] - b[i]).abs() }
+    sum / a.len().to_f32()
+}
+
+/// Below this, in levels, nothing seems to move.
+const STILL: f32 = 0.05
+
+/// A stretch of frames.
+@derive(Copy, Eq, Show)
+pub struct Stretch { pub first: u64, pub last: u64 }
+
+/// Frames that differ from the one before far more than their neighbours do. `d[i]` is the
+/// difference of frame `first + i`; `cuts` are the frames expected to jump.
+pub fn jumps(d: [f32], first: u64, cuts: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 1..d.len() {
+        let near: Vec<f32> = []
+        let lo = if i > 9 { i - 9 } else { 1 }
+        for k in lo..std.num.min(i + 10, d.len()) { if k != i { near.push(d[k]) } }
+        if d[i] < 2.0 || d[i] < 3.0 * pblood.stats.percentile(near, 0.75) { continue }
+        let expected = false
+        for c in cuts { if c == first + i { expected = true } }
+        if !expected { out.push(first + i) }
+    }
+    out
+}
+
+/// Stretches of at least `least` frames where nothing visible moves.
+pub fn stills(d: [f32], first: u64, least: u64) -> Vec<Stretch> {
+    let out: Vec<Stretch> = []
+    let from: u64 = 1
+    for i in 1..d.len() + 1 {
+        if i < d.len() && d[i] < STILL { continue }
+        if i - from >= least { out.push(Stretch { first: first + from, last: first + i - 1 }) }
+        from = i + 1
+    }
+    out
+}

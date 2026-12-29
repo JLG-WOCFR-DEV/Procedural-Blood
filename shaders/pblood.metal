@@ -101,6 +101,14 @@ inline float2 field_of(float2 px, constant FrameU &u) {
     return q + float2(u.cam_x, u.cam_y);
 }
 
+// Biases a membrane's noise `d` so that it opens first around a point: `v` is the way from it, in
+// picture heights. The disc grows at the pace of the opened share of the picture.
+inline float opened(float d, float2 v, constant FrameU &u) {
+    if (u.open_pull <= 0.0) return d;
+    float r = 1.0 - exp(-1.2 * M_PI_F * dot(v, v) * u.height / u.width);
+    return clamp(mix(d, r + (d - 0.5) * 0.3, u.open_pull), 0.0, 1.0);
+}
+
 inline float px_field(constant FrameU &u) { return 1.0 / (u.height * max(u.cam_zoom, 1e-3)); }
 
 // Bounds, in field units, of the pixel centres of a 16x16 tile
@@ -1491,7 +1499,9 @@ kernel void layer_merge(constant FrameU &u [[buffer(0)]],
     float ka = 1.0, kb = amount, rim = 0.0;
     if (l.trans_kind == 3u) {
         // a membrane fixed in the specimen, slowly moving, opens onto the layer
-        float d = clamp(0.5 + 0.85 * fbm3(float3(field_of(float2(gid) + 0.5, u) * 2.6, u.t * 0.12), l.trans_seed, 4), 0.0, 1.0);
+        float2 at = field_of(float2(gid) + 0.5, u);
+        float d = clamp(0.5 + 0.85 * fbm3(float3(at * 2.6, u.t * 0.12), l.trans_seed, 4), 0.0, 1.0);
+        d = opened(d, at - float2(l.open_x, l.open_y), l);
         float front = amount * (1.0 + 2.0 * soft) - soft;
         kb = 1.0 - smoothstep(front - soft * 0.5, front + soft * 0.5, d);
         ka = 1.0 - kb;
@@ -1593,6 +1603,7 @@ kernel void gbuffer_blend(constant FrameU &u [[buffer(0)]],
     } else if (u.trans_kind == 3u) {
         // noise dissolve: a refracting membrane eats through A
         float d = clamp(0.5 + 0.85 * fbm3(float3(q * 3.2, p * 0.7), u.trans_seed, 4), 0.0, 1.0);
+        d = opened(d, q - float2(u.open_x, u.open_y), u);
         float front = p * (1.0 + 2.0 * soft) - soft;
         m = 1.0 - smoothstep(front - soft * 0.5, front + soft * 0.5, d);
     } else if (u.trans_kind == 4u) {

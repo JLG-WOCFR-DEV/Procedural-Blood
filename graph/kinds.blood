@@ -91,10 +91,10 @@ pub fn Kind.params(k: Kind) -> Vec<str> {
         .Audio => ["param", "band", "amount"],
         .Generator => ["generator", "seed", "density", "scale", "wobble", "flow"],
         .Feedback => [],
-        .Merge => ["merge", "amount", "soft", "plane"],
+        .Merge => ["merge", "amount", "soft", "plane", "open_x", "open_y", "open_pull"],
         .Optics => ["mode", "focus_from", "focus_to", "rack_at", "rack_for", "rack_ease", "zoom_from", "zoom_to", "pan_x", "pan_y", "roll", "lut"],
-        .Overlay => ["titles", "caption", "scale_bar", "reticle"],
-        .Transition => ["kind", "seconds", "ease", "soft"],
+        .Overlay => ["titles", "caption", "caption_at", "caption_hold", "caption_fade", "scale_bar", "reticle"],
+        .Transition => ["kind", "seconds", "ease", "soft", "open_x", "open_y", "open_pull"],
         .Output => ["name", "fps", "seed", "lut", "um_per_unit"],
     }
 }

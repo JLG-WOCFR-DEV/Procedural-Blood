@@ -23,7 +23,7 @@ Package {
         macos: Link {
             c_sources: ["native/pb_engine.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["Metal", "Foundation", "CoreText", "CoreGraphics", "IOKit"]
+            frameworks: ["Metal", "AVFoundation", "Foundation", "CoreText", "CoreGraphics", "IOKit"]
         }
     } }
 }

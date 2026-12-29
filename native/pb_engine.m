@@ -32,6 +32,7 @@
 #import <Metal/Metal.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreText/CoreText.h>
+#import <AVFoundation/AVFoundation.h>
 #import <IOKit/IOKitLib.h>
 #include <stdlib.h>
 #include <math.h>
@@ -1408,6 +1409,40 @@ uint64_t pb_gpu_allocated(uint64_t h) {
     return e ? (uint64_t)e->device.currentAllocatedSize : 0;
 }
 
+
+// --- the studio's soundtrack: one player, driven by the play clock (main thread only) ---
+
+static AVAudioPlayer *gSound;
+
+// Takes the bytes of a WAV file; none empties the player. Returns 0 if there is nothing to play.
+uint64_t pb_sound_load(const uint8_t *wav, size_t n) {
+    @autoreleasepool {
+        [gSound stop];
+        gSound = nil;
+        if (!wav || !n) return 0;
+        gSound = [[AVAudioPlayer alloc] initWithData:[NSData dataWithBytes:wav length:n] error:nil];
+        return [gSound prepareToPlay] ? 1 : 0;
+    }
+}
+
+// Plays so that second `at` of the soundtrack is heard now. The device needs a moment to start: it
+// is given one, and the soundtrack enters that much later.
+uint64_t pb_sound_play(double at, float volume) {
+    const double lead = 0.08;
+    if (!gSound || !(at >= 0.0) || at + lead >= gSound.duration) return 0;
+    // stopped and prepared again: a player that was only paused comes back some 60 ms off
+    [gSound stop];
+    gSound.volume = volume;
+    gSound.currentTime = at + lead;
+    [gSound prepareToPlay];
+    return [gSound playAtTime:gSound.deviceCurrentTime + lead] ? 1 : 0;
+}
+
+void pb_sound_stop(void) { [gSound stop]; }
+
+// Second of the soundtrack being played, or -1 when it is quiet. The player counts from the call to
+// `playAtTime`, so this is right during the wait too.
+double pb_sound_at(void) { return gSound.playing ? gSound.currentTime : -1.0; }
 
 // Share of the GPU in use right now, all processes together, in percent (UINT64_MAX if unknown).
 uint64_t pb_gpu_busy(void) {

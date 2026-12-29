@@ -18,3 +18,21 @@ test "scrub clamps and overrides map to modes and debug views" {
     update(mut s, Msg.FocusAuto, 0)
     assert overrides(s).focus is .None
 }
+
+test "the soundtrack starts, stops and is put back on the play clock" {
+    let s = open_state(pblood.shots.specimen_01(), pblood.shots.encode_film(pblood.shots.specimen_01()))
+    s.sound_len = 12.0
+    assert sound_cue(s, 0.0, -1.0) == .Leave && sound_cue(s, 0.0, 3.0) == .Stop
+    update(mut s, Msg.Seek { f: 660.0 }, 0)
+    update(mut s, Msg.Play, 1_000_000_000)
+    // 11 s in, then past the end of the film: back at its start
+    assert (play_second(s, 1_500_000_000) - 11.5).abs() < 0.000001 && (play_second(s, 2_250_000_000) - 0.25).abs() < 0.000001
+    assert sound_cue(s, 11.5, -1.0) == .Start && sound_cue(s, 11.5, 11.51) == .Leave && sound_cue(s, 0.25, 12.0) == .Start
+    // nothing left to start, or nothing left to hear
+    assert sound_cue(s, 11.95, -1.0) == .Leave
+    s.sound_len = 6.0
+    assert sound_cue(s, 7.0, 5.99) == .Stop && sound_cue(s, 7.0, -1.0) == .Leave
+    s.sound_len = 12.0
+    update(mut s, Msg.Mute, 0)
+    assert sound_cue(s, 11.5, 11.5) == .Stop && s.playing
+}
