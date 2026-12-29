@@ -59,12 +59,16 @@ pub fn soundtrack(film: pblood.shots.Film) -> Option<audio.Buffer> needs { std.s
     .Some(pblood.sound.score(film.total_frames().to_f64() / film.fps.to_f64(), cues, hits))
 }
 
-/// Uploads the film's LUTs and titles and runs every per-film precomputation.
-pub fn prepare(e: pblood.engine.Engine, film: pblood.shots.Film) -> Prepared needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError, color.CurveError, audio.Error } {
+/// Uploads the film's LUT bank.
+priv fn upload_luts(e: pblood.engine.Engine, film: pblood.shots.Film) needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError, color.CurveError } {
     let bank = film.luts()
     for i in 0..bank.len() {
         if bank[i].is_empty() { builtin_lut(e, i)? } else { load_cube_lut(e, i, bank[i])? }
     }
+}
+
+/// Rasterises every title, caption and scale bar label.
+priv fn upload_texts(e: pblood.engine.Engine, film: pblood.shots.Film) -> Vec<pblood.shots.TextBox> needs { pblood.engine.Native } fails { pblood.engine.EngineError } {
     let boxes: Vec<pblood.shots.TextBox> = []
     let specs = film.texts()
     let k = e.height.to_f32() / 1080.0
@@ -76,7 +80,53 @@ pub fn prepare(e: pblood.engine.Engine, film: pblood.shots.Film) -> Prepared nee
         }
         boxes.push(pblood.shots.TextBox { w: bw, h: bh })
     }
+    boxes
+}
+
+priv fn features(film: pblood.shots.Film, sound: Option<audio.Buffer>) -> pblood.sound.Features {
+    if sound is .Some(b) { pblood.sound.analyse(b, film.total_frames(), film.fps, 0.16) } else { pblood.sound.Features {} }
+}
+
+/// Uploads the film's LUTs and titles and runs every per-film precomputation.
+pub fn prepare(e: pblood.engine.Engine, film: pblood.shots.Film) -> Prepared needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError, color.CurveError, audio.Error } {
+    upload_luts(e, film)?
+    let texts = upload_texts(e, film)?
     let sound = soundtrack(film)?
-    let features = if sound is .Some(b) { pblood.sound.analyse(b, film.total_frames(), film.fps, 0.16) } else { pblood.sound.Features {} }
-    Prepared { assets: pblood.shots.Assets { texts: boxes, sound: features, skeletons: film.skeletons() }, sound }
+    let bands = features(film, sound)
+    Prepared { assets: pblood.shots.Assets { texts, sound: bands, skeletons: film.skeletons() }, sound }
+}
+
+/// Everything the soundtrack and its analysis depend on.
+pub fn sound_inputs(f: pblood.shots.Film) -> str {
+    let s = "${f.audio} ${f.fps} ${f.total_frames()}"
+    if f.audio != "synth" { return s }
+    let starts = f.starts()
+    for i in 0..f.shots.len() {
+        s.push(" | ${starts[i]} ${f.shots[i].transition.kind.label()} ${f.shots[i].transition.seconds}")
+        for t in f.shots[i].titles { s.push(" ${t.at}") }
+    }
+    s
+}
+
+/// Everything the vein skeletons depend on.
+pub fn skeleton_inputs(f: pblood.shots.Film) -> str {
+    let s = "${f.seed} ${f.shots.len()}"
+    for i in 0..f.shots.len() {
+        if f.shots[i].generator == .Venation { s.push(" | $i ${f.shots[i].seed} ${f.shots[i].density} ${f.shots[i].scale}") }
+    }
+    s
+}
+
+/// Brings what was prepared for `old` up to date with `film`, redoing only what an edit changed.
+/// Files that changed on disk under the same name are not seen: use `prepare`. Returns whether the
+/// soundtrack changed.
+pub fn refresh(e: pblood.engine.Engine, old: pblood.shots.Film, film: pblood.shots.Film, mut ready: Prepared) -> bool needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError, color.CurveError, audio.Error } {
+    if old.luts() != film.luts() { upload_luts(e, film)? }
+    if old.texts() != film.texts() { ready.assets.texts = upload_texts(e, film)? }
+    if skeleton_inputs(old) != skeleton_inputs(film) { ready.assets.skeletons = film.skeletons() }
+    if sound_inputs(old) == sound_inputs(film) { return false }
+    let sound = soundtrack(film)?
+    ready.assets.sound = features(film, sound)
+    ready.sound = sound
+    true
 }

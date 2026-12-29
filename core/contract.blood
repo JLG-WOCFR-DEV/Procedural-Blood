@@ -120,6 +120,10 @@ pub fn TransitionKind.parse(s: str) -> Option<TransitionKind> {
     .None
 }
 
+pub fn TransitionKind.from_id(id: u32) -> TransitionKind {
+    match id { 1 => .Dissolve, 2 => .DepthMask, 3 => .NoiseDissolve, 4 => .FocusWhip, 5 => .Transfer, _ => .Cut }
+}
+
 /// Shots with no weight at all at progress `p`: bit 0 for A, bit 1 for B. The bounds are those of
 /// `gbuffer_blend`, where both weights are exactly zero past them.
 pub fn TransitionKind.hidden(k: TransitionKind, p: f32) -> u32 {

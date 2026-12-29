@@ -3,6 +3,7 @@
 namespace pblood.shots
 
 /// A string to rasterise once per film; `size` is in pixels at 1080p.
+@derive(Eq)
 pub struct TextSpec { pub text: str, pub size: f32, pub weight: u32, pub tracking: f32 }
 
 /// Pixel size of a rasterised string.

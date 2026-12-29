@@ -1,0 +1,61 @@
+/// Replays pointer and key events into the studio's own window, so the whole path from a press to
+/// the picture and the file can be tested without anyone's mouse. One step per line:
+///   down X Y | move X Y | up X Y      pointer, in points from the window's top left corner
+///   key NAME [cmd|shift]              a character, or esc, space, backspace, up, down, left, right
+///   wait MS                           let the studio run
+///   say                               print its state on stderr
+///   shot PATH                         write the window's pixels as PNG
+///   quit
+namespace pblood.app
+
+pub enum Step {
+    Pointer { kind: u32, x: f32, y: f32 }
+    Press { code: u32, mods: u32 }
+    Wait { ms: u64 }
+    Say
+    Shot { path: str }
+    Quit
+}
+
+@derive(Show)
+pub struct BadReplay { pub msg: str }
+
+priv fn coord(s: str, line: str) -> f32 fails { BadReplay } {
+    std.num.parse_f32(s) catch { _ => fail BadReplay { msg: "bad number in '$line'" } }
+}
+
+/// The code the window's host gives a key (`ui.engine.mac_key` reads it back).
+priv fn key_code(name: str) -> Option<u32> {
+    if name.len() == 1 { return .Some(std.bytes.of_str(name)[0].to_u32()) }
+    let names = ["esc", "space", "backspace", "up", "down", "left", "right"]
+    let codes: [u32; 7] = [27, 32, 127, 0xF700, 0xF701, 0xF702, 0xF703]
+    for i in 0..names.len() { if names[i] == name { return .Some(codes[i]) } }
+    .None
+}
+
+priv fn whole(s: str, line: str) -> u64 fails { BadReplay } {
+    std.num.parse_u64(s) catch { _ => fail BadReplay { msg: "bad number in '$line'" } }
+}
+
+pub fn parse_replay(text: str) -> Vec<Step> fails { BadReplay } {
+    let out: Vec<Step> = []
+    for raw in text.split("\n") {
+        let line = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let w = line.split(" ")
+        let kind: u32 = if w[0] == "down" { ui.engine.EV_DOWN } else if w[0] == "move" { ui.engine.EV_MOVE } else if w[0] == "up" { ui.engine.EV_UP } else { 0 }
+        if kind != 0 && w.len() == 3 { out.push(Step.Pointer { kind, x: coord(w[1], line)?, y: coord(w[2], line)? }) }
+        else if w[0] == "key" && w.len() >= 2 {
+            let code = key_code(w[1]) ?? fail BadReplay { msg: "unknown key in '$line'" }
+            let mods: u32 = 0
+            for m in w { if m == "cmd" { mods |= 1 } else if m == "shift" { mods |= 2 } }
+            out.push(Step.Press { code, mods })
+        }
+        else if w[0] == "wait" && w.len() == 2 { out.push(Step.Wait { ms: whole(w[1], line)? }) }
+        else if w[0] == "say" { out.push(Step.Say) }
+        else if w[0] == "shot" && w.len() == 2 { out.push(Step.Shot { path: w[1].clone() }) }
+        else if w[0] == "quit" { out.push(Step.Quit) }
+        else { fail BadReplay { msg: "unknown step '$line'" } }
+    }
+    out
+}

@@ -1,0 +1,178 @@
+namespace pblood.app
+
+priv fn sample() -> str {
+    "{ \"name\": \"t\", \"shots\": [
+      { \"generator\": \"cells\", \"seconds\": 2.0, \"density\": 0.5 },
+      { \"generator\": \"voronoi\", \"mode\": \"dic\", \"seconds\": 2.0, \"transition\": { \"kind\": \"noise\", \"seconds\": 1.0 },
+        \"tracks\": [{ \"param\": \"dic_angle\", \"keys\": [{ \"t\": 0.5, \"v\": 0.4 }, { \"t\": 1.5, \"v\": 1.6, \"ease\": \"linear\" }] }] },
+      { \"generator\": \"laminar\", \"mode\": \"darkfield\", \"seconds\": 2.0 } ] }"
+}
+
+priv fn studio() -> State fails { pblood.shots.SpecError } { open_state(pblood.shots.decode_film(sample())?, sample()) }
+
+priv fn value(ks: [Knob], label: str) -> Option<f32> {
+    for k in ks { if k.label == label { return .Some(k.value) } }
+    .None
+}
+
+test "a knob rewrites one value of the shot under the playhead" {
+    let s = studio()?
+    update(mut s, Msg.Turn { target: Target.Plain { f: .Density }, v: 0.85 }, 0)
+    assert s.film.shots[0].density == 0.85 && s.film.shots[2].density != 0.85
+    assert s.doc.dirty() && s.pending && s.settle_at == 0
+    // the rest of the file is still what its author wrote: no default has appeared
+    assert s.doc.text.contains("0.85") && !s.doc.text.contains("wobble") && !s.doc.text.contains("focus_from")
+    update(mut s, Msg.Reset, 0)
+    assert s.film.shots[0].density == pblood.shots.Shot {}.density && !s.doc.text.contains("density")
+}
+
+test "a look knob is a constant until it has keys, then sets one at the playhead" {
+    let s = studio()?
+    let exposure = Target.Track { p: .Exposure }
+    s.frame = 30
+    update(mut s, Msg.Turn { target: exposure, v: 0.4 }, 0)
+    assert s.film.shots[0].tracks.len() == 1 && s.film.shots[0].tracks[0].keys.len() == 1
+    assert s.film.shots[0].tracks[0].at(1.9) == 0.4
+    update(mut s, Msg.ToggleKey { p: .Exposure }, 0)
+    s.frame = 60
+    update(mut s, Msg.Turn { target: exposure, v: 1.0 }, 0)
+    let keys = s.film.shots[0].tracks[0].keys.clone()
+    assert keys.len() == 3 && keys[1].t == 0.5 && keys[1].v == 0.4 && keys[2].t == 1.0 && keys[2].v == 1.0
+    // the same key again removes it, the last value stays as a constant
+    update(mut s, Msg.ToggleKey { p: .Exposure }, 0)
+    assert s.film.shots[0].tracks[0].keys.len() == 2
+    update(mut s, Msg.Reset, 0)
+    assert s.film.shots[0].tracks.len() == 0
+}
+
+test "turning an animated knob keeps the other keys and their eases, and stops playback" {
+    let s = studio()?
+    s.frame = 180
+    s.playing = true
+    update(mut s, Msg.Turn { target: Target.Track { p: .DicAngle }, v: 1.0 }, 0)
+    let keys = s.film.shots[1].tracks[0].keys.clone()
+    assert !s.playing && keys.len() == 3 && keys[1].v == 1.0 && keys[2].v == 1.6 && keys[2].ease is .Linear
+}
+
+test "only knobs that act are shown" {
+    let s = studio()?
+    assert value(shot_knobs(s.film, 0, 0.0), "density") == .Some(0.5)
+    assert value(shot_knobs(s.film, 1, 0.0), "density") is .None
+    assert value(shot_knobs(s.film, 0, 0.0), "trans_seconds") is .None
+    assert value(shot_knobs(s.film, 1, 0.0), "trans_seconds") == .Some(1.0) && value(shot_knobs(s.film, 1, 0.0), "trans_soft") is .Some(_)
+    assert value(look_knobs(s.film, 0, 0.0), "dic_angle") is .None && value(look_knobs(s.film, 1, 0.5), "dic_angle") == .Some(0.4)
+    assert value(look_knobs(s.film, 2, 0.0), "dark_gain") is .Some(_) && value(look_knobs(s.film, 2, 0.0), "absorb") is .None
+}
+
+test "every knob starts inside its range and survives a turn to both ends" {
+    for i in 0..3 {
+        let s = studio()?
+        s.frame = i * 120 + 70
+        for tab in [0u32, 1] {
+            s.tab = tab
+            for k in shown_knobs(s) {
+                assert k.value >= k.range.lo && k.value <= k.range.hi
+                if k.target == (Target.Plain { f: .Seconds }) { continue }
+                for end in [k.range.lo, k.range.hi] {
+                    s.status = ""
+                    update(mut s, Msg.Turn { target: k.target, v: end }, 0)
+                    assert s.status == ""
+                }
+            }
+        }
+    }
+}
+
+test "one drag is one undo step, and undo returns to the saved text" {
+    let s = studio()?
+    let t = Target.Plain { f: .Density }
+    for i in 0..5 { update(mut s, Msg.Turn { target: t, v: 0.6 + 0.02 * i.to_f32() }, i * 20_000_000) }
+    assert s.doc.past.len() == 1
+    update(mut s, Msg.Release, 0)
+    update(mut s, Msg.Turn { target: t, v: 0.9 }, 110_000_000)
+    assert s.doc.past.len() == 2
+    update(mut s, Msg.Undo, 0)
+    update(mut s, Msg.Undo, 0)
+    assert !s.doc.dirty() && s.film.shots[0].density == 0.5
+    update(mut s, Msg.Redo, 0)
+    assert s.film.shots[0].density == 0.68
+    // a new edit drops the redo branch
+    update(mut s, Msg.Nudge { n: 1 }, 0)
+    assert s.doc.future.len() == 0 && s.film.shots[0].density == 0.69
+}
+
+test "a refused edit changes nothing and says why" {
+    let s = studio()?
+    s.frame = 130
+    // the 1 s transition cannot outlast its shot
+    update(mut s, Msg.Turn { target: Target.Plain { f: .Seconds }, v: 0.5 }, 0)
+    assert !s.doc.dirty() && s.film.shots[1].seconds == 2.0 && s.status.contains("transition")
+    s.frame = 10
+    update(mut s, Msg.NextTransition, 0)
+    assert !s.doc.dirty() && s.status.contains("first shot")
+}
+
+test "shortening a shot keeps the playhead in it, and expensive edits wait for the hand" {
+    let s = studio()?
+    s.frame = 110
+    update(mut s, Msg.Turn { target: Target.Plain { f: .Seconds }, v: 1.0 }, 1000)
+    assert s.frame == 59 && s.film.cursor(s.frame).shot == 0 && s.total == 300 && s.settle_at == 1000 + SETTLE_NS
+    assert heavy(s.film, 2, Target.Plain { f: .Density }) && !heavy(s.film, 0, Target.Plain { f: .Density })
+}
+
+test "escape asks once before dropping edits" {
+    let s = studio()?
+    update(mut s, Msg.Nudge { n: 1 }, 0)
+    assert !s.doc.dirty()
+    update(mut s, Msg.Turn { target: Target.Plain { f: .Density }, v: 0.7 }, 0)
+    update(mut s, Msg.Quit, 0)
+    assert !s.quit
+    update(mut s, Msg.Quit, 0)
+    assert s.quit
+}
+
+test "saving writes the text, and never over someone else's change without asking twice" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("f.json", sample())?
+        let s = studio()?
+        let seen = stamp_of("f.json")
+        update(mut s, Msg.Turn { target: Target.Plain { f: .Density }, v: 0.7 }, 0)
+        std.sys.write_text("f.json", "{ \"shots\": [{}] }")?
+        seen = save("f.json", seen, mut s)
+        assert s.conflict && s.doc.dirty() && std.sys.Fs.read_text("f.json")? == "{ \"shots\": [{}] }"
+        seen = save("f.json", seen, mut s)
+        assert !s.conflict && !s.doc.dirty() && std.sys.Fs.read_text("f.json")? == s.doc.text && seen == stamp_of("f.json")
+        let _ = save("", FileStamp {}, mut s)
+        assert s.status.contains("--film")
+    }
+}
+
+test "the soundtrack and the veins are redone only for what they depend on" {
+    let s = studio()?
+    let sound = pblood.assets.sound_inputs(s.film)
+    let veins = pblood.assets.skeleton_inputs(s.film)
+    update(mut s, Msg.Turn { target: Target.Track { p: .Grain }, v: 0.1 }, 0)
+    assert pblood.assets.sound_inputs(s.film) == sound && pblood.assets.skeleton_inputs(s.film) == veins
+    update(mut s, Msg.Turn { target: Target.Plain { f: .Seconds }, v: 3.0 }, 0)
+    assert pblood.assets.sound_inputs(s.film) != sound
+}
+
+test "waveform peaks and clipped shares" {
+    let w = waveform(audio.Buffer { sample_rate: 4, samples: [0.1, -0.5, 0.0, 0.25] }, 2)
+    assert w.len() == 2 && w[0] == 1.0 && w[1] == 0.5
+    let bins: Vec<u32> = Vec.filled(512, 0)
+    bins[384] = 1
+    bins[450] = 2
+    bins[511] = 1
+    assert clipped(bins) == (0.25, 0.25)
+}
+
+test "an event script is read or refused with its line" {
+    let steps = parse_replay("# a note\ndown 1.5 2\nkey z cmd shift\nwait 10\nsay\nquit\n")?
+    assert steps.len() == 5
+    assert steps[1] is .Press { code: 122, mods: 3 }
+    for wrong in ["jump 3", "key nope", "wait x", "down 1"] {
+        let bad = try parse_replay(wrong)
+        assert bad.is_err()
+    }
+}

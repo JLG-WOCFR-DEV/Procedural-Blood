@@ -1,7 +1,8 @@
 namespace pblood.app
 
 test "scrub clamps and overrides map to modes and debug views" {
-    let s = State { total: 100 }
+    let s = open_state(pblood.shots.specimen_01(), pblood.shots.encode_film(pblood.shots.specimen_01()))
+    s.total = 100
     update(mut s, Msg.Step { n: -5 }, 0)
     assert s.frame == 0
     update(mut s, Msg.Seek { f: 250.0 }, 0)

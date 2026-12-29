@@ -91,7 +91,7 @@ typedef struct {
     id<MTLComputePipelineState> opd_down, opd_blur, optics;
     id<MTLComputePipelineState> dof_pre, dof_blur, dof_comp;
     id<MTLComputePipelineState> hal_down, hal_down8, hal_blur;
-    id<MTLComputePipelineState> finish[PB_OUT_COUNT];
+    id<MTLComputePipelineState> finish[PB_OUT_COUNT], histogram;
 } PbPipelines;
 
 typedef struct {
@@ -131,6 +131,7 @@ typedef struct {
     id<MTLTexture> hal_a, hal_b, hal_8a, hal_8b;
     id<MTLTexture> exportt;
     id<MTLTexture> disp[PB_DISPLAY_RING];
+    id<MTLBuffer> bins; // studio histogram
     id<MTLTexture> lut[PB_MAX_LUTS], blue, text[PB_MAX_TEXTS];
     id<MTLTexture> gb[4], g3m, mask; // second G-buffer, merged velocity, A -> B mask
     uint32_t b_idle;
@@ -238,6 +239,7 @@ static bool build_pipelines(id<MTLDevice> dev, const uint8_t *header, size_t hea
     if (!(tmp.hal_down = make_pipe(dev, lib, @"hal_down", err))) return false;
     if (!(tmp.hal_down8 = make_pipe(dev, lib, @"hal_down8", err))) return false;
     if (!(tmp.hal_blur = make_pipe(dev, lib, @"hal_blur", err))) return false;
+    if (!(tmp.histogram = make_pipe(dev, lib, @"histogram", err))) return false;
     for (int i = 0; i < PB_OUT_COUNT; i++) {
         MTLFunctionConstantValues *fc = [[MTLFunctionConstantValues alloc] init];
         BOOL display = i == PB_OUT_DISPLAY, linear = i == PB_OUT_LINEAR;
@@ -1132,6 +1134,30 @@ uint64_t pb_engine_present(uint64_t h, uint64_t host, uint64_t slot) {
     if (!e || host == 0 || e->output != PB_OUT_DISPLAY) return 0;
     id<MTLTexture> t = e->disp[e->last_disp];
     return blood_mac_set_external_texture(host, slot, 0, (uint64_t)(uintptr_t)(__bridge void *)t, 3);
+}
+
+// Counts of the picture last rendered for display: 128 bins of R, G, B, then luma.
+uint64_t pb_engine_histogram(uint64_t h, uint32_t *out, size_t count) {
+    PbEngine *e = engine_of(h);
+    if (!e || count != 512 || e->output != PB_OUT_DISPLAY || !e->disp[e->last_disp]) return 0;
+    @autoreleasepool {
+        size_t bytes = count * sizeof(uint32_t);
+        if (!e->bins) e->bins = [e->device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        if (!e->bins) return 0;
+        memset(e->bins.contents, 0, bytes);
+        id<MTLCommandBuffer> cb = [e->queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:e->p.histogram];
+        [enc setTexture:e->disp[e->last_disp] atIndex:0];
+        [enc setBuffer:e->bins offset:0 atIndex:0];
+        dispatch2d(enc, e->p.histogram, (e->width + 1) / 2, (e->height + 1) / 2);
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (!finished_ok(e, cb)) return 0;
+        memcpy(out, e->bins.contents, bytes);
+        return 1;
+    }
 }
 
 // Copies one 8- or 4-byte-per-pixel texture into readback buffer 0 and returns its bytes.

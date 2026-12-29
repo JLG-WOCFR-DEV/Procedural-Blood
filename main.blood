@@ -1,6 +1,7 @@
 /// Procedural-Blood CLI.
 ///
 ///   pblood [view] [--film PATH] [--lut PATH] [--size WxH] [--frame N] [--fast] [--debug 0..5]
+///                 [--replay PATH] [--headless]    test the studio: play an event script, without a window
 ///   pblood render [--film PATH] [--lut PATH] [--from A] [--to B] [--size WxH]
 ///                 [--format png16|exr|ffv1|prores|hevc|h264] [--preset proxy|review|master]
 ///                 [--out PATH] [--strict|--fast] [--verify]
@@ -33,6 +34,8 @@ pub struct Args {
     pub look: str = "petrol"
     pub baseline: str = ""
     pub shader: str = ""
+    pub replay: str = ""
+    pub headless: bool = false
     pub format: pblood.export.Format = .Png16
     pub strict: bool = true
     pub verify: bool = false
@@ -83,6 +86,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         if f == "--passes" { a.passes = true; i += 1; continue }
         if f == "--progress" { a.progress = true; i += 1; continue }
         if f == "--resume" { a.resume = true; i += 1; continue }
+        if f == "--headless" { a.headless = true; i += 1; continue }
         if f == "--strict" { a.strict = true; i += 1; continue }
         if f == "--fast" { a.strict = false; i += 1; continue }
         if v.is_empty() { fail Usage { msg: "$f needs a value" } }
@@ -96,6 +100,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else if f == "--lut" { a.lut = v }
         else if f == "--baseline" { a.baseline = v }
         else if f == "--shader" { a.shader = v }
+        else if f == "--replay" { a.replay = v }
         else if f == "--look" { a.look = v }
         else if f == "--format" {
             a.format = pblood.export.Format.parse(v) ?? fail Usage { msg: "unknown --format '$v' (expected png16|exr|ffv1|prores|hevc|h264)" }
@@ -289,7 +294,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             else if a.cmd == "bench" { cmd_bench(a)? }
             else if a.cmd == "suite" { cmd_suite(a)? }
             else if a.cmd == "mcp" { pblood.agent.serve(VERSION)? }
-            else if a.cmd == "view" { return pblood.app.run(a.width, a.height, a.frame, a.quit_after, a.strict, a.film, a.lut, a.debug_view) }
+            else if a.cmd == "view" { 
+                return pblood.app.run(pblood.app.ViewOptions {
+                    width: a.width, height: a.height, frame: a.frame, quit_after: a.quit_after, strict: a.strict, film: a.film, lut: a.lut,
+                    debug_view: a.debug_view, replay: a.replay, headless: a.headless,
+                })
+            }
             else { say("pblood: unknown command ${a.cmd}"); return 2 }
             0
         } catch {

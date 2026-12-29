@@ -1,0 +1,332 @@
+/// The light studio's model: which values of a shot can be turned, and how a turn rewrites the film.
+/// Edits go through the JSON text with the same function as the MCP server, so the file keeps what
+/// its author wrote and both tools refuse the same mistakes. Nothing here touches the disk.
+namespace pblood.app
+
+/// A plain value of the shot, named as in `film.json`.
+@derive(Copy, Eq, Show)
+pub enum Field {
+    Seconds, Seed, Density, Scale, Wobble, Flow
+    FocusFrom, FocusTo, RackAt, RackFor
+    ZoomFrom, ZoomTo, PanX, PanY, Roll
+    TransSeconds, TransSoft
+}
+
+pub fn Field.label(f: Field) -> str {
+    match f {
+        .Seconds => "seconds", .Seed => "seed", .Density => "density", .Scale => "scale", .Wobble => "wobble", .Flow => "flow",
+        .FocusFrom => "focus_from", .FocusTo => "focus_to", .RackAt => "rack_at", .RackFor => "rack_for",
+        .ZoomFrom => "zoom_from", .ZoomTo => "zoom_to", .PanX => "pan_x", .PanY => "pan_y", .Roll => "roll",
+        .TransSeconds => "seconds", .TransSoft => "soft",
+    }
+}
+
+/// What a knob drives: a plain value, or a parameter animated by a track.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Plain { f: Field }
+    Track { p: pblood.shots.Param }
+}
+
+/// Whether a knob can hold keyframes, and whether one sits under the playhead.
+@derive(Copy, Eq, Show)
+pub enum KeyMark { Never, Constant, Between, Here }
+
+@derive(Copy)
+pub struct Range { pub lo: f32, pub hi: f32, pub step: f32 }
+
+pub struct Knob {
+    pub target: Target
+    pub label: str
+    pub value: f32
+    pub range: Range
+    pub mark: KeyMark = .Never
+}
+
+pub fn Range.snap(r: Range, v: f32) -> f32 {
+    std.num.clamp(r.lo + ((v - r.lo) / r.step).round() * r.step, r.lo, r.hi)
+}
+
+pub fn Range.ratio(r: Range, v: f32) -> f32 { std.num.clamp((v - r.lo) / (r.hi - r.lo), 0.0, 1.0) }
+
+priv fn field_range(f: Field, s: pblood.shots.Shot) -> Range {
+    let secs = s.seconds.to_f32()
+    match f {
+        .Seconds => Range { lo: 0.5, hi: 12.0, step: 0.1 },
+        .Seed => Range { lo: 0.0, hi: 999.0, step: 1.0 },
+        .Density => Range { lo: 0.1, hi: 1.0, step: 0.01 },
+        .Scale => Range { lo: 0.4, hi: 2.0, step: 0.01 },
+        .Wobble => Range { lo: 0.0, hi: 2.0, step: 0.01 },
+        .Flow => Range { lo: 0.0, hi: 1.5, step: 0.01 },
+        .FocusFrom | .FocusTo => Range { lo: 0.0, hi: 1.0, step: 0.01 },
+        .RackAt => Range { lo: 0.0, hi: secs, step: 0.05 },
+        .RackFor => Range { lo: 0.05, hi: std.num.max(secs, 0.1), step: 0.05 },
+        .ZoomFrom | .ZoomTo => Range { lo: 0.5, hi: 3.0, step: 0.01 },
+        .PanX | .PanY => Range { lo: -0.5, hi: 0.5, step: 0.005 },
+        .Roll => Range { lo: -1.0, hi: 1.0, step: 0.01 },
+        .TransSeconds => Range { lo: 0.1, hi: std.num.max(secs, 0.2), step: 0.05 },
+        .TransSoft => Range { lo: 0.01, hi: 0.6, step: 0.01 },
+    }
+}
+
+priv fn param_range(p: pblood.shots.Param) -> Range {
+    match p {
+        .Exposure => Range { lo: -3.0, hi: 3.0, step: 0.02 },
+        .Contrast => Range { lo: 0.5, hi: 1.8, step: 0.01 },
+        .Grain => Range { lo: 0.0, hi: 0.25, step: 0.005 },
+        .HalRadius => Range { lo: 2.0, hi: 80.0, step: 0.5 },
+        .HalGain | .Bokeh | .Vignette | .LutMix | .HalThreshold | .Focus | .Density => Range { lo: 0.0, hi: if p == .HalGain { 2.0 } else { 1.0 }, step: 0.01 },
+        .PhaseGain | .DarkGain | .Absorb => Range { lo: 0.0, hi: 4.0, step: 0.02 },
+        .DicAngle => Range { lo: 0.0, hi: 6.28, step: 0.02 },
+        .ChromAb | .MotionBlur => Range { lo: 0.0, hi: 3.0, step: 0.02 },
+        .Aperture => Range { lo: 0.0, hi: 80.0, step: 0.5 },
+        .Zoom => Range { lo: 0.5, hi: 3.0, step: 0.01 },
+        .Scale => Range { lo: 0.4, hi: 2.0, step: 0.01 },
+        .Wobble => Range { lo: 0.0, hi: 2.0, step: 0.01 },
+        .PanX | .PanY => Range { lo: -0.5, hi: 0.5, step: 0.005 },
+        .Roll => Range { lo: -1.0, hi: 1.0, step: 0.01 },
+    }
+}
+
+/// The parameters that exist only as tracks: optics and grade.
+pub fn look_params() -> Vec<pblood.shots.Param> {
+    [
+        .Exposure, .Contrast, .LutMix, .Vignette, .Grain,
+        .HalGain, .HalThreshold, .HalRadius,
+        .PhaseGain, .DarkGain, .Absorb, .DicAngle,
+        .Aperture, .Bokeh, .ChromAb, .MotionBlur,
+    ]
+}
+
+priv fn track_of(s: pblood.shots.Shot, p: pblood.shots.Param) -> Option<u64> {
+    for i in 0..s.tracks.len() { if s.tracks[i].param == p { return .Some(i) } }
+    .None
+}
+
+/// The keyframe within half a frame of `t`.
+priv fn key_at(tr: pblood.shots.Track, t: f64, fps: u32) -> Option<u64> {
+    for i in 0..tr.keys.len() { if (tr.keys[i].t - t).abs() * fps.to_f64() < 0.5 { return .Some(i) } }
+    .None
+}
+
+priv fn track_knob(s: pblood.shots.Shot, p: pblood.shots.Param, t: f64, fps: u32) -> Knob {
+    let k = Knob { target: Target.Track { p }, label: p.label(), value: 0.0, range: param_range(p), mark: .Constant }
+    if track_of(s, p) is .Some(i) {
+        k.value = s.tracks[i].at(t)
+        if s.tracks[i].keys.len() > 1 { k.mark = if key_at(s.tracks[i], t, fps) is .Some(_) { .Here } else { .Between } }
+    } else {
+        let u = pblood.shots.blank_frame()
+        pblood.optics.Look.for_mode(s.mode).write(mut u)
+        k.value = p.get(u)
+    }
+    k
+}
+
+/// A plain value, or the track that overrides it.
+priv fn plain_knob(s: pblood.shots.Shot, f: Field, over: Option<pblood.shots.Param>, t: f64, fps: u32) -> Knob {
+    if over is .Some(p) { if track_of(s, p) is .Some(_) { return track_knob(s, p, t, fps) } }
+    let value: f32 = match f {
+        .Seconds => s.seconds.to_f32(), .Seed => s.seed.to_f32(),
+        .Density => s.density, .Scale => s.scale, .Wobble => s.wobble, .Flow => s.flow,
+        .FocusFrom => s.focus_from, .FocusTo => s.focus_to, .RackAt => s.rack_at.to_f32(), .RackFor => s.rack_for.to_f32(),
+        .ZoomFrom => s.zoom_from, .ZoomTo => s.zoom_to, .PanX => s.pan_x, .PanY => s.pan_y, .Roll => s.roll,
+        .TransSeconds => s.transition.seconds.to_f32(), .TransSoft => s.transition.soft,
+    }
+    let label = match f { .TransSeconds => "trans_seconds", .TransSoft => "trans_soft", _ => f.label() }
+    Knob { target: Target.Plain { f }, label, value, range: field_range(f, s) }
+}
+
+/// The knobs of the `Shot` tab at `t` seconds into shot `i`.
+pub fn shot_knobs(film: pblood.shots.Film, i: u64, t: f64) -> Vec<Knob> {
+    let fps = film.fps
+    let s = film.shots[i]
+    let out: Vec<Knob> = [
+        plain_knob(s, .Seconds, .None, t, fps),
+        plain_knob(s, .Seed, .None, t, fps),
+    ]
+    // these two generators have no density
+    if !(s.generator is .Voronoi | .Fern) { out.push(plain_knob(s, .Density, .Some(.Density), t, fps)) }
+    out.push(plain_knob(s, .Scale, .Some(.Scale), t, fps))
+    out.push(plain_knob(s, .Wobble, .Some(.Wobble), t, fps))
+    out.push(plain_knob(s, .Flow, .None, t, fps))
+    if track_of(s, .Focus) is .Some(_) { out.push(track_knob(s, .Focus, t, fps)) }
+    else { for f in [Field.FocusFrom, .FocusTo, .RackAt, .RackFor] { out.push(plain_knob(s, f, .None, t, fps)) } }
+    if track_of(s, .Zoom) is .Some(_) { out.push(track_knob(s, .Zoom, t, fps)) }
+    else { for f in [Field.ZoomFrom, .ZoomTo] { out.push(plain_knob(s, f, .None, t, fps)) } }
+    out.push(plain_knob(s, .PanX, .Some(.PanX), t, fps))
+    out.push(plain_knob(s, .PanY, .Some(.PanY), t, fps))
+    out.push(plain_knob(s, .Roll, .Some(.Roll), t, fps))
+    if s.transition.kind != .Cut {
+        out.push(plain_knob(s, .TransSeconds, .None, t, fps))
+        if s.transition.kind is .DepthMask | .NoiseDissolve { out.push(plain_knob(s, .TransSoft, .None, t, fps)) }
+    }
+    out
+}
+
+/// False for the parameters the shader ignores in this microscope mode.
+priv fn acts(p: pblood.shots.Param, m: pblood.contract.Mode) -> bool {
+    match p {
+        .PhaseGain => m is .PhaseContrast | .Dic,
+        .DarkGain => m is .DarkField,
+        .DicAngle => m is .Dic,
+        .Absorb => !(m is .DarkField),
+        _ => true,
+    }
+}
+
+/// The knobs of the `Look` tab: those that act on this shot, and any other its author animated.
+pub fn look_knobs(film: pblood.shots.Film, i: u64, t: f64) -> Vec<Knob> {
+    let out: Vec<Knob> = []
+    for p in look_params() {
+        if acts(p, film.shots[i].mode) || track_of(film.shots[i], p) is .Some(_) { out.push(track_knob(film.shots[i], p, t, film.fps)) }
+    }
+    out
+}
+
+/// Shortest decimal text of `v`, to a ten-thousandth.
+pub fn dec(v: f64) -> str {
+    let s = ""
+    std.text.push_f64_trimmed(mut s, v, 4)
+    if s == "-0" { "0" } else { s }
+}
+
+priv fn keys_json(keys: [pblood.shots.Key]) -> str {
+    let s = "["
+    for i in 0..keys.len() {
+        if i > 0 { s.push(",") }
+        s.push("{\"t\":${dec(keys[i].t)},\"v\":${dec(keys[i].v.to_f64())}")
+        if !(keys[i].ease is .CubicInOut) { s.push(",\"ease\":${std.json.encode(pblood.shots.ease_label(keys[i].ease))}") }
+        s.push("}")
+    }
+    s.push("]")
+    s
+}
+
+/// Copies `keys` with the one at `t` set to `v`, inserting it in time order if needed.
+priv fn with_key(tr: pblood.shots.Track, t: f64, v: f32, fps: u32) -> Vec<pblood.shots.Key> {
+    let out: Vec<pblood.shots.Key> = []
+    let here = key_at(tr, t, fps)
+    let placed = here is .Some(_)
+    for i in 0..tr.keys.len() {
+        let k = tr.keys[i]
+        if !placed && t < k.t { out.push(pblood.shots.Key { t, v }); placed = true }
+        out.push(if here == .Some(i) { pblood.shots.Key { v, ..k } } else { k })
+    }
+    if !placed { out.push(pblood.shots.Key { t, v }) }
+    out
+}
+
+/// The edit that gives `target` the value `v` at `t` seconds into the shot. A parameter without
+/// animation becomes, or stays, a single key: a constant. An animated one gets a key at `t`.
+pub fn turn_edit(film: pblood.shots.Film, i: u64, t: f64, target: Target, v: f32) -> pblood.agent.Edit {
+    match target {
+        .Plain { f } => {
+            let json = "{\"${f.label()}\":${dec(v.to_f64())}}"
+            if f is .TransSeconds | .TransSoft { pblood.agent.Edit.Nested { key: "transition", json } } else { pblood.agent.Edit.Patch { json } }
+        },
+        .Track { p } => {
+            let keys: Vec<pblood.shots.Key> = [pblood.shots.Key { t: 0.0, v }]
+            if track_of(film.shots[i], p) is .Some(k) {
+                keys = if film.shots[i].tracks[k].keys.len() > 1 { with_key(film.shots[i].tracks[k], t, v, film.fps) }
+                    else { [pblood.shots.Key { v, ..film.shots[i].tracks[k].keys[0] }] }
+            }
+            pblood.agent.Edit.Keys { param: p.label(), json: keys_json(keys) }
+        },
+    }
+}
+
+/// Adds a key at `t` with the current value, or removes the one that is there.
+pub fn key_edit(film: pblood.shots.Film, i: u64, t: f64, p: pblood.shots.Param) -> pblood.agent.Edit {
+    let now = track_knob(film.shots[i], p, t, film.fps).value
+    let keys: Vec<pblood.shots.Key> = [pblood.shots.Key { t, v: now }]
+    if track_of(film.shots[i], p) is .Some(k) {
+        let tr = film.shots[i].tracks[k]
+        let here = key_at(tr, t, film.fps)
+        if here is .Some(at) && tr.keys.len() > 1 {
+            keys = []
+            for j in 0..tr.keys.len() { if j != at { keys.push(tr.keys[j]) } }
+        } else { keys = with_key(tr, t, now, film.fps) }
+    }
+    pblood.agent.Edit.Keys { param: p.label(), json: keys_json(keys) }
+}
+
+/// Back to the default: the value or the whole track disappears from the file.
+pub fn reset_edit(target: Target) -> pblood.agent.Edit {
+    match target {
+        .Plain { f } => {
+            let json = "{\"${f.label()}\":null}"
+            if f is .TransSeconds | .TransSoft { pblood.agent.Edit.Nested { key: "transition", json } } else { pblood.agent.Edit.Patch { json } }
+        },
+        .Track { p } => pblood.agent.Edit.Keys { param: p.label(), json: "[]" },
+    }
+}
+
+/// True when a change makes the engine replay a simulation or the soundtrack be scored again: the
+/// studio then waits for the hand to rest.
+pub fn heavy(film: pblood.shots.Film, i: u64, target: Target) -> bool {
+    match target {
+        .Plain { f } => match f {
+            .Seconds | .TransSeconds => true,
+            .Seed | .Density | .Scale | .Wobble | .Flow => film.shots[i].generator.simulated(),
+            _ => false,
+        },
+        .Track { .. } => false,
+    }
+}
+
+pub const UNDO_MAX: u64 = 200
+/// Turns of one knob closer than this are one undo step.
+pub const UNDO_JOIN_NS: u64 = 1_000_000_000
+
+/// The film's text, its history, and what the disk holds.
+pub struct Doc {
+    pub text: str = ""
+    pub saved: str = ""
+    pub past: Vec<str> = []
+    pub future: Vec<str> = []
+    pub last: Option<Target> = .None
+    pub last_shot: u64 = 0
+    pub last_ns: u64 = 0
+}
+
+pub fn Doc.dirty(d: Doc) -> bool { d.text != d.saved }
+
+/// Replaces the text; `by` joins successive turns of the same knob into one undo step.
+pub fn Doc.put(mut d: Doc, text: str, by: Option<Target>, shot: u64, now: u64) {
+    if text == d.text { return }
+    let joins = by is .Some(_) && by == d.last && shot == d.last_shot && now - std.num.min(d.last_ns, now) < UNDO_JOIN_NS
+    if !joins {
+        d.past.push(d.text.clone())
+        if d.past.len() > UNDO_MAX { let _oldest = d.past.remove(0) ?? "" }
+    }
+    d.future = []
+    d.text = text.clone()
+    d.last = by
+    d.last_shot = shot
+    d.last_ns = now
+}
+
+/// Steps back (or forward); false when there is nothing to undo (or redo).
+pub fn Doc.step(mut d: Doc, back: bool) -> bool {
+    let next = if back { d.past.pop() ?? return false } else { d.future.pop() ?? return false }
+    if back { d.future.push(d.text.clone()) } else { d.past.push(d.text.clone()) }
+    d.text = next
+    d.last = .None
+    true
+}
+
+/// `n` peak amplitudes of the soundtrack, scaled to its loudest one.
+pub fn waveform(b: audio.Buffer, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let total = b.samples.len()
+    if total == 0 { return out }
+    let top: f32 = 0.000001
+    for i in 0..n {
+        let peak: f32 = 0.0
+        for k in i * total / n..(i + 1) * total / n { peak = std.num.max(peak, b.samples[k].abs()) }
+        out[i] = peak
+        top = std.num.max(top, peak)
+    }
+    for i in 0..n { out[i] /= top }
+    out
+}

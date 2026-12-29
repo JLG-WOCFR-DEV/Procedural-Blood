@@ -2097,3 +2097,15 @@ kernel void finish(constant FrameU &u [[buffer(0)]],
     if (OUT_EXPORT) exportt.write(float4(enc, 1.0), gid);
     if (OUT_DISPLAY) disp.write(half4(half3(srgb_decode(enc)), 1.0h), gid);
 }
+
+// Histogram of the picture on screen, for the studio: 128 bins of R, G, B then luma, one pixel in
+// four, on the encoded values that reach the display. Never part of an export.
+kernel void histogram(texture2d<half, access::read> pic [[texture(0)]],
+                      device atomic_uint *bins [[buffer(0)]],
+                      uint2 id [[thread_position_in_grid]]) {
+    uint2 at = id * 2u;
+    if (at.x >= pic.get_width() || at.y >= pic.get_height()) return;
+    float3 c = clamp(srgb_encode(max(float3(pic.read(at).rgb), 0.0)), 0.0, 1.0);
+    uint4 b = min(uint4(float4(c, luma(c)) * 128.0), 127u);
+    for (uint k = 0; k < 4; k++) atomic_fetch_add_explicit(&bins[k * 128u + b[k]], 1u, memory_order_relaxed);
+}

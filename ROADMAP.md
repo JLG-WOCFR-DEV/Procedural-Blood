@@ -13,7 +13,7 @@ partie, le manque est écrit. `[ ]` : à faire. Une cible n'est jamais présent�
 | M3 | Six générateurs, simulations à checkpoints | fait, corrigé en M4 (voir § 2) |
 | M4 | Transitions G-buffer, champs, pistes, audio, titres, film `launch_01` | fait |
 | **M5** | **Budgets GPU, Physarum à agents, serveur MCP, archivage, master 4K60** | **fait, trois réserves (voir § 4)** |
-| M6 | Lever les réserves de M5, studio interactif, puis graphe nodal | **en cours** : budgets 4K faits (voir § 5) |
+| M6 | Lever les réserves de M5, studio interactif, puis graphe nodal | **en cours** : budgets 4K et studio faits (voir § 5) |
 
 ---
 
@@ -124,7 +124,8 @@ dépassements en 4K sont corrigés en M6 (§ 5).
 Corrigé au passage : depuis M2, les exports ProRes, HEVC et H.264 n'indiquaient ni leurs primaires ni leur courbe de
 transfert.
 
-La fenêtre interactive a changé en interne (mémoire d'affichage) : elle compile, mais **n'a pas été rouverte**.
+La fenêtre interactive a changé en interne (mémoire d'affichage) : elle a été rouverte et remplacée par
+le studio en M6.
 
 | Contrôle | Résultat |
 |---|---|
@@ -152,10 +153,15 @@ La fenêtre interactive a changé en interne (mémoire d'affichage) : elle compi
   - Non remesuré au calme : le milieu de `focus_whip`, où les deux plans sont visibles (44,9 ms en M5), désormais le
     moment le plus cher, ainsi que `noise`, `dissolve` et `depth` (36 à 39 ms en M5), dont les plans restent tous rendus.
 - [ ] **Autres réserves de M5** : références de performance refaites sur une machine au repos (`suite` mesure maintenant
-  `transfer` au début, sa ligne n'est plus comparable aux références de M5), fenêtre interactive relue, master relu dans
+  `transfer` au début, sa ligne n'est plus comparable aux références de M5), master relu dans
   Resolve sur une machine qui l'a. Le master existant a été rendu avec le shader de M5.
-- [ ] **Studio léger** (`pkg/ui`) : curseurs en direct réécrits dans `film.json`, bande de timeline (plans, transitions,
-  forme d'onde), histogramme.
+- [x] **Studio léger** (`pkg/ui`). Curseurs en direct sur le plan courant, clés d'animation, bande de timeline (plans,
+  transitions, forme d'onde, clés), histogramme calculé sur le GPU.
+  - Les réglages passent par la même fonction d'édition que le MCP. `⌘S` n'écrit que les valeurs touchées. Annulation, refus
+    d'écraser un fichier modifié ailleurs, copie de secours à la fermeture.
+  - Vérifié par 13 tests et par des scripts d'événements (`--replay`) joués dans la vraie fenêtre et sans fenêtre, avec les
+    mêmes résultats. Le panneau coûte moins d'1 ms de processeur par image.
+  - Les exports sont inchangés : 7 images sur 7 identiques au commit précédent.
 - [ ] **Graphe typé** (`pkg/graph`) : `Generator`, `Field`, `Feedback`, `Merge`, `Optics`, `Overlay`, `Output`. Types
   vérifiés, cycles interdits hors `Feedback`, même JSON que le MCP.
 - [ ] **Éditeur visuel** du graphe, seulement une fois le format éprouvé par le MCP.

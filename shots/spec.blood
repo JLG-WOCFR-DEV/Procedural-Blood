@@ -117,7 +117,7 @@ priv fn parse_ease(s: str) -> motion.Ease fails { SpecError } {
     else { fail SpecError { msg: "unknown ease '$s'" } }
 }
 
-priv fn ease_label(e: motion.Ease) -> str {
+pub fn ease_label(e: motion.Ease) -> str {
     match e {
         .Linear => "linear",
         .Smoothstep => "smoothstep",

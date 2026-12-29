@@ -86,6 +86,8 @@ pub enum Edit {
     Remove
     /// Replaces the keys of one parameter; an empty list removes the track.
     Keys { param: str, json: str }
+    /// Merges fields into the object under `key`, such as the transition.
+    Nested { key: str, json: str }
 }
 
 /// `film` after one edit, pretty-printed and checked.
@@ -97,6 +99,10 @@ pub fn apply(film: str, index: u64, e: Edit) -> str fails { Refused } {
     match e {
         .Patch { json } => {
             if appends { shots.push(merge("{}", json)?) } else { shots[index] = merge(shots[index], json)? }
+        },
+        .Nested { key, json } => {
+            let old = if parsed(shots[index])?.get_view(key) is .Some(x) { x.encode() } else { "{}" }
+            shots[index] = merge(shots[index], object([key.clone()], [merge(old, json)?]))?
         },
         .Remove => {
             let kept: Vec<str> = []

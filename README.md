@@ -9,10 +9,10 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 55 tests
+blood test                                   # 70 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
-# Interactive Metal window (all 7 generators, live hot-reload on shaders/pblood.metal, film JSON, .cube LUT)
+# The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
 ./build/pblood --film films/launch_01.json
 
 # The showcase film with its synthesised soundtrack (H.264 + AAC, or ProRes + PCM)
@@ -92,21 +92,41 @@ Films are read and written inside the project folder only, exports land in `out/
   G-buffer plane (`density`, `normal`, `depth`, `velocity`); each header says what its channels hold.
 - **`--resume`** (`exr`, `png16`): keeps a frame only if it was written by the same film, settings and build, and its content is intact.
 
-### Viewer controls
+### The light studio
+
+`./build/pblood --film films/x.json` opens the film with everything needed to tune it by eye:
+
+![studio](docs/viewer.jpg)
+
+- **Knobs** (`shot`, `look`) drive the shot under the playhead; only those that act on its generator and microscope mode are shown.
+  They edit the film in memory. **Cmd+S writes the file**, touching only the values you turned.
+- **Keyframes**: a look knob is a constant until you press ◇, which sets a key at the playhead. From then on, turning it sets a key.
+- **Timeline**: shots, transitions, soundtrack and keyframes. Press or drag to scrub.
+- **Histogram** of the picture on screen, with the share of pixels in the first and last bins.
+- **Nothing is lost**: every edit can be undone, a file changed by another program is never overwritten without a second Cmd+S, and
+  edits still unsaved when the window closes are kept in `out/unsaved_<name>.json`.
 
 | Key | Action |
 |---|---|
 | Space | play / pause |
 | ← → | step one frame (`Shift` = ±10) |
+| ↑ ↓ | turn the selected knob one step (`Shift` = ±10) |
+| Backspace | selected knob back to its default |
+| K | add or remove a keyframe of the selected knob |
+| Cmd+Z / Cmd+Shift+Z | undo / redo |
+| Cmd+S | write the film file |
 | Home / End | jump to start / end |
-| 0 / 1 / 2 / 3 / 4 | film / brightfield / phase contrast / dark field / DIC (Nomarski) |
+| 0 / 1 / 2 / 3 / 4 | preview: film / brightfield / phase contrast / dark field / DIC (Nomarski) |
 | F1..F6 or V | debug view: final / `g0` density / `g1` normal+OPD / `g2` depth+CoC / `g3` velocity / false-color |
-| G | cycle generator |
-| `[` `]` / F | manual focus / back to automatic rack focus |
-| R | manual reload of shader, film JSON, and `.cube` LUT (also auto-reloads on save) |
-| H | show / hide HUD |
+| G | preview another generator |
+| `[` `]` / F | preview another focus / back to the film's |
+| R | reload shader, film JSON, and `.cube` LUT (also automatic when a file is saved) |
+| H | show / hide the panel |
 | S | snapshot (16-bit PNG) |
 | Esc | quit |
+
+`--replay PATH` plays a script of pointer and key events into the studio, and `--headless` runs it without a window: see
+`app/replay.blood`.
 
 ## Architecture
 
@@ -145,12 +165,12 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
 | `export/bench.blood`, `export/stats.blood` | benchmark suite with baselines, p50/p95 |
 | `agent/server.blood`, `agent/edit.blood` | `pblood mcp`: film tools for agents, validated JSON edits |
-| `app/viewer.blood` | `pkg/ui` window, HUD, scrub, G-buffer debug views, live hot-reload |
+| `app/viewer.blood`, `app/panel.blood` | `pkg/ui` window and its loop; knobs, timeline strip, histogram |
+| `app/studio.blood`, `app/replay.blood` | what a knob edits, undo and keyframes; event scripts for tests |
 | `native/pb_engine.m` | Metal engine (1 CB, `MTLCounterSampleBuffer`, atomic hot-reload, async readback ring) |
 | `shaders/pblood.metal` | 16×16 tiled cells and Voronoi, agent-based Physarum, Optics v2 (Bright/Phase/Dark/DIC, bi-field DoF, `g3` motion blur, 2-oct halation) |
 
 ![physarum: 262,144 agents growing a transport network](docs/physarum.jpg)
 
-![viewer](docs/viewer.jpg)
 
 Roadmap, audit and measurements: [`ROADMAP.md`](ROADMAP.md).
