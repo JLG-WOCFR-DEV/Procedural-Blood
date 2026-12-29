@@ -83,3 +83,46 @@ test "a step has the same inputs wherever the replay starts" {
     assert s.us.len() == 3 && s.us[0].gen_kind == 0 && s.us[1].cell_first == s.us[0].cell_count && s.segs.len() == 0
     assert s.us[2].cell_first.to_u64() + s.us[2].cell_count.to_u64() == s.cells.len()
 }
+
+test "how much of a trail shows follows keyframes and the sound, and the trail goes on" {
+    let still = trails_at(film("")?, 60)[0]
+    let keys = ", \"tracks\": [{ \"param\": \"trail\", \"keys\": [{ \"t\": 0, \"v\": 0 }, { \"t\": 2, \"v\": 0.8, \"ease\": \"linear\" }] }]"
+    let f = film(keys)?
+    assert trails_at(f, 0)[0].amount == 0.0 && (trails_at(f, 60)[0].amount - 0.4).abs() < 0.0001
+    assert trails_at(f, 60)[0].key_lo == still.key_lo && trails_at(f, 60)[0].step == still.step
+    // the shot that goes on has its own amount
+    assert trails_at(f, 125)[0].amount == 1.0
+    let back = decode_film(encode_film(f))?
+    assert back.shots[0].tracks.len() == 1 && back.shots[0].tracks[0].at(1.0) == f.shots[0].tracks[0].at(1.0)
+    // the sound adds to it, within 0..1, without starting it over
+    let loud = Assets { sound: pblood.sound.Features { frames: 1, levels: [1.0, 1.0, 1.0, 1.0, 1.0] } }
+    let hears = film(", \"audio\": [{ \"param\": \"trail\", \"band\": \"bass\", \"amount\": -0.75 }]")?
+    let a = compose(hears, loud, 0, 640, 360, Overrides {}).trails[0]
+    assert a.amount == 0.25 && a.key_lo == still.key_lo && trails_at(hears, 0)[0].amount == 1.0
+}
+
+test "each side of a transition shows its own trail by its own keyframes" {
+    let half = "\"tracks\": [{ \"param\": \"trail\", \"keys\": [{ \"t\": 0, \"v\": 0.5 }] }]"
+    let f = decode_film("{ \"fps\": 60, \"shots\": [
+      { \"generator\": \"vogel\", \"seconds\": 1, \"trail\": { \"amount\": 0.9 }, \"layers\": [{ \"generator\": \"voronoi\" }] },
+      { \"generator\": \"fern\", \"seconds\": 1, \"trail\": {}, $half, \"transition\": { \"kind\": \"dissolve\", \"seconds\": 0.5 } },
+      { \"generator\": \"fern\", \"seconds\": 1, \"transition\": { \"kind\": \"dissolve\", \"seconds\": 0.5 }, \"layers\": [{ \"generator\": \"voronoi\" }, { \"generator\": \"cells\", \"trail\": { \"amount\": 0.7 } }] },
+      { \"generator\": \"fern\", \"seconds\": 1, \"transition\": { \"kind\": \"dissolve\", \"seconds\": 0.5 }, \"layers\": [{ \"generator\": \"cells\", \"trail\": {}, $half }] } ] }")?
+    let a = trails_at(f, 70)
+    assert a.len() == 2 && a[0].amount == 0.9 && a[1].amount == 0.5
+    let b = trails_at(f, 130)
+    assert b.len() == 2 && b[0].amount == 0.5 && b[1].layer == 3 && b[1].amount == 0.7
+    let c = trails_at(f, 190)
+    assert c.len() == 2 && c[0].layer == 3 && c[0].amount == 0.7 && c[1].layer == 4 && c[1].amount == 0.5
+}
+
+test "a trail is driven only where there is one" {
+    let half = "\"tracks\": [{ \"param\": \"trail\", \"keys\": [{ \"t\": 0, \"v\": 0.5 }] }]"
+    let hears = "\"audio\": [{ \"param\": \"trail\", \"band\": \"bass\", \"amount\": 0.5 }]"
+    for x in [half, hears] {
+        assert why("{ \"shots\": [{ \"trail\": {}, $x }] }").is_empty() && why("{ \"shots\": [{ \"layers\": [{ \"trail\": {}, $x }] }] }").is_empty()
+        assert why("{ \"shots\": [{ $x }] }").contains("leaves none")
+        assert why("{ \"shots\": [{ \"trail\": {}, \"layers\": [{ $x }] }] }").contains("leaves none")
+        assert why("{ \"shots\": [{ $x, \"layers\": [{ \"trail\": {} }] }] }").contains("leaves none")
+    }
+}

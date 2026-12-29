@@ -9,7 +9,8 @@
       "generator": "vogel", "mode": "phase", "seconds": 5.0, "seed": 12, "start": 2.0, "flow": 1.0,
       "focus_from": 0.55, "focus_to": 0.45, "zoom_from": 1.0, "zoom_to": 1.25,
       "caption": "FIG. 1   TRAIL, GROWING", "scale_bar": 20,
-      "trail": { "seconds": 1.2, "grow": 0.25 }
+      "trail": { "seconds": 1.2, "grow": 0.25 },
+      "tracks": [{ "param": "trail", "keys": [{ "t": 0.5, "v": 0.0 }, { "t": 2.5, "v": 1.0 }] }]
     },
     {
       "generator": "fern", "mode": "darkfield", "seconds": 5.0, "seed": 13, "flow": 0.8,
@@ -27,8 +28,8 @@
       "layers": [
         {
           "generator": "cells", "seed": 23, "density": 0.35, "flow": 1.4, "merge": "stack", "glow": 0.3,
-          "trail": { "seconds": 1.5, "drift_y": -0.12, "grow": 0.1 },
-          "audio": [{ "param": "glow", "band": "bass", "amount": 0.4 }]
+          "trail": { "seconds": 1.5, "amount": 0.15, "drift_y": -0.12, "grow": 0.1 },
+          "audio": [{ "param": "glow", "band": "bass", "amount": 0.4 }, { "param": "trail", "band": "bass", "amount": 0.85 }]
         }
       ]
     }

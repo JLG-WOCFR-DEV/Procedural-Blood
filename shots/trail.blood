@@ -81,12 +81,13 @@ fn Film.leave_trail(f: Film, shot: u64, local: u64, a: Assets, ov: Overrides, ow
     if on == 0 && (ov.generator ?? f.shots[shot].generator).simulated() { return }
     let key = f.trail_key(shot, on, t, a, ov)
     let dt = 1.0 / f.fps.to_f32()
+    let amount = if on > 0 { x.layers[layers + on - 3].trail } else if own == 0 { x.u.trail } else { x.ub.trail }
     x.trail_shots.push(shot)
     x.trails.push(pblood.contract.TrailU {
         layer: (if on == 0 { own } else { layers + on - 1 }).to_u32(),
         key_lo: (key & 0xffff_ffff).to_u32(), key_hi: (key >> 32).to_u32(),
         step: (f.trail_past(shot, t) + local).to_u32(),
-        keep: 0.1f32.pow(dt / t.seconds), amount: t.amount,
+        keep: 0.1f32.pow(dt / t.seconds), amount,
         grow: (1.0 + t.grow).pow(dt), spin: t.spin * dt, drift_x: t.drift_x * dt, drift_y: t.drift_y * dt,
         was_x: 0.0, was_y: 0.0, was_zoom: 1.0, was_roll: 0.0, margin: pblood.contract.TRAIL_MARGIN, spare: 0.0,
     })

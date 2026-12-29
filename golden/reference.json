@@ -116,7 +116,8 @@
     },
     {
       "generator": "vogel", "mode": "phase", "seconds": 1.0, "seed": 53, "start": 2.0, "flow": 0.8, "focus_from": 0.5, "focus_to": 0.4,
-      "trail": { "seconds": 0.6, "grow": 0.3, "spin": 0.4 }
+      "trail": { "seconds": 0.6, "amount": 0.4, "grow": 0.3, "spin": 0.4 },
+      "audio": [{ "param": "trail", "band": "bass", "amount": 0.6 }]
     },
     {
       "generator": "fern", "mode": "darkfield", "seconds": 1.5, "seed": 71, "start": 1.0, "pan_x": 0.2,
@@ -124,6 +125,7 @@
       "layers": [
         { "generator": "cells", "seed": 23, "density": 0.5, "flow": 1.0, "merge": "stack", "glow": 0.3,
           "trail": { "seconds": 1.0, "amount": 0.8, "drift_y": -0.15 },
+          "tracks": [{ "param": "trail", "keys": [{ "t": 0.0, "v": 1.0 }, { "t": 1.4, "v": 0.3, "ease": "linear" }] }],
           "audio": [{ "param": "scale", "band": "bass", "amount": 0.1 }] }
       ]
     }

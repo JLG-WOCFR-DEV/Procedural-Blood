@@ -68,7 +68,7 @@ pub fn Kind.ports(k: Kind) -> Vec<Port> {
             Port { name: "signals", takes: .Signal, many: true },
             Port { name: "state", takes: .State },
         ],
-        .Feedback => [Port { name: "layer", takes: .Layer, required: true }],
+        .Feedback => [Port { name: "layer", takes: .Layer, required: true }, Port { name: "signals", takes: .Signal, many: true }],
         .Merge => [Port { name: "under", takes: .Layer, required: true }, Port { name: "over", takes: .Layer, required: true }, Port { name: "signals", takes: .Signal, many: true }],
         .Optics => [Port { name: "layer", takes: .Layer, required: true }, Port { name: "signals", takes: .Signal, many: true }],
         .Overlay => [Port { name: "shot", takes: .Shot, required: true }],

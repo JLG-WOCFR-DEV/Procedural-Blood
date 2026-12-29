@@ -164,7 +164,7 @@ pub fn Graph.add_field(mut g: Graph, id: str) -> str fails { Bad } {
 /// Adds a signal, a track or an audio node, to the node whose parameter it drives.
 pub fn Graph.add_signal(mut g: Graph, id: str, kind: Kind, params: Vec<Param>) -> str fails { Bad } {
     let i = g.at(id)?
-    if g.nodes[i].kind.port("signals") is .None { fail Bad { msg: "nothing in $id follows a signal: pick a generator, a merge or optics" } }
+    if g.nodes[i].kind.port("signals") is .None { fail Bad { msg: "nothing in $id follows a signal: pick a generator, a merge, optics or the feedback node of a trail" } }
     let n = Node { id: g.fresh("${g.prefix(i)}${kind.label()}"), kind, params: params.clone() }
     let made = n.id.clone()
     if kind == .Audio {
@@ -258,7 +258,13 @@ pub fn Graph.add_shot(mut g: Graph, k: u64) -> str fails { Bad } {
     let n = Node { id: gen.clone(), kind: .Generator, params: g.nodes[p.base].params.clone(), wires: [Wire { port: "time", from: [clock] }] }
     // its simulation goes on, or its trail
     if g.nodes[p.base].one("state") is .Some(m) {
-        let params = g.nodes[g.at(m)?].params.clone()
+        let j = g.at(m)?
+        let params = g.nodes[j].params.clone()
+        // as much of it as the last frame shows
+        if g.nodes[j].into("signals").len() > 0 {
+            params = params.filter({ x => x.key != "amount" })
+            params.push(Param { key: "amount", json: decimal(now.trail) })
+        }
         n.wires.push(Wire { port: "state", from: ["$gen.memory"] })
         g.nodes.push(Node { id: "$gen.memory", kind: .Feedback, params, wires: [Wire { port: "layer", from: [gen.clone()] }] })
     }
@@ -394,7 +400,7 @@ pub fn Graph.fit_memory(mut g: Graph, id: str, was: bool) fails { Bad } {
     let has = g.nodes[i].one("state")
     if g.nodes[i].simulated() {
         // what a trail was set to means nothing to a simulation
-        if has is .Some(m) { let j = g.at(m)?; g.nodes[j].params = []; return }
+        if has is .Some(m) { let j = g.at(m)?; g.nodes[j].params = []; g.nodes[j].plug("signals", []); return }
         let m = g.fresh(if automatic(id) { "$id.memory" } else { "${g.prefix(i)}new_memory" })
         g.nodes.push(Node { id: m.clone(), kind: .Feedback, wires: [Wire { port: "layer", from: [id.clone()] }] })
         g.nodes[i].plug("state", [m])

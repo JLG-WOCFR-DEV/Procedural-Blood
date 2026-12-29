@@ -180,6 +180,12 @@ pub fn wheel(mut s: State, px: f32, py: f32, dx: f32, dy: f32, zoom: bool, w: f3
     s.board.lens = if zoom { l.zoomed((-dy * 0.004).exp(), px, py) } else { Lens { x: l.x + dx / l.z, y: l.y + dy / l.z, z: l.z } }
 }
 
+priv fn leaves_trail(g: pblood.graph.Graph, shot: Option<u64>) -> bool {
+    let lanes = g.shots_of()
+    for j in 0..g.nodes.len() { if lanes[j] == shot && g.nodes[j].kind == .Generator && !g.nodes[j].simulated() && g.nodes[j].one("state") is .Some(_) { return true } }
+    false
+}
+
 /// True when a change to setting `key` of node `i` makes a simulation or a trail start over, or the
 /// soundtrack be scored again.
 priv fn costly(g: pblood.graph.Graph, i: u64, key: str) -> bool {
@@ -187,13 +193,15 @@ priv fn costly(g: pblood.graph.Graph, i: u64, key: str) -> bool {
         .Clock | .Transition => true,
         .Generator => g.nodes[i].one("state") is .Some(_),
         .Feedback => key != "amount",
-        .Optics | .Merge | .Track => {
+        .Track | .Audio => {
+            let name = g.nodes[i].word("param", "")
+            let moves = if pblood.shots.Param.parse(name) is .Some(p) { p.moves_trail() } else if pblood.shots.LayerParam.parse(name) is .Some(p) { p.moves_trail() } else { false }
+            moves && leaves_trail(g, g.shots_of()[i])
+        },
+        .Optics | .Merge => {
             // the trail is drawn through the camera of its shot
-            let lanes = g.shots_of()
-            let moves = key is "plane" | "keys" | "mode" | "roll" || key.starts_with("zoom_") || key.starts_with("pan_") || key.starts_with("focus_") || key.starts_with("rack_")
-            let trails = false
-            for j in 0..g.nodes.len() { if lanes[j] == lanes[i] && g.nodes[j].kind == .Generator && !g.nodes[j].simulated() && g.nodes[j].one("state") is .Some(_) { trails = true } }
-            moves && trails
+            let moves = key is "plane" | "mode" | "roll" || key.starts_with("zoom_") || key.starts_with("pan_") || key.starts_with("focus_") || key.starts_with("rack_")
+            moves && leaves_trail(g, g.shots_of()[i])
         },
         _ => false,
     }
@@ -231,6 +239,7 @@ pub fn turn_setting(mut s: State, node: u32, key: u32, v: f32, now: u64) {
 /// The value a parameter has when nothing drives it.
 priv fn natural(name: str, mode: pblood.contract.Mode) -> f32 {
     if pblood.graph.merge_owns(name) { return std.num.parse_f32(fallback(.Merge, name)) ?? 0.0 }
+    if name == "trail" { return std.num.parse_f32(fallback(.Feedback, "amount")) ?? 1.0 }
     let u = pblood.shots.blank_frame()
     pblood.optics.Look.for_mode(mode).write(mut u)
     if pblood.shots.Param.parse(name) is .Some(p) { p.get(u) } else { 0.0 }
@@ -313,8 +322,8 @@ priv fn param(key: str, json: str) -> pblood.graph.Param { pblood.graph.Param { 
 /// The first parameter `on` could animate that nothing drives yet.
 priv fn free_param(g: pblood.graph.Graph, on: u64) -> str {
     let names: Vec<str> = []
-    if g.nodes[on].kind == .Merge { for p in pblood.shots.LayerParam.all() { if !p.shapes_simulation() { names.push(p.label()) } } }
-    else { for p in pblood.shots.Param.all() { if p.shapes_simulation() == (g.nodes[on].kind == .Generator) { names.push(p.label()) } } }
+    if g.nodes[on].kind == .Merge { for p in pblood.shots.LayerParam.all() { if p.merges() { names.push(p.label()) } } }
+    else { for p in pblood.shots.Param.all() { if pblood.graph.owner(p) == g.nodes[on].kind { names.push(p.label()) } } }
     for n in names {
         let taken = false
         for f in g.nodes[on].into("signals") { if g.find(f) is .Some(j) { if g.nodes[j].word("param", "") == n { taken = true } } }
@@ -323,10 +332,11 @@ priv fn free_param(g: pblood.graph.Graph, on: u64) -> str {
     names[0].clone()
 }
 
-/// The node a new signal goes to when `on` is selected: itself when it can follow one, the merge that
+/// The node a new signal goes to when `on` is selected: itself when it can follow one, a trail included, the merge that
 /// holds it when it is a simulated layer, or else the optics `eye` of the shot.
 priv fn driven(g: pblood.graph.Graph, on: u64, eye: u64) -> u64 {
     if g.nodes[on].kind == .Merge || (g.nodes[on].kind == .Generator && !g.nodes[on].simulated()) { return on }
+    if g.nodes[on].kind == .Feedback { if g.find(g.nodes[on].one("layer") ?? "") is .Some(j) { if !g.nodes[j].simulated() { return on } } }
     g.merge_over(g.nodes[on].id) ?? eye
 }
 
@@ -355,11 +365,15 @@ pub fn make(mut s: State, what: Piece, now: u64) {
             .Track => {
                 let i = driven(g, on, at)
                 let name = free_param(g, i)
-                made = g.add_signal(g.nodes[i].id.clone(), .Track, [param("param", std.json.encode(name)), param("keys", constant(name, s))])?
+                // a trail starts from what it shows
+                let keys = if g.nodes[i].kind == .Feedback { "[{\"t\":0,\"v\":${current(g.nodes[i], "amount")}}]" } else { constant(name, s) }
+                made = g.add_signal(g.nodes[i].id.clone(), .Track, [param("param", std.json.encode(name)), param("keys", keys)])?
             },
             .Audio => {
                 let i = driven(g, on, at)
-                let (name, amount) = match g.nodes[i].kind { .Generator => ("scale", "0.2"), .Merge => ("glow", "0.6"), _ => ("exposure", "0.2") }
+                let (name, amount) = match g.nodes[i].kind { .Generator => ("scale", "0.2"), .Merge => ("glow", "0.6"),
+                    // a full trail can only fade
+                    .Feedback => ("trail", if (std.num.parse_f32(current(g.nodes[i], "amount")) ?? 1.0) > 0.5 { "-0.8" } else { "0.8" }), _ => ("exposure", "0.2") }
                 made = g.add_signal(g.nodes[i].id.clone(), .Audio, [param("param", std.json.encode(name)), param("band", "\"bass\""), param("amount", amount)])?
             },
             .Overlay => { made = g.add_overlay(k)? },

@@ -105,6 +105,22 @@ test "a trail is put on a generator, follows it and goes" {
     for s in film_of(g)?.shots { let t = s.trail ?? fail Bad { msg: "no trail" }; assert t.grow == 0.3 }
     g.take_out("s0.gen.memory")?
     assert film_of(g)?.shots[0].trail is .None
+    // what drives it goes with it, and leaves its last value to the shot that goes on
+    let _ = g.add_trail("s0.gen")?
+    let t = g.add_signal("s0.gen.memory", .Track, [Param { key: "param", json: "\"trail\"" }, Param { key: "keys", json: "[{\"t\":0,\"v\":1},{\"t\":2,\"v\":0.25}]" }])?
+    assert film_of(g)?.shots[0].tracks.len() == 1
+    let on = from_film(g.to_film()?)?
+    assert on.nodes[on.find("s0.gen.memory") ?? 0].into("signals").len() == 1
+    let _ = on.add_shot(0)?
+    let last = film_of(on)?.shots[1].trail ?? fail Bad { msg: "no trail" }
+    assert last.amount == 0.25
+    let sim = g.clone()
+    sim.apply("{\"op\":\"set\",\"id\":\"s0.gen\",\"params\":{\"generator\":\"physarum\"}}")?
+    sim.fit_memory("s0.gen", false)?
+    sim.prune()
+    assert film_of(sim)?.shots[0].tracks.len() == 0
+    g.take_out("s0.gen.memory")?
+    assert g.find(t) is .None && film_of(g)?.shots[0].tracks.len() == 0
     // a simulation has its own memory, without settings
     let one = from_film("{ \"shots\": [{ \"trail\": { \"grow\": 0.3 } }] }")?
     one.apply("{\"op\":\"set\",\"id\":\"s0.gen\",\"params\":{\"generator\":\"physarum\"}}")?

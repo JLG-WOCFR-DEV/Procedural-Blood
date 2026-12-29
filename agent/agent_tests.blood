@@ -105,6 +105,11 @@ test "a layer has its own keyframes" {
     for bad in [Edit.LayerKeys { layer: 1, param: "amount", json: "[]" }, .LayerKeys { layer: 0, param: "exposure", json: "[{\"t\":0,\"v\":0}]" }] {
         assert (try apply(film, 0, bad)).is_err()
     }
+    // its trail is one of them, once it has one
+    let half = Edit.LayerKeys { layer: 0, param: "trail", json: "[{\"t\":0,\"v\":0.5}]" }
+    assert (try apply(film, 0, half)).is_err()
+    let c = pblood.shots.decode_film(apply("{ \"shots\": [{ \"layers\": [{ \"generator\": \"fern\", \"trail\": {} }] }] }", 0, half)?)?
+    assert c.shots[0].layers[0].at(1.0, quiet, 0).trail == 0.5
 }
 
 test "a preview tells what moves, what jumps and what stays still" {

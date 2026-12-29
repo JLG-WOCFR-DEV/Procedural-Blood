@@ -252,7 +252,8 @@ pub struct FrameU {
     pub open_x: f32
     pub open_y: f32
     pub open_pull: f32
-    pub spare: f32
+    /// How much of this generator's trail shows; `TrailU.amount` is what the shaders read.
+    pub trail: f32
 }
 
 /// One hero cell produced by Blood morphogenesis (`buffer(1)` for `Cells`).

@@ -176,6 +176,24 @@ test "a button never leaves the film unfinished, whatever is selected" {
     }
 }
 
+test "a trail selected is what new signals drive" {
+    let s = opened()?
+    press(mut s, middle(s, "s0.gen"))
+    update(mut s, Msg.Make { what: .Trail }, 0)
+    let id = s.board.pick.clone()
+    assert s.board.net.nodes[s.board.picked() ?? 0].kind == .Feedback
+    update(mut s, Msg.Make { what: .Track }, 0)
+    assert s.board.net.nodes[s.board.picked() ?? 0].word("param", "") == "trail"
+    press(mut s, middle(s, id))
+    update(mut s, Msg.Make { what: .Audio }, 0)
+    let k = s.film.shots[0].audio.len()
+    assert s.film.shots[0].audio[k - 1].param == .Trail && s.film.shots[0].audio[k - 1].amount == -0.8
+    // the shot's own tab has its knob too
+    let knobs = look_knobs(s.film, 0, 0.0)
+    assert knobs[knobs.len() - 1].label == "trail" && knobs[knobs.len() - 1].value == 1.0
+    for x in look_knobs(s.film, 1, 0.0) { assert x.label != "trail" }
+}
+
 test "the selection stays on the same node when the film renames it" {
     let s = opened()?
     press(mut s, middle(s, "s1.merge1"))

@@ -233,7 +233,11 @@ le studio en M6.
     Le processeur ajoute environ 0,5 ms par image. Un saut rejoue les pas depuis le début du plan ou le checkpoint le plus proche :
     380 pas en 0,75 s au premier affichage.
   - Une grille de 1080 lignes coûtait 5 ms par pas et 375 Mio pour une image moins propre en 4K : écartée.
-- [ ] **Limites restantes du feedback et des couches.** Une seule traînée par plan, réglages fixes sur la durée du plan, et un générateur ne
+- [x] **Intensité de la traînée animable.** Le paramètre `trail` suit des images-clés ou le son, dans un plan comme dans une couche ; dans le
+  graphe, ces signaux entrent dans le nœud `feedback`. L'intensité ne sert qu'à l'affichage : l'état avance pareil, aucun pas n'est
+  rejoué, et rien n'est affiché à 0. Les 61 images de référence étaient identiques avant l'ajout de deux traînées animées au film ;
+  ensuite, seules les 7 images qui les montrent ont changé.
+- [ ] **Limites restantes du feedback et des couches.** Une seule traînée par plan, réglages fixes sur la durée du plan (sauf l'intensité), et un générateur ne
   reprend que sa propre image, pas celle d'un autre. Un saut lointain dans un plan long rejoue tout ce qui précède (borne à étudier).
   Le mode du microscope, l'exposition et l'étalonnage restent ceux du plan : l'optique ne passe qu'une fois, sur la scène fusionnée.
 - [x] **Noms de nœuds conservés.** Un nom donné dans l'éditeur, dans un graphe ou par un agent (`rename`) est écrit dans le film, à

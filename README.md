@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 166 tests
+blood test                                   # 170 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -118,7 +118,7 @@ The camera does start over: open on the framing the previous shot ended with, or
 | `relief` | multiplies how strongly it bends light, -8 to 8: negative inverts its contrast; shows in phase, DIC and dark field |
 | `glow` | light its matter gives off by itself, 0 (none, the default) to 8; shows in every mode |
 | `generator`, `seed`, `density`, `scale`, `wobble`, `flow`, `fields` | as in a shot; the shot's `tracks` and `audio` drive its own generator only |
-| `tracks` | keyframes of `amount`, `soft`, `plane`, `stain`, `relief`, `glow`, `density`, `scale` or `wobble`, e.g. `[{ "param": "amount", "keys": [{ "t": 0, "v": 0 }, { "t": 3, "v": 0.6 }] }]` |
+| `tracks` | keyframes of `amount`, `soft`, `plane`, `stain`, `relief`, `glow`, `density`, `scale`, `wobble` or `trail`, e.g. `[{ "param": "amount", "keys": [{ "t": 0, "v": 0 }, { "t": 3, "v": 0.6 }] }]` |
 | `audio` | the same parameters driven by the soundtrack, as in a shot: `[{ "param": "glow", "band": "bass", "amount": 0.9 }]` |
 
 `density`, `scale` and `wobble` stay fixed on a simulated layer. The microscope mode, exposure and grade belong to the shot and act on all its layers.
@@ -147,7 +147,18 @@ and a little moved.
 
 What does not move leaves nothing, and stays exactly as sharp as without a trail. One generator per shot may have one, among `cells`,
 `voronoi`, `vogel` and `fern`: the simulated ones have their own memory. The trail lies in the specimen, so the camera moves over it, and it
-goes on through `continues`. Its settings are fixed for the length of the shot.
+goes on through `continues`.
+
+`amount` can move during the shot: it is the parameter `trail` of the `tracks` and `audio` of the shot or layer that leaves the trail.
+
+```json
+"trail": { "seconds": 1.5, "amount": 0.15 },
+"audio": [{ "param": "trail", "band": "bass", "amount": 0.85 }]
+```
+
+The sound adds to `amount` and the sum stays between 0 and 1, so a full trail can only fade: start low for one that comes with the beat, or
+give a negative `amount` to the audio. At 0 the trail goes on unseen, and nothing is replayed when it comes back. The other settings are fixed
+for the length of the shot.
 
 The trail is drawn on a grid of 720 lines whatever the output size, one step per frame, with checkpoints as for the simulations: a frame
 reached by a jump or backwards is bit for bit the one the film plays. A jump far into a long shot replays the steps before it.
@@ -185,7 +196,7 @@ format to keep in sync: only the settings the author wrote appear, and the round
 A graph is refused, naming the node and the port, when a wire has the wrong type, a required input is empty, a node does not reach the output,
 or a cycle does not go through a `feedback` node. Feedback stands for what a generator remembers from one frame to the next: `laminar`,
 `venation` and `physarum` need one looping on themselves; on any other generator the same loop is its trail, and the node holds its
-settings. A generator only takes back its own picture, not that of another. `pblood graph` alone prints every kind with its settings.
+settings and takes what drives `trail`. A generator only takes back its own picture, not that of another. `pblood graph` alone prints every kind with its settings.
 
 The names you give to nodes are kept in the film, beside what they name: `"name"` in a track, an audio band, a field or a transition,
 `"names": { "gen": "moss" }` in a shot (`clock`, `gen`, `memory`, `optics`, `overlay`), a layer (`gen`, `memory`, `merge`) or the film (`output`, `sound`).

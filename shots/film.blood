@@ -38,7 +38,7 @@ pub struct Title {
 pub struct Trail {
     /// Time after which a tenth of it is left.
     pub seconds: f32 = 1.0
-    /// How much of it shows.
+    /// How much of it shows; keyframes and the sound move it under the name `trail`.
     pub amount: f32 = 1.0
     /// How it moves by itself, each second: specimen units, then growth (0.1 is ten percent, negative
     /// shrinks) and radians around the centre of the picture.
@@ -47,6 +47,9 @@ pub struct Trail {
     pub grow: f32 = 0.0
     pub spin: f32 = 0.0
 }
+
+/// How much of a trail shows before anything moves it.
+fn shown(t: Option<Trail>) -> f32 { if t is .Some(x) { x.amount } else { 0.0 } }
 
 /// Longest trail, in seconds.
 pub const MAX_TRAIL: f32 = 10.0
@@ -86,7 +89,7 @@ pub struct Layer {
 pub fn Layer.at(l: Layer, t: f64, sound: pblood.sound.Features, frame: u64) -> LayerNow {
     let n = LayerNow {
         amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow,
-        density: l.density, scale: l.scale, wobble: l.wobble,
+        density: l.density, scale: l.scale, wobble: l.wobble, trail: shown(l.trail),
     }
     for tr in l.tracks { tr.param.set(mut n, keys_at(tr.keys, t)) }
     for m in l.audio { m.param.set(mut n, m.param.get(n) + m.amount * sound.at(m.band, frame)) }

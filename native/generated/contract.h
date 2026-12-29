@@ -72,7 +72,7 @@ typedef struct FrameU {
     float open_x;
     float open_y;
     float open_pull;
-    float spare;
+    float trail;
 } FrameU;
 _Static_assert(sizeof(FrameU) == 272, "FrameU: size");
 _Static_assert(_Alignof(FrameU) == 4, "FrameU: align");
@@ -143,7 +143,7 @@ _Static_assert(offsetof(FrameU, ink) == 252, "FrameU.ink: offset");
 _Static_assert(offsetof(FrameU, open_x) == 256, "FrameU.open_x: offset");
 _Static_assert(offsetof(FrameU, open_y) == 260, "FrameU.open_y: offset");
 _Static_assert(offsetof(FrameU, open_pull) == 264, "FrameU.open_pull: offset");
-_Static_assert(offsetof(FrameU, spare) == 268, "FrameU.spare: offset");
+_Static_assert(offsetof(FrameU, trail) == 268, "FrameU.trail: offset");
 
 typedef struct CellInst {
     float x;

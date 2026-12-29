@@ -1000,6 +1000,7 @@ static bool encode_trail(PbEngine *e, id<MTLComputeCommandEncoder> enc, const Pb
         if (t->layer != i) continue;
         int slot = trail_slot(e, trail_key(t));
         if (slot < 0 || e->trail[slot].frame != t->step) return false;
+        if (t->amount <= 0) continue;  // it goes on unseen
         [enc setComputePipelineState:e->p.trail_show];
         [enc setBytes:u length:sizeof *u atIndex:0];
         [enc setBytes:t length:sizeof *t atIndex:1];

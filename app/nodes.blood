@@ -55,7 +55,7 @@ pub fn lay_out(g: pblood.graph.Graph) -> Sheet {
             .Clock | .Soundtrack => 0, .Field | .Feedback => 1, .Generator => 2,
             .Merge => 3 + depth(g, i), .Optics => eye, .Overlay => eye + 1, .Transition => eye + 2, .Output => eye + 3,
             .Track | .Audio => if reader(g, g.nodes[i].id) is .Some(r) {
-                if g.nodes[r].kind == .Generator { 1 } else if g.nodes[r].kind == .Merge { 2 + depth(g, r) } else { eye - 1 }
+                if g.nodes[r].kind == .Feedback { 0 } else if g.nodes[r].kind == .Generator { 1 } else if g.nodes[r].kind == .Merge { 2 + depth(g, r) } else { eye - 1 }
             } else { 1 },
         })
     }
@@ -219,9 +219,9 @@ priv fn eases() -> Vec<str> {
 priv fn drivable(g: pblood.graph.Graph, i: u64) -> Vec<str> {
     let out: Vec<str> = []
     let who: Option<pblood.graph.Kind> = if reader(g, g.nodes[i].id) is .Some(r) { .Some(g.nodes[r].kind) } else { .None }
-    if who == .Some(.Merge) || who is .None { for p in pblood.shots.LayerParam.all() { if !p.shapes_simulation() { out.push(p.label()) } } }
+    if who == .Some(.Merge) || who is .None { for p in pblood.shots.LayerParam.all() { if p.merges() { out.push(p.label()) } } }
     if who == .Some(.Merge) { return out }
-    for p in pblood.shots.Param.all() { if who is .None || p.shapes_simulation() == (who == .Some(.Generator)) { out.push(p.label()) } }
+    for p in pblood.shots.Param.all() { if who is .None || who == .Some(pblood.graph.owner(p)) { out.push(p.label()) } }
     out
 }
 
