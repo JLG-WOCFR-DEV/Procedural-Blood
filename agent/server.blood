@@ -143,6 +143,8 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             Arg { name: "seed", kind: "integer", note: "Another seed gives other variations, default 1" },
             Arg { name: "spread", kind: "number", note: "0 changes only the seed, 0.3 stays close to the shot, 1 (default) goes anywhere within the useful bounds" },
             Arg { name: "tags", kind: "array", note: "Keep only the variations with all these tags, e.g. [\"dense\", \"fine\"]; a wrong tag is answered with the list" },
+            Arg { name: "sort", kind: "string", note: "Order by a measure of the picture, smallest first: cover, size, angle, alignment, lightness, contrast or chroma" },
+            Arg { name: "like", kind: "integer", note: "Order by resemblance to this number of the grid" },
         ])?).with_annotations(look.clone()),
         mcp.Tool.new("verify", "Renders frames forwards then backwards at 640x360 and compares them bit for bit.", schema([
             film_arg(),
@@ -199,7 +201,7 @@ struct FrameArgs { film: str, frame: Option<u64> = .None, seconds: f64 = 0.0, wi
 struct SheetArgs { film: str, count: u64 = 12, columns: u64 = 4, from: u64 = 0, to: Option<u64> = .None }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
-struct VaryArgs { film: str, index: u64, count: u64 = 16, seed: u32 = 1, spread: f32 = 1.0, tags: Vec<str> = [] }
+struct VaryArgs { film: str, index: u64, count: u64 = 16, seed: u32 = 1, spread: f32 = 1.0, tags: Vec<str> = [], sort: str = "", like: Option<u64> = .None }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 struct VerifyArgs { film: str, from: u64 = 0, to: Option<u64> = .None, step: u64 = 10 }
@@ -449,14 +451,19 @@ priv fn vary_shot(mut s: State, a: VaryArgs, mut p: Progress) -> mcp.Tool.Result
     if a.index >= f.shots.len() { fail Refused { msg: "no shot ${a.index}: the film has ${f.shots.len()}, numbered from 0" } }
     if a.count == 0 || a.count > 36 { fail Refused { msg: "count must be 1 to 36" } }
     let xs = pblood.vary.draw(f.shots[a.index], a.seed, a.spread, a.count, a.tags) catch { pblood.vary.Bad { msg } => fail Refused { msg } }
-    let grid = pblood.vary.Grid.new(opened(mut s, PREVIEW_W, PREVIEW_H)?, f, a.index, xs.len(), 4)
-    let note = "Each number is written on its picture. Give the fields of the one you keep to set_shot:"
+    if !a.sort.is_empty() && a.like is .Some(_) { fail Refused { msg: "give either sort or like" } }
+    if !a.sort.is_empty() { pblood.vary.check_sort(a.sort) catch { pblood.vary.Bad { msg } => fail Refused { msg } } }
+    if a.like is .Some(k) { pblood.vary.check_like(xs, k) catch { pblood.vary.Bad { msg } => fail Refused { msg } } }
+    let grid = pblood.vary.Grid.new(opened(mut s, PREVIEW_W, PREVIEW_H)?, f, a.index)
     for i in 0..xs.len() {
         grid.add(xs[i]) catch { pblood.vary.Bad { msg } => fail Refused { msg } }
-        note.push("\n${xs[i].line()}")
         p.tell(i + 1, xs.len())?
     }
-    shown(grid.image(), note)?
+    if !a.sort.is_empty() { grid.sort(a.sort) catch { pblood.vary.Bad { msg } => fail Refused { msg } } }
+    if a.like is .Some(k) { grid.like(k) }
+    let note = "Each number is written on its picture. Give the fields of the one you keep to set_shot. Looks are measured on the picture: cover (share of specimen), size (spacing of the shapes, in picture heights), angle (degrees, where alignment is high), spectrum (share of detail per octave, coarse to fine), Oklab lightness, contrast, chroma and hue."
+    for t in grid.tiles { note.push("\n${t.line()}") }
+    shown(grid.image(4), note)?
 }
 
 priv fn verify(mut s: State, a: VerifyArgs, mut p: Progress) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { Refused, mcp.stdio.Error } {

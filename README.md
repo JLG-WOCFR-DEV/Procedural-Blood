@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 130 tests
+blood test                                   # 138 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -38,6 +38,7 @@ blood build pblood.main -o build/pblood      # binary in build/
 # Variations of one shot, side by side: choose by eye, then keep one
 ./build/pblood vary --film films/launch_01.json --shot 0 --count 24               # out/vary_launch_01_0/sheet.jpg + variants.json
 ./build/pblood vary --film films/launch_01.json --shot 0 --tags dense,fine         # only those; --spread 0.3 stays close, --seed 2 draws others
+./build/pblood vary --film films/launch_01.json --shot 0 --like 7          # the closest to number 7 first; or --sort size
 ./build/pblood vary --film films/launch_01.json --shot 0 --pick 7 --out films/mine.json
 
 # Benchmarks & asset generation
@@ -162,7 +163,7 @@ the film, and comes back as two nodes. Two shots in a row on the same clock are 
 | `create_film`, `set_shot`, `remove_shot`, `add_transition`, `set_keyframes` | edit a film; the whole film is validated before anything is saved. The answer gives the timeline, the edited shot, and what jumps at the cut of a continued shot |
 | `inspect_graph`, `edit_graph`, `create_from_graph` | the same film as a typed graph: read it, rewire it (`add`, `remove`, `set`, `connect`, `disconnect`), or write it whole |
 | `inspect_film`, `render_frame`, `contact_sheet` | timeline, one frame (or a G-buffer view), evenly spaced frames, as images |
-| `vary_shot` | the shot with other seeds and settings on one sheet, with tags and the `set_shot` fields of each |
+| `vary_shot` | the shot with other seeds and settings on one sheet, with tags, the `set_shot` fields and the measured look of each; sorted by a measure or by resemblance |
 | `verify` | renders frames forwards then backwards and compares them bit for bit |
 | `export_film`, `export_status` | exports in a separate process; long exports are picked up, or stopped, with `export_status` |
 
@@ -178,6 +179,20 @@ generator ignores, or what barely shows in its picture, does not vary, nor does 
 A variation depends only on the shot, `--seed`, `--spread` and its number: `--count 48` goes on where `--count 24` stopped, and `--pick 7`
 writes the film with number 7 in place, keeping the rest of its text. `variants.json` gives, for each, the fields to change (as `set_shot` takes them) and
 tags such as `dense`, `fine` or `irregular`. A tag is a setting in the lower or upper third of its bounds, not something measured in the picture.
+
+`looks` is measured, on the frame shown and without its number:
+
+| Measure | What it says | Read from |
+|---|---|---|
+| `cover` | mean density of the specimen, 0 to 1 | density plane |
+| `size` | size of the shapes, line to line, in picture heights | its spectrum |
+| `angle`, `alignment` | direction the shapes run along, in degrees, and how far they agree, 0 to 1 | its spectrum |
+| `spectrum` | share of the detail in each octave, coarse to fine | its spectrum |
+| `lightness`, `contrast`, `chroma`, `hue` | Oklab colour | finished picture |
+
+`--sort` orders the sheet by one of them, `--like 7` by resemblance to number 7, all measures together. Among 16 settings of a generator, the
+picture with the same settings and another seed comes first 62 times in 100 (by chance 6) and in the first three 82 times (by chance 19). Laminar flows are the
+weak spot, 19 and 28: from one seed to the next they differ as much as from one setting to the next. Vogel spirals, which have no seed, are not counted.
 
 ### Reference hashes
 
@@ -299,6 +314,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
 | `export/golden.blood`, `golden/` | reference film and its recorded hashes, per macOS build and GPU |
 | `vary/vary.blood`, `export/sheet.blood` | variations of a shot: bounds, drawing, tags; contact sheets |
+| `measure/look.blood` | what a picture looks like in a few numbers: cover, size, direction, spectrum, colour |
 | `export/bench.blood`, `export/stats.blood` | benchmark suite with baselines, p50/p95 |
 | `agent/server.blood`, `agent/edit.blood` | `pblood mcp`: film tools for agents, validated JSON edits |
 | `app/viewer.blood`, `app/panel.blood` | `pkg/ui` window and its loop; knobs, timeline strip, histogram |

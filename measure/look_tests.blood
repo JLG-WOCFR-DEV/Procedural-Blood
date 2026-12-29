@@ -1,0 +1,73 @@
+namespace pblood.measure
+
+/// Parallel stripes: `waves` per picture height, running at `angle` degrees.
+fn stripes(w: u64, h: u64, waves: f32, angle: f32) -> Field {
+    let a = angle * 0.01745329252
+    let f = Field { w, h, v: Vec.filled(w * h, 0.0) }
+    for y in 0..h {
+        for x in 0..w {
+            // up is positive, as angles are read
+            let u = (x.to_f32() * a.sin() + y.to_f32() * a.cos()) / h.to_f32()
+            f.v[y * w + x] = 0.5 + 0.5 * (u * waves * 6.28318531).sin()
+        }
+    }
+    f
+}
+
+fn near(a: f32, b: f32, by: f32) -> bool { (a - b).abs() <= by }
+
+test "stripes give their spacing and direction" {
+    for (waves, angle) in [(8.0f32, 0.0f32), (12.0, 30.0), (20.0, 90.0), (6.0, 135.0)] {
+        let x = shapes(stripes(480, 270, waves, angle))
+        assert near(x.size, 1.0 / waves, 0.03 / waves)
+        let off = (x.angle - angle).abs()
+        assert off < 1.0 || off > 179.0
+        assert x.alignment > 0.95 && near(x.cover, 0.5, 0.02)
+    }
+}
+
+test "the numbers do not depend on the resolution" {
+    let a = shapes(stripes(640, 360, 10.0, 30.0))
+    let b = shapes(stripes(1920, 1080, 10.0, 30.0))
+    assert near(a.size, b.size, 0.001) && near(a.angle, b.angle, 0.3) && near(a.cover, b.cover, 0.002)
+    assert a.distance(b) < 0.1
+}
+
+test "shapes that run both ways are not aligned" {
+    let f = stripes(480, 270, 9.0, 0.0)
+    let g = stripes(480, 270, 9.0, 90.0)
+    for i in 0..f.v.len() { f.v[i] = 0.5 * (f.v[i] + g.v[i]) }
+    let x = shapes(f)
+    assert x.alignment < 0.05 && x.spectrum[3] > 0.9
+}
+
+test "an empty picture has no shapes" {
+    for v in [0.0f32, 1.0] {
+        let x = shapes(Field { w: 320, h: 180, v: Vec.filled(320 * 180, v) })
+        assert x.size == 0.0 && x.alignment == 0.0 && near(x.cover, v, 0.001)
+        assert x.distance(x) == 0.0 && x.to_json().contains("\"size\":0")
+    }
+}
+
+test "colours are those of Oklab" {
+    let red: Vec<u16> = []
+    for i in 0..64 * 36 { red.push(65535); red.push(0); red.push(0) }
+    let x = Look {}
+    x.colours(red, 64, 36)
+    assert near(x.lightness, 0.628, 0.002) && near(x.a, 0.225, 0.002) && near(x.b, 0.126, 0.002) && x.contrast < 0.001
+    assert std.json.Value.parse(x.to_json())?.is_object() && x.to_json().contains("\"hue\":29")
+}
+
+test "half floats" {
+    assert from_half(0x3C00) == 1.0 && from_half(0xC000) == -2.0 && from_half(0x3800) == 0.5 && from_half(0) == 0.0
+    assert near(from_half(0x3555), 0.33325, 0.0001) && near(from_half(1) * 16777216.0, 1.0, 0.0001)
+}
+
+test "the distance grows with the difference, and does not care for the turn of an angle" {
+    let a = shapes(stripes(480, 270, 10.0, 1.0))
+    let b = shapes(stripes(480, 270, 10.0, 179.0))
+    let c = shapes(stripes(480, 270, 10.0, 60.0))
+    let d = shapes(stripes(480, 270, 40.0, 60.0))
+    assert a.distance(b) < 0.5 && a.distance(c) > 2.0 && a.distance(d) > a.distance(c)
+    assert a.get("cover") is .Some(_) && a.get("beauty") is .None
+}

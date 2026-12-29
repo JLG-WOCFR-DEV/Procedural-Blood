@@ -1,0 +1,249 @@
+/// What a picture looks like, in a few numbers: how much of it is covered, how large its shapes are,
+/// which way they run, and its colours. No learning involved: each number says what it measures.
+///
+/// Shapes are read from the density plane of the G-buffer, so light, focus, LUT and grain do not
+/// change them. Colours are read from the finished picture. Everything is first averaged down to
+/// `SIDE` lines: the numbers hardly depend on the resolution, and compare from one film to another.
+namespace pblood.measure
+
+/// Lines of the reduced picture, and side of the squares whose spectrum is taken.
+const SIDE: u64 = 256
+
+/// Octaves of `Look.spectrum`: from 1-2 waves per picture height to 64-128.
+const OCTAVES: u64 = 7
+
+pub struct Look {
+    /// Mean density of the specimen, 0 (empty) to 1.
+    pub cover: f32 = 0.0
+    /// Size of the shapes, line to line: one over the mean number of waves per picture height; 0
+    /// when there are none.
+    pub size: f32 = 0.0
+    /// Direction the shapes run along, in degrees from the horizontal, 0 to 180, counterclockwise.
+    /// Means little when `alignment` is low.
+    pub angle: f32 = 0.0
+    /// 0 when they run every way, 1 when they are all parallel.
+    pub alignment: f32 = 0.0
+    /// Share of the detail in each octave, coarse to fine.
+    pub spectrum: Vec<f32> = []
+    /// Mean Oklab lightness, 0 to 1, and how much it varies over the picture.
+    pub lightness: f32 = 0.0
+    pub contrast: f32 = 0.0
+    /// Mean Oklab a and b: green to red, blue to yellow.
+    pub a: f32 = 0.0
+    pub b: f32 = 0.0
+}
+
+/// The numbers one can sort by.
+pub const NAMES: [str; 7] = ["cover", "size", "angle", "alignment", "lightness", "contrast", "chroma"]
+
+pub fn Look.get(x: Look, name: str) -> Option<f32> {
+    if name == "cover" { .Some(x.cover) } else if name == "size" { .Some(x.size) }
+    else if name == "angle" { .Some(x.angle) } else if name == "alignment" { .Some(x.alignment) }
+    else if name == "lightness" { .Some(x.lightness) } else if name == "contrast" { .Some(x.contrast) }
+    else if name == "chroma" { .Some((x.a * x.a + x.b * x.b).sqrt()) }
+    else { .None }
+}
+
+pub fn Look.to_json(x: Look) -> str {
+    let keys: Vec<str> = []
+    let vals: Vec<str> = []
+    for n in NAMES { keys.push(n.clone()); vals.push(f3(x.get(n) ?? 0.0)) }
+    // the hue is an angle of its own: red 29, yellow 110, green 142, blue 264
+    keys.push("hue"); vals.push("${degrees(x.b.atan2(x.a), 360.0).round().to_u64()}")
+    let s: Vec<str> = []
+    for v in x.spectrum { s.push(f3(v)) }
+    keys.push("spectrum"); vals.push(pblood.json.list(s))
+    pblood.json.object(keys, vals)
+}
+
+priv fn f3(x: f32) -> str { std.json.encode((x * 1000.0).round() / 1000.0) }
+
+/// `x` radians in degrees, within 0..`turn`.
+priv fn degrees(x: f32, turn: f32) -> f32 {
+    let d = x * 57.29577951
+    d - (d / turn).floor() * turn
+}
+
+/// How different two looks are. Each part is divided by a scale of its own, so that none drowns the
+/// others. The scales were chosen so that, among 16 settings of a generator, a picture finds the one
+/// with the same settings and another seed: it comes first 62 times in 100, by chance 6. A looser
+/// size gives 65, but puts fine cells before large ones next to a picture of large cells.
+pub fn Look.distance(x: Look, y: Look) -> f32 {
+    let sum: f32 = 0.0
+    let add = [
+        (x.cover - y.cover) / 0.05,
+        if x.size > 0.0 && y.size > 0.0 { (x.size / y.size).log2() / 0.25 } else if x.size == y.size { 0.0 } else { 8.0 },
+        (x.lightness - y.lightness) / 0.10,
+        (x.contrast - y.contrast) / 0.05,
+        (x.a - y.a) / 0.05,
+        (x.b - y.b) / 0.05,
+    ]
+    for d in add { sum += d * d }
+    // directions 0 and 180 are the same: compare the doubled angles, weighted by the alignment
+    let ax = x.angle * 0.0349065850
+    let ay = y.angle * 0.0349065850
+    let c = (x.alignment * ax.cos() - y.alignment * ay.cos()) / 0.5
+    let s = (x.alignment * ax.sin() - y.alignment * ay.sin()) / 0.5
+    sum += c * c + s * s
+    let moved: f32 = 0.0
+    for i in 0..std.num.min(x.spectrum.len(), y.spectrum.len()) { moved += (x.spectrum[i] - y.spectrum[i]).abs() }
+    sum += moved * moved / 0.09
+    sum.sqrt()
+}
+
+/// A picture of one number per point.
+pub struct Field { pub w: u64, pub h: u64, pub v: Vec<f32> }
+
+/// `f` with each point the mean of what it covers.
+priv fn Field.shrunk(f: Field, w: u64, h: u64) -> Field {
+    let mid = averaged(f.v, f.w, w, f.h, 1, f.w)
+    Field { w, h, v: averaged(mid, f.h, h, w, w, 1) }
+}
+
+/// Averages `lines` lines of `n` values down to `m`. Values of a line are `step` apart, lines `skip`.
+priv fn averaged(v: [f32], n: u64, m: u64, lines: u64, step: u64, skip: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(lines * m, 0.0)
+    let ratio = n.to_f64() / m.to_f64()
+    // where the values of the result go: rows stay rows, columns stay columns
+    let to_step: u64 = if step == 1 { 1 } else { lines }
+    let to_skip: u64 = if step == 1 { m } else { 1 }
+    for i in 0..m {
+        let a = i.to_f64() * ratio
+        let b = std.num.min((i + 1).to_f64() * ratio, n.to_f64())
+        for k in a.to_u64()..std.num.min(b.ceil().to_u64(), n) {
+            let part = ((std.num.min(b, (k + 1).to_f64()) - std.num.max(a, k.to_f64())) / ratio).to_f32()
+            for l in 0..lines { out[l * to_skip + i * to_step] += v[l * skip + k * step] * part }
+        }
+    }
+    out
+}
+
+/// The numbers read from the density `d`.
+pub fn shapes(d: Field) -> Look {
+    let w = std.num.max((d.w * SIDE + d.h / 2) / d.h, SIDE)
+    let f = d.shrunk(w, SIDE)
+    let x = Look { cover: pblood.stats.mean(f.v), spectrum: Vec.filled(OCTAVES, 0.0) }
+    // three squares, left, middle and right, cover a wide picture
+    let power: Vec<f32> = Vec.filled(SIDE * SIDE, 0.0)
+    for i in 0..3 { add_power(f, (w - SIDE) * i / 2, mut power) }
+    let total: f64 = 0.0
+    let waves: f64 = 0.0
+    let along: f64 = 0.0
+    let across: f64 = 0.0
+    for y in 0..SIDE {
+        let ky = wave(y)
+        for i in 0..SIDE {
+            let kx = wave(i)
+            let k2 = kx * kx + ky * ky
+            // below one wave there is only the mean, above SIDE / 2 only the corners of the square
+            if k2 < 1.0 || k2 >= (SIDE * SIDE / 4).to_f32() { continue }
+            let p = power[y * SIDE + i].to_f64()
+            let o = 0.5 * k2.log2()
+            total += p
+            waves += p * k2.to_f64().sqrt()
+            along += p * ((kx * kx - ky * ky) / k2).to_f64()
+            across += p * (2.0 * kx * ky / k2).to_f64()
+            x.spectrum[std.num.min(o.to_u64(), OCTAVES - 1)] += p.to_f32()
+        }
+    }
+    // an even picture has no shapes, only rounding
+    if total < 1e-4 { x.spectrum = Vec.filled(OCTAVES, 0.0); return x }
+    let sum = total.to_f32()
+    for i in 0..OCTAVES { x.spectrum[i] = x.spectrum[i] / sum }
+    x.size = (total / waves).to_f32()
+    let c = (along / total).to_f32()
+    let s = (across / total).to_f32()
+    x.alignment = (c * c + s * s).sqrt()
+    // shapes run across their waves, and the lines of a picture go down
+    x.angle = degrees(-0.5 * s.atan2(c) + 1.57079633, 180.0)
+    x
+}
+
+/// Signed waves per square of bin `i`.
+priv fn wave(i: u64) -> f32 { if i < SIDE / 2 { i.to_f32() } else { i.to_f32() - SIDE.to_f32() } }
+
+/// Adds the power spectrum of the square of `f` that starts at column `x0`.
+priv fn add_power(f: Field, x0: u64, mut power: Vec<f32>) {
+    let n = SIDE
+    let win = audio.hann_window(n)
+    // the mean as the window sees it, or it would leak into the first waves
+    let sum: f32 = 0.0
+    let weight: f32 = 0.0
+    for y in 0..n { for x in 0..n { let g = win[x] * win[y]; sum += f.v[y * f.w + x0 + x] * g; weight += g } }
+    let mean = sum / weight
+    let re: Vec<f32> = Vec.filled(n * n, 0.0)
+    let im: Vec<f32> = Vec.filled(n * n, 0.0)
+    for y in 0..n { for x in 0..n { re[y * n + x] = (f.v[y * f.w + x0 + x] - mean) * win[x] * win[y] } }
+    let r: Vec<f32> = Vec.filled(n, 0.0)
+    let j: Vec<f32> = Vec.filled(n, 0.0)
+    for pass in 0..2u64 {
+        let step: u64 = if pass == 0 { 1 } else { n }
+        for l in 0..n {
+            let at = if pass == 0 { l * n } else { l }
+            for i in 0..n { r[i] = re[at + i * step]; j[i] = im[at + i * step] }
+            audio.fft_radix2_inplace(mut r, mut j, n)
+            for i in 0..n { re[at + i * step] = r[i]; im[at + i * step] = j[i] }
+        }
+    }
+    for i in 0..n * n { power[i] += (re[i] * re[i] + im[i] * im[i]) / (n * n).to_f32() }
+}
+
+/// Adds to `x` the numbers read from the finished picture, 16-bit sRGB.
+pub fn Look.colours(mut x: Look, rgb: [u16], w: u64, h: u64) {
+    let light: Vec<f32> = Vec.filled(65536, 0.0)
+    for i in 0..65536u64 {
+        let v = i.to_f32() / 65535.0
+        light[i] = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) }
+    }
+    let gw = std.num.max(w * SIDE / h, 1)
+    let small: Vec<Field> = []
+    for c in 0..3u64 {
+        let f = Field { w, h, v: Vec.filled(w * h, 0.0) }
+        for i in 0..w * h { f.v[i] = light[rgb[i * 3 + c].to_u64()] }
+        small.push(f.shrunk(gw, SIDE))
+    }
+    let n = (gw * SIDE).to_f64()
+    let sum: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..gw * SIDE {
+        let r = small[0].v[i]
+        let g = small[1].v[i]
+        let b = small[2].v[i]
+        // Oklab
+        let l = cube_root(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+        let m = cube_root(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+        let s = cube_root(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+        let lum = (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s).to_f64()
+        sum[0] += lum
+        sum[1] += (1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s).to_f64()
+        sum[2] += (0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s).to_f64()
+        sum[3] += lum * lum
+    }
+    let mean = sum[0] / n
+    x.lightness = mean.to_f32()
+    x.a = (sum[1] / n).to_f32()
+    x.b = (sum[2] / n).to_f32()
+    x.contrast = std.num.max(sum[3] / n - mean * mean, 0.0).to_f32().sqrt()
+}
+
+priv fn cube_root(x: f32) -> f32 { if x <= 0.0 { 0.0 } else { x.cbrt() } }
+
+/// A half float, as the engine gives its planes.
+pub fn from_half(h: u16) -> f32 {
+    let bits = h.to_u32()
+    let e = (bits >> 10) & 31
+    let m = (bits & 1023).to_f32()
+    let v = if e == 0 { m / 16777216.0 } else { (1024.0 + m) * (e.to_f32() - 25.0).exp2() }
+    if bits >= 32768 { -v } else { v }
+}
+
+/// The look of the frame `e` last rendered; none if the engine cannot give its density plane.
+pub fn look(e: pblood.engine.Engine) -> Option<Look> needs { pblood.engine.Native } {
+    let half = e.readback_half(pblood.contract.Plane.Density.slot().to_u64())
+    let n = e.width * e.height
+    if half.len() != n * 4 { return .None }
+    let d = Field { w: e.width, h: e.height, v: Vec.filled(n, 0.0) }
+    for i in 0..n { d.v[i] = from_half(half[i * 4 + 3]) }
+    let x = shapes(d)
+    x.colours(e.readback(), e.width, e.height)
+    .Some(x)
+}

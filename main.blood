@@ -15,8 +15,10 @@
 ///   pblood golden [--bless]                        compare golden/reference.json with its recorded hashes,
 ///                                                  or record what this build draws
 ///   pblood vary   --film PATH [--shot N] [--count N] [--seed S] [--spread 0..1] [--tags a,b] [--out DIR]
-///                                                  the shot with other seeds and settings, on one sheet,
-///                                                  and what each one changes, as JSON
+///                 [--sort MEASURE | --like K]    the shot with other seeds and settings, on one sheet, and what
+///                                                  each one changes and looks like, as JSON; in the order of a measure
+///                                                  (cover size angle alignment lightness contrast chroma), or of
+///                                                  resemblance to variation K
 ///   pblood vary   --film PATH [--shot N] [--seed S] [--spread 0..1] --pick K --out PATH
 ///                                                  write the film with variation K in place of the shot
 ///   pblood graph  --film PATH [--out PATH]         the film as a typed graph of nodes, as JSON
@@ -54,6 +56,8 @@ pub struct Args {
     pub spread: f32 = 1.0
     pub tags: Vec<str> = []
     pub pick: Option<u64> = .None
+    pub sort: str = ""
+    pub like: Option<u64> = .None
     pub format: pblood.export.Format = .Png16
     pub strict: bool = true
     pub verify: bool = false
@@ -110,7 +114,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         if f == "--strict" { a.strict = true; i += 1; continue }
         if f == "--fast" { a.strict = false; i += 1; continue }
         if v.is_empty() { fail Usage { msg: "$f needs a value" } }
-        for x in ["--shot", "--count", "--seed", "--spread", "--tags", "--pick"] { if f == x { varies = f.clone() } }
+        for x in ["--shot", "--count", "--seed", "--spread", "--tags", "--pick", "--sort", "--like"] { if f == x { varies = f.clone() } }
         if f == "--size" { parse_size(v, mut a)? }
         else if f == "--from" { a.first = num(v, f)? }
         else if f == "--to" { a.last = num(v, f)? }
@@ -130,6 +134,8 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else if f == "--spread" { a.spread = std.num.parse_f32(v) catch { _ => fail Usage { msg: "$f expects a number, got $v" } } }
         else if f == "--tags" { for t in v.split(",") { a.tags.push(t.trim().clone()) } }
         else if f == "--pick" { a.pick = .Some(num(v, f)?) }
+        else if f == "--sort" { a.sort = v }
+        else if f == "--like" { a.like = .Some(num(v, f)?) }
         else if f == "--format" {
             a.format = pblood.export.Format.parse(v) ?? fail Usage { msg: "unknown --format '$v' (expected png16|exr|ffv1|prores|hevc|h264)" }
         }
@@ -144,7 +150,8 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
     if a.cmd == "golden" && argv.len() > (if a.bless { 2 } else { 1 }) { fail Usage { msg: "golden takes no option but --bless: its film, size and precision are fixed" } }
     if !varies.is_empty() && a.cmd != "vary" { fail Usage { msg: "$varies is for vary only" } }
     if a.cmd == "vary" && a.film.is_empty() { fail Usage { msg: "vary needs --film" } }
-    if a.pick is .Some(_) && (a.out.is_empty() || a.tags.len() > 0) { fail Usage { msg: "--pick needs --out film.json, and no --tags" } }
+    if a.pick is .Some(_) && (a.out.is_empty() || a.tags.len() > 0 || !a.sort.is_empty() || a.like is .Some(_)) { fail Usage { msg: "--pick needs --out film.json, and no --tags, --sort or --like" } }
+    if !a.sort.is_empty() && a.like is .Some(_) { fail Usage { msg: "give either --sort or --like" } }
     if !a.graph.is_empty() && a.cmd != "graph" { fail Usage { msg: "--graph is for the graph command: pblood graph --graph PATH --out film.json" } }
     if !a.graph.is_empty() && !a.film.is_empty() { fail Usage { msg: "give either --film or --graph" } }
     if a.passes && a.format != .Exr { fail Usage { msg: "--passes needs --format exr" } }
@@ -385,15 +392,19 @@ priv fn cmd_vary(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdi
         return
     }
     let xs = pblood.vary.draw(shot, a.seed, a.spread, a.count, a.tags)?
+    if !a.sort.is_empty() { pblood.vary.check_sort(a.sort)? }
+    if a.like is .Some(k) { pblood.vary.check_like(xs, k)? }
     let e = pblood.assets.open_engine(960, 540, a.strict)?
     defer e.close()
-    let grid = pblood.vary.Grid.new(e, film, a.shot, xs.len(), if xs.len() > 16 { 6 } else { 4 })
+    let grid = pblood.vary.Grid.new(e, film, a.shot)
     for x in xs { grid.add(x)? }
+    if !a.sort.is_empty() { grid.sort(a.sort)? }
+    if a.like is .Some(k) { grid.like(k) }
     let dir = if a.out.is_empty() { "out/vary_${film.name}_${a.shot}" } else { a.out.clone() }
     std.sys.Fs.make_dir_all(dir)?
-    std.sys.Fs.write("$dir/sheet.jpg", image.jpeg_encode(grid.image(), 90)?)?
-    std.sys.write_text("$dir/variants.json", pblood.vary.to_json(a.film, a.shot, a.seed, a.spread, xs))?
-    for x in xs { say(x.line()) }
+    std.sys.Fs.write("$dir/sheet.jpg", image.jpeg_encode(grid.image(if xs.len() > 16 { 6 } else { 4 }), 90)?)?
+    std.sys.write_text("$dir/variants.json", pblood.vary.to_json(a.film, a.shot, a.seed, a.spread, grid.tiles))?
+    for t in grid.tiles { say(t.line()) }
     if xs.len() < a.count { say("only ${xs.len()} variations have these tags") }
     say("wrote $dir/sheet.jpg and $dir/variants.json")
     say("keep one: pblood vary --film ${a.film} --shot ${a.shot} --seed ${a.seed} --spread ${a.spread} --pick NUMBER --out FILM.json")

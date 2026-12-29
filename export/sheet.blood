@@ -14,7 +14,11 @@ pub fn Sheet.new(count: u64, columns: u64, cell_w: u64, cell_h: u64) -> Sheet {
 
 /// Puts `img`, scaled to a cell, at place `i`: left to right, then top to bottom.
 pub fn Sheet.put(mut s: Sheet, i: u64, img: image.Image) fails { image.Error } {
-    let small = image.resize(img, s.cell_w.to_u32(), s.cell_h.to_u32())?
+    s.place(i, image.resize(img, s.cell_w.to_u32(), s.cell_h.to_u32())?)
+}
+
+/// Puts `small`, already the size of a cell, at place `i`.
+pub fn Sheet.place(mut s: Sheet, i: u64, small: image.Image) {
     let x0 = GAP + (i % s.columns) * (s.cell_w + GAP)
     let y0 = GAP + (i / s.columns) * (s.cell_h + GAP)
     for y in 0..s.cell_h { for x in 0..s.cell_w * 4 { s.pixels[((y0 + y) * s.w + x0) * 4 + x] = small.pixels[y * s.cell_w * 4 + x] } }

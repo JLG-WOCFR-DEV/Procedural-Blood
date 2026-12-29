@@ -160,20 +160,23 @@ pub fn alone(f: pblood.shots.Film, i: u64, x: Variation) -> pblood.shots.Film {
 /// The frame of `alone` that stands for the variation: the middle of the shot.
 pub fn moment(f: pblood.shots.Film) -> u64 { f.total_frames() / 2 }
 
-/// The contact sheet of variations of a shot, filled one variation at a time.
+/// A variation once rendered: what it looks like, and its picture on the sheet.
+pub struct Tile { pub x: Variation, pub look: pblood.measure.Look, pub picture: image.Image }
+
+/// `7: dense, coarse {"seed": ...} looks {"cover": ...}`
+pub fn Tile.line(t: Tile) -> str { "${t.x.line()} looks ${t.look.to_json()}" }
+
+/// Variations of a shot, rendered one at a time, then put in order and on a contact sheet.
 pub struct Grid {
     engine: pblood.engine.Engine
     film: pblood.shots.Film
     shot: u64
-    sheet: pblood.sheet.Sheet
-    placed: u64 = 0
+    pub tiles: Vec<Tile> = []
     last: Option<(pblood.shots.Film, pblood.assets.Prepared)> = .None
 }
 
-/// A sheet for `count` variations of shot `shot` of `f`, each half the size `e` renders at.
-pub fn Grid.new(e: pblood.engine.Engine, f: pblood.shots.Film, shot: u64, count: u64, columns: u64) -> Grid {
-    Grid { engine: e, film: f.clone(), shot, sheet: pblood.sheet.Sheet.new(count, columns, e.width / 2, e.height / 2) }
-}
+/// A grid for variations of shot `shot` of `f`, each shown at half the size `e` renders at.
+pub fn Grid.new(e: pblood.engine.Engine, f: pblood.shots.Film, shot: u64) -> Grid { Grid { engine: e, film: f.clone(), shot } }
 
 /// What `f` needs on the engine, redoing only what differs from the last variation.
 priv fn made_ready(e: pblood.engine.Engine, last: Option<(pblood.shots.Film, pblood.assets.Prepared)>, f: pblood.shots.Film) -> pblood.assets.Prepared needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError, color.CurveError, audio.Error } {
@@ -183,7 +186,7 @@ priv fn made_ready(e: pblood.engine.Engine, last: Option<(pblood.shots.Film, pbl
     ready
 }
 
-/// Renders `x` and puts it in the next place.
+/// Renders `x`, measures it and puts it last.
 pub fn Grid.add(mut g: Grid, x: Variation) needs { pblood.engine.Native, std.sys.Fs } fails { Bad } {
     let f = alone(g.film, g.shot, x)
     let p = made_ready(g.engine, g.last, f) catch {
@@ -195,18 +198,74 @@ pub fn Grid.add(mut g: Grid, x: Variation) needs { pblood.engine.Native, std.sys
         audio.Error { detail } => fail Bad { msg: "soundtrack: $detail" },
     }
     let e = g.engine
-    if !e.render(pblood.shots.compose(f, p.assets, moment(f), e.width, e.height, pblood.shots.Overrides {})) { fail Bad { msg: "variation ${x.id}: ${e.last_error()}" } }
-    g.sheet.put(g.placed, pblood.sheet.shown(e)) catch { _ => fail Bad { msg: "cannot resize" } }
-    g.placed += 1
+    let inp = pblood.shots.compose(f, p.assets, moment(f), e.width, e.height, pblood.shots.Overrides {})
+    // measured without its number, then drawn with it
+    let bare = inp.clone()
+    bare.overlays = []
+    bare.u.overlay_count = 0
+    if !e.render(bare) { fail Bad { msg: "variation ${x.id}: ${e.last_error()}" } }
+    let look = pblood.measure.look(e) ?? fail Bad { msg: "variation ${x.id}: ${e.last_error()}" }
+    if !e.render(inp) { fail Bad { msg: "variation ${x.id}: ${e.last_error()}" } }
+    let picture = image.resize(pblood.sheet.shown(e), (e.width / 2).to_u32(), (e.height / 2).to_u32()) catch { _ => fail Bad { msg: "cannot resize" } }
+    g.tiles.push(Tile { x: x.clone(), look, picture })
     g.last = .Some((f, p))
 }
 
-pub fn Grid.image(g: Grid) -> image.Image { g.sheet.image() }
+/// Puts the variations in the order of `rank`, smallest first.
+priv fn Grid.ranked(mut g: Grid, rank: [f32]) {
+    let order: Vec<u64> = []
+    for i in 0..rank.len() { order.push(i) }
+    order.sort_by { a, b => if rank[a] < rank[b] || (rank[a] == rank[b] && a < b) { Ordering.Less } else { Ordering.Greater } }
+    let tiles: Vec<Tile> = []
+    for i in order { tiles.push(g.tiles[i].clone()) }
+    g.tiles = tiles
+}
 
-/// `variants.json`: how the grid was drawn, and each variation with its tags and its fields.
-pub fn to_json(film: str, shot: u64, seed: u32, spread: f32, xs: [Variation]) -> str {
+/// Checks `name` before the grid is rendered.
+pub fn check_sort(name: str) fails { Bad } {
+    let any = pblood.measure.Look {}
+    if any.get(name) is .None {
+        let list = ""
+        for n in pblood.measure.NAMES { list.push(" $n") }
+        fail Bad { msg: "cannot sort by '$name'; there is:$list" }
+    }
+}
+
+/// Sorts by a measure of the picture, one of `pblood.measure.NAMES`, smallest first.
+pub fn Grid.sort(mut g: Grid, name: str) fails { Bad } {
+    check_sort(name)?
+    let rank: Vec<f32> = []
+    for t in g.tiles { rank.push(t.look.get(name) ?? 0.0) }
+    g.ranked(rank)
+}
+
+/// Checks that `id` is one of `xs` before they are rendered.
+pub fn check_like(xs: [Variation], id: u64) fails { Bad } {
+    for x in xs { if x.id == id { return } }
+    fail Bad { msg: "number $id is not in this grid; ask for a larger count, or fewer tags" }
+}
+
+/// Sorts by resemblance to number `id`, which comes first.
+pub fn Grid.like(mut g: Grid, id: u64) {
+    let rank: Vec<f32> = Vec.filled(g.tiles.len(), 0.0)
+    for m in g.tiles {
+        if m.x.id != id { continue }
+        for i in 0..g.tiles.len() { rank[i] = m.look.distance(g.tiles[i].look) }
+    }
+    g.ranked(rank)
+}
+
+pub fn Grid.image(g: Grid, columns: u64) -> image.Image {
+    let sheet = pblood.sheet.Sheet.new(g.tiles.len(), columns, g.engine.width / 2, g.engine.height / 2)
+    for i in 0..g.tiles.len() { sheet.place(i, g.tiles[i].picture) }
+    sheet.image()
+}
+
+/// `variants.json`: how the grid was drawn, and each variation, in the order of the sheet, with its
+/// tags, its fields and what its picture looks like.
+pub fn to_json(film: str, shot: u64, seed: u32, spread: f32, tiles: [Tile]) -> str {
     let items: Vec<str> = []
-    for x in xs { items.push(pblood.json.object(["id", "tags", "shot"], ["${x.id}", std.json.encode(x.tags), x.patch()])) }
+    for t in tiles { items.push(pblood.json.object(["id", "tags", "shot", "looks"], ["${t.x.id}", std.json.encode(t.x.tags), t.x.patch(), t.look.to_json()])) }
     let raw = pblood.json.object(["film", "shot", "seed", "spread", "variants"], [std.json.encode(film), "$shot", "$seed", pblood.stats.f2(spread), pblood.json.list(items)])
     std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
 }

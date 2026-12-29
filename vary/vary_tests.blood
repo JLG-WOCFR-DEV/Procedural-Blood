@@ -75,7 +75,19 @@ test "a variation keeps the age, the light and the layers of its shot" {
 
 test "variants.json gives the fields of each variation" {
     let xs = draw(shot(.Fern), 1, 1.0, 3, [])?
-    let v = std.json.Value.parse(to_json("films/a.json", 2, 1, 1.0, xs))?
+    let tiles: Vec<Tile> = []
+    for x in xs { tiles.push(Tile { x: x.clone(), look: pblood.measure.Look {}, picture: image.Image { w: 0, h: 0, pixels: [] } }) }
+    let v = std.json.Value.parse(to_json("films/a.json", 2, 1, 1.0, tiles))?
     assert pblood.json.items(v, "variants").len() == 3
     assert pblood.json.text(v, "film") == .Some("films/a.json")
+}
+
+test "a grid refuses an unknown measure and an absent number before it renders" {
+    check_sort("cover")?
+    let bad = try check_sort("beauty")
+    assert bad is .Err(Bad { msg }) && msg.contains("alignment")
+    let xs = draw(shot(.Cells), 1, 1.0, 4, [])?
+    check_like(xs, 3)?
+    let absent = try check_like(xs, 4)
+    assert absent.is_err()
 }
