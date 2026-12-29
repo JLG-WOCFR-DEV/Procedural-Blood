@@ -52,6 +52,9 @@ pub struct FrameInputs {
     pub parts: Vec<pblood.contract.CellInst>
     pub fields: Vec<pblood.contract.FieldInst>
     pub overlays: Vec<pblood.contract.OverlayInst>
+    /// The trails to show, and the shot each belongs to: their steps are run first (`trail_steps`).
+    pub trails: Vec<pblood.contract.TrailU> = []
+    pub trail_shots: Vec<u64> = []
     pub cursor: Cursor
 }
 
@@ -150,18 +153,20 @@ pub fn Film.seams(f: Film) -> Vec<str> {
 }
 
 /// One shot's own generator evaluated at one local frame.
-priv struct Base {
+struct Base {
     u: pblood.contract.FrameU
     cells: Vec<pblood.contract.CellInst>
     segs: Vec<pblood.contract.SegInst>
 }
 
 /// `local` may run past the shot's nominal end: that is shot A's tail during a transition.
-/// `clean` leaves out audio, for evaluations that must not depend on the global frame.
-priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a: Assets, ov: Overrides, clean: bool) -> Base {
+/// `clean` leaves out audio, for evaluations that must not depend on the global frame. `before` counts
+/// frames before the shot's first: its opening values, and a younger specimen.
+fn Film.layer(f: Film, shot: u64, local: u64, before: u64, frame: u64, w: u64, h: u64, a: Assets, ov: Overrides, clean: bool) -> Base {
     let t = local.to_f64() / f.fps.to_f64()
     let age = f.age(shot)
-    let lived = (age.frames + local).to_f64() / f.fps.to_f64() + age.extra
+    let younger = before.to_f64() / f.fps.to_f64()
+    let lived = (age.frames + local).to_f64() / f.fps.to_f64() + age.extra - younger
     let mode = ov.mode ?? f.shots[shot].mode
     let generator = ov.generator ?? f.shots[shot].generator
     let u = blank_frame()
@@ -169,7 +174,7 @@ priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a
     u.height = h.to_f32()
     u.inv_width = 1.0 / w.to_f32()
     u.inv_height = 1.0 / h.to_f32()
-    u.t = f.lived(shot, local, generator.simulated()).to_f32()
+    u.t = (f.lived(shot, local, generator.simulated()) - younger).to_f32()
     u.dt = 1.0 / f.fps.to_f32()
     if !generator.simulated() && f.shots[shot].speed.len() > 0 {
         let ramp = try compile_speed(f.shots[shot].speed)
@@ -225,43 +230,45 @@ priv fn Film.layer(f: Film, shot: u64, local: u64, frame: u64, w: u64, h: u64, a
     Base { u, cells, segs }
 }
 
-/// Appends the extra layers of `shot`, seen through the camera and optics of `u`. A layer lies
-/// `plane` under the shot's specimen: its own focal plane is that much closer to it.
+/// Appends the extra layers of `shot`.
 priv fn Film.extras(f: Film, shot: u64, t: f64, u: pblood.contract.FrameU, a: Assets, mut x: FrameInputs) {
-    let slot = f.skeleton_slot(shot) + 1
-    for i in 0..f.shots[shot].layers.len() {
-        let l = u
-        let now = f.shots[shot].layers[i].at(t, a.sound, u.frame.to_u64())
-        let g = f.shots[shot].layers[i].generator
-        l.gen_kind = g.id()
-        l.seed = f.seed * 7919 + f.shots[shot].layers[i].seed
-        l.density = now.density
-        l.scale = now.scale
-        l.wobble = now.wobble
-        l.flow = f.shots[shot].layers[i].flow
-        l.focus = u.focus - now.plane
-        l.focus_whip = 0.0
-        l.hidden = 0
-        if g.simulated() {
-            l.t = l.local_frame.to_f32() / f.fps.to_f32()
-            l.dt = 1.0 / f.fps.to_f32()
-        }
-        l.trans_kind = f.shots[shot].layers[i].merge.id()
-        l.trans_p = now.amount
-        l.trans_soft = std.num.max(now.soft, 0.005)
-        // the optics run once, on the shot's own values: a layer's hold what `layer_merge` does to it
-        l.absorb = now.stain
-        l.phase_gain = now.relief
-        l.dark_gain = now.glow
-        l.trans_seed = l.seed ^ 0x51ab
-        l.open_x = f.shots[shot].layers[i].open_x
-        l.open_y = f.shots[shot].layers[i].open_y
-        l.open_pull = f.shots[shot].layers[i].open_pull
-        l.field_first = x.fields.len().to_u32()
-        instances(mut l, f.shots[shot].layers[i].fields, a.skeletons, slot + i, mut x.cells, mut x.segs)
-        for q in f.shots[shot].layers[i].fields { x.fields.push(q.inst()) }
-        x.layers.push(l)
+    for i in 0..f.shots[shot].layers.len() { let l = f.extra(shot, i, t, u, a, mut x.cells, mut x.segs, mut x.fields); x.layers.push(l) }
+}
+
+/// Extra layer `i` of `shot`, seen through the camera and optics of `u`. It lies `plane` under the
+/// shot's specimen: its own focal plane is that much closer to it.
+fn Film.extra(f: Film, shot: u64, i: u64, t: f64, u: pblood.contract.FrameU, a: Assets, mut cells: Vec<pblood.contract.CellInst>, mut segs: Vec<pblood.contract.SegInst>, mut fields: Vec<pblood.contract.FieldInst>) -> pblood.contract.FrameU {
+    let l = u
+    let now = f.shots[shot].layers[i].at(t, a.sound, u.frame.to_u64())
+    let g = f.shots[shot].layers[i].generator
+    l.gen_kind = g.id()
+    l.seed = f.seed * 7919 + f.shots[shot].layers[i].seed
+    l.density = now.density
+    l.scale = now.scale
+    l.wobble = now.wobble
+    l.flow = f.shots[shot].layers[i].flow
+    l.focus = u.focus - now.plane
+    l.focus_whip = 0.0
+    l.hidden = 0
+    if g.simulated() {
+        l.t = l.local_frame.to_f32() / f.fps.to_f32()
+        l.dt = 1.0 / f.fps.to_f32()
     }
+    l.trans_kind = f.shots[shot].layers[i].merge.id()
+    l.trans_p = now.amount
+    l.trans_soft = std.num.max(now.soft, 0.005)
+    // the optics run once, on the shot's own values: a layer's hold what `layer_merge` does to it
+    l.absorb = now.stain
+    l.phase_gain = now.relief
+    l.dark_gain = now.glow
+    l.trans_seed = l.seed ^ 0x51ab
+    l.open_x = f.shots[shot].layers[i].open_x
+    l.open_y = f.shots[shot].layers[i].open_y
+    l.open_pull = f.shots[shot].layers[i].open_pull
+    l.field_first = fields.len().to_u32()
+    instances(mut l, f.shots[shot].layers[i].fields, a.skeletons, f.skeleton_slot(shot) + 1 + i, mut cells, mut segs)
+    for q in f.shots[shot].layers[i].fields { fields.push(q.inst()) }
+    l
 }
 
 priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
@@ -291,7 +298,7 @@ pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) ->
     let parts: Vec<pblood.contract.CellInst> = []
     let fields: Vec<pblood.contract.FieldInst> = []
     let overlays: Vec<pblood.contract.OverlayInst> = []
-    let b = f.layer(cur.shot, cur.local_frame, frame, w, h, a, ov, false)
+    let b = f.layer(cur.shot, cur.local_frame, 0, frame, w, h, a, ov, false)
     let .Some(raw) = live else {
         let u = b.u
         for x in f.shots[cur.shot].fields { fields.push(x.inst()) }
@@ -300,13 +307,14 @@ pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) ->
         let x = FrameInputs { u, ub: u, layers: [], layers_a: 0, cells: move b.cells, segs: move b.segs, parts, fields, overlays, cursor: cur }
         f.extras(cur.shot, cur.local_t, u, a, mut x)
         x.layers_a = x.layers.len()
+        f.leave_trail(cur.shot, cur.local_frame, a, ov, 0, 2, mut x)
         return x
     }
 
     // transition: shot A keeps running past its end while B starts
     let tr = f.shots[cur.shot].transition
     let len_a = f.clock().frames_for(f.shots[cur.shot - 1].seconds)
-    let la = f.layer(cur.shot - 1, len_a + cur.local_frame, frame, w, h, a, ov, false)
+    let la = f.layer(cur.shot - 1, len_a + cur.local_frame, 0, frame, w, h, a, ov, false)
     let p = motion.ease_at(tr.ease, raw)
     let u = la.u
     let ub = b.u
@@ -328,8 +336,8 @@ pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) ->
     if tr.kind == .Transfer {
         // both site sets are frozen inside the cross-fades, so matches never flicker
         let n = f.clock().frames_for(tr.seconds)
-        let sa = f.layer(cur.shot - 1, len_a + n / 8, 0, w, h, a, ov, true)
-        let sb = f.layer(cur.shot, n - n / 8, 0, w, h, a, ov, true)
+        let sa = f.layer(cur.shot - 1, len_a + n / 8, 0, 0, w, h, a, ov, true)
+        let sb = f.layer(cur.shot, n - n / 8, 0, 0, w, h, a, ov, true)
         parts = transfer(sites(sa.u, sa.cells, sa.segs), sites(sb.u, sb.cells, sb.segs), p, u.trans_seed, mix(u.focus, ub.focus, p))
         u.part_count = parts.len().to_u32()
     }
@@ -351,5 +359,8 @@ pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) ->
     f.extras(cur.shot - 1, (len_a + cur.local_frame).to_f64() / f.fps.to_f64(), u, a, mut x)
     x.layers_a = x.layers.len()
     f.extras(cur.shot, cur.local_t, ub, a, mut x)
+    // A's stops when it is gone for good; B's goes on while hidden, or it would have to catch up
+    if u.hidden & 1 == 0 { f.leave_trail(cur.shot - 1, len_a + cur.local_frame, a, ov, 0, 2, mut x) }
+    f.leave_trail(cur.shot, cur.local_frame, a, ov, 1, 2 + x.layers_a, mut x)
     x
 }

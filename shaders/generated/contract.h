@@ -234,3 +234,40 @@ static_assert(__builtin_offsetof(OverlayInst, slot) == 20, "OverlayInst.slot: of
 static_assert(__builtin_offsetof(OverlayInst, opacity) == 24, "OverlayInst.opacity: offset");
 static_assert(__builtin_offsetof(OverlayInst, blur) == 28, "OverlayInst.blur: offset");
 
+struct TrailU {
+    uint layer;
+    uint key_lo;
+    uint key_hi;
+    uint step;
+    float keep;
+    float amount;
+    float grow;
+    float spin;
+    float drift_x;
+    float drift_y;
+    float was_x;
+    float was_y;
+    float was_zoom;
+    float was_roll;
+    float margin;
+    float spare;
+};
+static_assert(sizeof(TrailU) == 64, "TrailU: size");
+static_assert(alignof(TrailU) == 4, "TrailU: align");
+static_assert(__builtin_offsetof(TrailU, layer) == 0, "TrailU.layer: offset");
+static_assert(__builtin_offsetof(TrailU, key_lo) == 4, "TrailU.key_lo: offset");
+static_assert(__builtin_offsetof(TrailU, key_hi) == 8, "TrailU.key_hi: offset");
+static_assert(__builtin_offsetof(TrailU, step) == 12, "TrailU.step: offset");
+static_assert(__builtin_offsetof(TrailU, keep) == 16, "TrailU.keep: offset");
+static_assert(__builtin_offsetof(TrailU, amount) == 20, "TrailU.amount: offset");
+static_assert(__builtin_offsetof(TrailU, grow) == 24, "TrailU.grow: offset");
+static_assert(__builtin_offsetof(TrailU, spin) == 28, "TrailU.spin: offset");
+static_assert(__builtin_offsetof(TrailU, drift_x) == 32, "TrailU.drift_x: offset");
+static_assert(__builtin_offsetof(TrailU, drift_y) == 36, "TrailU.drift_y: offset");
+static_assert(__builtin_offsetof(TrailU, was_x) == 40, "TrailU.was_x: offset");
+static_assert(__builtin_offsetof(TrailU, was_y) == 44, "TrailU.was_y: offset");
+static_assert(__builtin_offsetof(TrailU, was_zoom) == 48, "TrailU.was_zoom: offset");
+static_assert(__builtin_offsetof(TrailU, was_roll) == 52, "TrailU.was_roll: offset");
+static_assert(__builtin_offsetof(TrailU, margin) == 56, "TrailU.margin: offset");
+static_assert(__builtin_offsetof(TrailU, spare) == 60, "TrailU.spare: offset");
+

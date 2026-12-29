@@ -471,7 +471,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, mut s: State, host: u64) -> bool needs { pblood.engine.Native } {
     let inp = pblood.shots.compose(film, a, s.frame, e.width, e.height, overrides(s))
-    if !e.render(inp) { s.status = e.last_error(); return false }
+    if !e.catch_up(film, a, overrides(s), inp) || !e.render(inp) { s.status = e.last_error(); return false }
     let _ = pblood.engine.Native.present(e.handle, host, SLOT.to_u64())
     s.timings = e.timings()
     s.shot = inp.cursor.shot

@@ -215,8 +215,26 @@ le studio en M6.
   - Images identiques à celles d'avant : `pblood golden`, et trois films d'essai (2 520 images), eux-mêmes identiques à rebours.
     `render --verify` affiche désormais le nombre de pas rejoués.
   - Reste : un saut au hasard dans un plan de 24 s peut encore rejouer environ 500 pas. Temps à mesurer au calme.
-- [ ] **Limites du graphe.** Un `feedback` libre (réinjecter n'importe quelle couche) est refusé : il lui faudrait ses propres
-  checkpoints, sinon une image dépendrait de l'ordre de lecture.
+- [x] **Feedback libre : une traînée par plan.** Un générateur non simulé, celui du plan ou une couche, reprend sa propre image de
+  l'instant d'avant, affaiblie et déplacée (`trail` : `seconds`, `amount`, `drift_x`, `drift_y`, `grow`, `spin`). Dans le graphe, c'est
+  le nœud `feedback` déjà présent, qui porte ces réglages. Même chose dans l'éditeur (bouton `trail`) et le MCP.
+  - **Ordre de lecture** : l'état avance d'un pas par image sur une grille de 720 lignes ; Blood recompose les entrées des pas manquants,
+    six checkpoints au plus. Rendu à rebours identique bit à bit, transitions comprises.
+  - **Rien n'a bougé pour les films existants** : sans traînée, ancien et nouveau moteur donnent les mêmes 61 images du film de
+    référence allongé de deux plans. Ce qui ne bouge pas ne laisse rien : l'image nette n'est pas touchée.
+  - **Coût**, machine chargée, donc en ordre de grandeur, sur quatre plans d'essai :
+
+    | | 1080p | 4K |
+    |---|---|---|
+    | pas de la traînée (GPU) | 2,0 à 2,5 ms, 3,8 ms au pire | le même |
+    | affichage (GPU) | 0,5 à 1,5 ms | 1 à 6 ms |
+    | mémoire GPU | + 169 Mio | + 169 Mio |
+
+    Le processeur ajoute environ 0,5 ms par image. Un saut rejoue les pas depuis le début du plan ou le checkpoint le plus proche :
+    380 pas en 0,75 s au premier affichage.
+  - Une grille de 1080 lignes coûtait 5 ms par pas et 375 Mio pour une image moins propre en 4K : écartée.
+- [ ] **Limites restantes du feedback et des couches.** Une seule traînée par plan, réglages fixes sur la durée du plan, et un générateur ne
+  reprend que sa propre image, pas celle d'un autre. Un saut lointain dans un plan long rejoue tout ce qui précède (borne à étudier).
   Le mode du microscope, l'exposition et l'étalonnage restent ceux du plan : l'optique ne passe qu'une fois, sur la scène fusionnée.
 - [x] **Noms de nœuds conservés.** Un nom donné dans l'éditeur, dans un graphe ou par un agent (`rename`) est écrit dans le film, à
   côté de ce qu'il désigne, et suit son nœud quand les plans bougent. Les nœuds sans nom gardent celui de leur rang, et un film

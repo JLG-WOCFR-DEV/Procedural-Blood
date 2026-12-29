@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 161 tests
+blood test                                   # 166 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -129,6 +129,31 @@ The camera does start over: open on the framing the previous shot ended with, or
 
 ![films/pulse_01.json: the light of one layer, by sound and by keyframes](docs/pulse.jpg)
 
+### Trails
+
+`trail`, in a shot or in one of its layers, makes that generator leave a trail: each frame shows what the one before held, a little fainter
+and a little moved.
+
+```json
+{ "generator": "vogel", "mode": "phase", "start": 2, "trail": { "seconds": 1.2, "grow": 0.25 } }
+```
+
+| Key | Meaning, default |
+|---|---|
+| `seconds` | time after which a tenth of the trail is left, 0.05 to 10 (1) |
+| `amount` | how much of it shows, 0 to 1 (1) |
+| `drift_x`, `drift_y` | its own motion, in specimen units per second (0) |
+| `grow`, `spin` | growth (0.2: a fifth larger) and rotation in radians, per second, around the centre of the picture (0) |
+
+What does not move leaves nothing, and stays exactly as sharp as without a trail. One generator per shot may have one, among `cells`,
+`voronoi`, `vogel` and `fern`: the simulated ones have their own memory. The trail lies in the specimen, so the camera moves over it, and it
+goes on through `continues`. Its settings are fixed for the length of the shot.
+
+The trail is drawn on a grid of 720 lines whatever the output size, one step per frame, with checkpoints as for the simulations: a frame
+reached by a jump or backwards is bit for bit the one the film plays. A jump far into a long shot replays the steps before it.
+
+![films/trail_01.json: a growing trail, a turning one, the trail of a layer](docs/trail.jpg)
+
 ### The film as a typed graph
 
 `pblood graph` shows a film as nodes and wires, and turns such a graph back into a film. It is a view of the same `film.json`, not a second
@@ -158,9 +183,9 @@ format to keep in sync: only the settings the author wrote appear, and the round
 | `output` | `shots: Shot*!`, `sound: Sound` | the film |
 
 A graph is refused, naming the node and the port, when a wire has the wrong type, a required input is empty, a node does not reach the output,
-or a cycle does not go through a `feedback` node. Feedback stands for what a simulation remembers from one frame to the next: `laminar`,
-`venation` and `physarum` need one looping on themselves, the other generators must not have any. A free feedback, on any layer, has no
-equivalent in the engine and is refused. `pblood graph` alone prints every kind with its settings.
+or a cycle does not go through a `feedback` node. Feedback stands for what a generator remembers from one frame to the next: `laminar`,
+`venation` and `physarum` need one looping on themselves; on any other generator the same loop is its trail, and the node holds its
+settings. A generator only takes back its own picture, not that of another. `pblood graph` alone prints every kind with its settings.
 
 The names you give to nodes are kept in the film, beside what they name: `"name"` in a track, an audio band, a field or a transition,
 `"names": { "gen": "moss" }` in a shot (`clock`, `gen`, `memory`, `optics`, `overlay`), a layer (`gen`, `memory`, `merge`) or the film (`output`, `sound`).
@@ -226,7 +251,7 @@ intervals. The answers stay valid when a measure changes: run `pblood triplets` 
 
 ### Reference hashes
 
-`--verify` compares a render with itself; `pblood golden` compares it with the past. It renders 54 frames of
+`--verify` compares a render with itself; `pblood golden` compares it with the past. It renders 61 frames of
 [`golden/reference.json`](golden/reference.json) (every generator, microscope mode, transition, merge and field, animated merges, light and specimens of a layer, specimens that go on over two shots) at 1080p `--strict`, forwards
 then backwards, and compares them with [`golden/hashes.json`](golden/hashes.json). It exits with 1 when a frame moved, and says whether the
 scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
@@ -297,7 +322,7 @@ The `graph` tab (or N) shows [the film's graph](#the-film-as-a-typed-graph), one
 
 - **Wires**: drag from the plug on the right of a card to a socket, or anywhere on a card that takes that type. While a wire is held, the
   sockets that accept it light up. Drag a socket to lift its wire; drop it in the void to unplug it.
-- **Pieces**: `layer`, `field`, `track`, `audio`, `overlay`, `transition` and `shot` arrive wired to the selected node or to its shot. A new
+- **Pieces**: `layer`, `field`, `trail`, `track`, `audio`, `overlay`, `transition` and `shot` arrive wired to the selected node or to its shot. A new
   shot goes on from the one before it, with the same specimen and framing. A second row adds nodes you wire yourself.
 - **Settings** of the selected node are in the panel: its name, knobs, choices, texts, and keyframes for a `track`.
 - **Always a film**: a change that makes a valid film is applied at once. A wiring that does not yet is kept as a draft: the editor says
@@ -310,7 +335,7 @@ The `graph` tab (or N) shows [the film's graph](#the-film-as-a-typed-graph), one
 | Cmd+scroll, a mouse wheel, `-` `=` | zoom |
 | Shift+= | back to following the shot under the playhead |
 
-Cards are placed by the editor: their position cannot be changed. The film does not store node names, so they are numbered again after
+Cards are placed by the editor: their position cannot be changed. Nodes nobody named are numbered again after
 each edit, and an edit rewrites the JSON in its canonical order. `titles` and `speed` are shown but edited in the file.
 
 ## Architecture
@@ -318,7 +343,7 @@ each edit, and an edit rewrites the JSON in its canonical order. `titles` and `s
 ```
 Blood (decides everything, deterministic)              Metal (one command buffer per frame)
 -----------------------------------------              ------------------------------------
-clock     t = frame / fps (ns)                         SIM     checkpointed replay (3 generators)     
+clock     t = frame / fps (ns)                         SIM     checkpointed replay, steps of trails   
 film      shots, tracks, speed ramps, transitions      GEN     shot A -> G-buffer g0..g3 (HDR)
 layers    more specimens under the same light          BLEND   extra layers folded into their shot,
 fields    falloffs -> size / opacity / reveal   ---->          then shot B merged into A
@@ -330,7 +355,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 
 - **One GPU contract.** `FrameU` (272 B) and the instance structs are declared in Blood. The headers of the shader *and* of the Objective-C engine are generated, and a stale one is refused at startup.
 - **Explicit precision tiers.** `--strict` (`MTLMathModeSafe`, default) guarantees IEEE-stable bit-exact determinism verified by `--verify`; `--fast` (`MTLMathModeFast`) is opt-in for previews.
-- **Single command buffer + GPU counters.** Only a simulation replayed over more than 30 steps, after a jump, is committed in pieces ahead of its frame. Per-pass times are raw GPU timestamps, and exports read back asynchronously through two buffers.
+- **Single command buffer + GPU counters.** Two exceptions, committed ahead of their frame: the steps of a trail, and a simulation replayed over more than 30 steps after a jump. Per-pass times are raw GPU timestamps, and exports read back asynchronously through two buffers.
 - **Failures are loud.** A frame the GPU could not finish stops the export with its number and Metal's reason.
 - **Live hot-reload.** Saving `shaders/pblood.metal`, `films/*.json`, or `looks/*.cube` reloads live inside the viewer; shader compile errors stay in the HUD while keeping the previous valid pipeline running.
 
@@ -344,11 +369,11 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `optics/look.blood`, `optics/lut.blood`, `optics/bluenoise.blood` | optical parameters, petrol/emerald 3D LUT, void-and-cluster blue noise |
 | `gen/cells.blood`, `gen/fern.blood`, `gen/venation.blood` | Blood morphogenesis: hero mitosis cells, clothoid/L-system fern + trichomes, Runions Space Colonization + Murray's Law veins |
 | `shots/film.blood`, `shots/spec.blood`, `shots/compose.blood` | film, JSON spec, cuts, rack focus, pure frame composition |
-| `shots/tracks.blood`, `shots/transfer.blood`, `shots/overlay.blood` | animated parameters, particle transfer between shots, titles and scale bars |
+| `shots/tracks.blood`, `shots/trail.blood`, `shots/transfer.blood`, `shots/overlay.blood` | animated parameters, inputs of each step of a trail, particle transfer between shots, titles and scale bars |
 | `graph/kinds.blood`, `graph/graph.blood` | node kinds, ports and types; the graph and its JSON |
 | `graph/check.blood`, `graph/film.blood`, `graph/edit.blood`, `graph/build.blood`, `graph/names.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations, whole pieces added to a shot, names of the nodes |
 | `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit |
-| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
+| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `trail_01` (15 s, trails), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
 | `export/golden.blood`, `golden/` | reference film and its recorded hashes, per macOS build and GPU |

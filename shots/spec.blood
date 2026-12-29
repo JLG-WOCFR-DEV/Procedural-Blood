@@ -68,6 +68,16 @@ pub struct TitleSpec {
     pub align: str = "center"
 }
 
+@derive(std.Json, Copy) @std.Json(deny_unknown_fields)
+pub struct TrailSpec {
+    pub seconds: f32 = 1.0
+    pub amount: f32 = 1.0
+    pub drift_x: f32 = 0.0
+    pub drift_y: f32 = 0.0
+    pub grow: f32 = 0.0
+    pub spin: f32 = 0.0
+}
+
 @derive(std.Json) @std.Json(deny_unknown_fields)
 pub struct LayerSpec {
     pub generator: str = "cells"
@@ -89,6 +99,7 @@ pub struct LayerSpec {
     pub open_pull: f32 = 0.0
     pub tracks: Vec<TrackSpec> = []
     pub audio: Vec<AudioSpec> = []
+    @std.Json(omit_empty) pub trail: Option<TrailSpec> = .None
     @std.Json(omit_empty) pub names: Option<LayerNames> = .None
 }
 
@@ -128,6 +139,7 @@ pub struct ShotSpec {
     pub caption_fade: f64 = 0.9
     pub scale_bar: u32 = 0
     pub reticle: bool = false
+    @std.Json(omit_empty) pub trail: Option<TrailSpec> = .None
     @std.Json(omit_empty) pub names: Option<ShotNames> = .None
 }
 
@@ -253,6 +265,20 @@ pub fn layer_words(merge: bool) -> str {
     s
 }
 
+priv fn parse_trail(x: Option<TrailSpec>, g: pblood.contract.Generator, i: u64) -> Option<Trail> fails { SpecError } {
+    let .Some(t) = x else { return .None }
+    if g.simulated() { fail SpecError { msg: "shot $i: ${g.label()} cannot have a trail, it is a simulation and has its own memory; cells, voronoi, vogel and fern can" } }
+    if !(t.seconds >= 0.05 && t.seconds <= MAX_TRAIL) { fail SpecError { msg: "shot $i: a trail's seconds must be in 0.05..$MAX_TRAIL" } }
+    if !(t.amount >= 0.0 && t.amount <= 1.0) { fail SpecError { msg: "shot $i: a trail's amount must be in 0..1" } }
+    if !(t.grow >= -0.9 && t.grow <= 4.0) { fail SpecError { msg: "shot $i: a trail's grow must be in -0.9..4 per second" } }
+    for v in [t.drift_x, t.drift_y, t.spin] { if !(v >= -10.0 && v <= 10.0) { fail SpecError { msg: "shot $i: a trail's drift_x, drift_y and spin must be in -10..10 per second" } } }
+    .Some(Trail { seconds: t.seconds, amount: t.amount, drift_x: t.drift_x, drift_y: t.drift_y, grow: t.grow, spin: t.spin })
+}
+
+priv fn trail_spec(x: Option<Trail>) -> Option<TrailSpec> {
+    if x is .Some(t) { .Some(TrailSpec { seconds: t.seconds, amount: t.amount, drift_x: t.drift_x, drift_y: t.drift_y, grow: t.grow, spin: t.spin }) } else { .None }
+}
+
 priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     if !(ss.seconds > 0.0) { fail SpecError { msg: "shot $i: seconds must be > 0" } }
     if !(ss.start >= 0.0 && ss.start <= MAX_START) { fail SpecError { msg: "shot $i: start must be in 0..$MAX_START seconds" } }
@@ -302,9 +328,13 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         layers.push(Layer {
             generator: g, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, fields: parse_fields(l.fields, i)?,
             merge: pblood.contract.MergeKind.parse(l.merge) ?? fail SpecError { msg: "shot $i: unknown merge '${l.merge}' (stack|depth|noise)" },
-            amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves, audio: hears,
+            amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves, audio: hears, trail: parse_trail(l.trail, g, i)?,
         })
     }
+    let trail = parse_trail(ss.trail, gen, i)?
+    let trails: u64 = if trail is .Some(_) { 1 } else { 0 }
+    for l in layers { if l.trail is .Some(_) { trails += 1 } }
+    if trails > 1 { fail SpecError { msg: "shot $i: $trails generators have a trail, and only one per shot may" } }
     let speed: Vec<SpeedKey> = []
     for k in ss.speed { speed.push(SpeedKey { at: k.at, rate: k.rate }) }
     if speed.len() > 0 {
@@ -324,7 +354,7 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         density: ss.density, scale: ss.scale, wobble: ss.wobble, flow: ss.flow,
         transition: Transition { kind, seconds: ss.transition.seconds, ease: parse_ease(ss.transition.ease)?, soft: ss.transition.soft, open_x: ss.transition.open_x, open_y: ss.transition.open_y, open_pull: ss.transition.open_pull },
         tracks, audio: mods, fields, layers, speed, lut: ss.lut.clone(), titles, caption: ss.caption.clone(), caption_at: ss.caption_at, caption_hold: ss.caption_hold, caption_fade: ss.caption_fade,
-        scale_bar: ss.scale_bar, reticle: ss.reticle,
+        scale_bar: ss.scale_bar, reticle: ss.reticle, trail,
     }
 }
 
@@ -357,7 +387,7 @@ pub fn encode_film(f: Film) -> str {
             for m in l.audio { hears.push(AudioSpec { param: m.param.label(), band: m.band.label(), amount: m.amount }) }
             layers.push(LayerSpec {
                 generator: l.generator.label(), seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow,
-                fields: field_specs(l.fields), merge: l.merge.label(), amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves, audio: hears,
+                fields: field_specs(l.fields), merge: l.merge.label(), amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves, audio: hears, trail: trail_spec(l.trail),
             })
         }
         let speed: Vec<SpeedSpec> = []
@@ -372,7 +402,7 @@ pub fn encode_film(f: Film) -> str {
             zoom_from: s.zoom_from, zoom_to: s.zoom_to, pan_x: s.pan_x, pan_y: s.pan_y, roll: s.roll,
             density: s.density, scale: s.scale, wobble: s.wobble, flow: s.flow,
             transition: TransitionSpec { kind: s.transition.kind.label(), seconds: s.transition.seconds, ease: ease_label(s.transition.ease), soft: s.transition.soft, open_x: s.transition.open_x, open_y: s.transition.open_y, open_pull: s.transition.open_pull },
-            tracks, audio, fields: field_specs(s.fields), layers, speed, lut: s.lut.clone(), titles, caption: s.caption.clone(), caption_at: s.caption_at, caption_hold: s.caption_hold, caption_fade: s.caption_fade, scale_bar: s.scale_bar, reticle: s.reticle,
+            tracks, audio, fields: field_specs(s.fields), layers, speed, lut: s.lut.clone(), titles, caption: s.caption.clone(), caption_at: s.caption_at, caption_hold: s.caption_hold, caption_fade: s.caption_fade, scale_bar: s.scale_bar, reticle: s.reticle, trail: trail_spec(s.trail),
         })
     }
     let sp = FilmSpec { name: f.name.clone(), fps: f.fps, seed: f.seed, lut: f.lut.clone(), audio: f.audio.clone(), um_per_unit: f.um_per_unit, shots }

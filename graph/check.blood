@@ -128,22 +128,23 @@ priv fn Graph.check_cycles(g: Graph) fails { Bad } {
     fail Bad { msg: "the graph has a cycle that no feedback node closes" }
 }
 
-/// A simulation is a generator that reads its own last frame; nothing else loops.
+/// A simulation reads its own last frame; any other generator may, and leaves a trail.
 priv fn Graph.check_loop(g: Graph, n: Node) fails { Bad } {
     if n.kind == .Generator {
         let name = n.word("generator", "cells")
         if pblood.contract.Generator.parse(name) is .None { fail Bad { msg: "${n.id}: unknown generator '$name'" } }
-        if n.one("state") is .Some(f) {
-            if !n.simulated() { fail Bad { msg: "${n.id}.state: $name depends on time only and remembers nothing; unplug $f" } }
-        } else if n.simulated() {
+        if n.one("state") is .None && n.simulated() {
             fail Bad { msg: "${n.id}: $name is a simulation: plug a feedback node wired to ${n.id} into its state" }
         }
     }
     if n.kind != .Feedback { return }
     let src = n.one("layer") ?? return
     let i = g.find(src) ?? return
-    if !g.nodes[i].simulated() || g.nodes[i].one("state") != .Some(n.id.clone()) {
-        fail Bad { msg: "${n.id}: a feedback node must join a simulated generator to its own state; $src does not take it back" }
+    if g.nodes[i].kind != .Generator || g.nodes[i].one("state") != .Some(n.id.clone()) {
+        fail Bad { msg: "${n.id}: a feedback node must join a generator to its own state; $src does not take it back" }
+    }
+    if g.nodes[i].simulated() && n.params.len() > 0 {
+        fail Bad { msg: "${n.id}.${n.params[0].key}: these settings are for the trail of a generator that is not simulated; the memory of ${g.nodes[i].word("generator", "")} has none" }
     }
 }
 

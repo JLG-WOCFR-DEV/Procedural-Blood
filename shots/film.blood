@@ -31,6 +31,26 @@ pub struct Title {
     pub align: u32 = 1
 }
 
+/// The trail a generator leaves behind: each frame shows what the one before held, a little fainter
+/// and a little moved. Only what moves leaves one. One generator per shot may have a trail, and not
+/// a simulated one, which has its own memory.
+@derive(Copy, Show)
+pub struct Trail {
+    /// Time after which a tenth of it is left.
+    pub seconds: f32 = 1.0
+    /// How much of it shows.
+    pub amount: f32 = 1.0
+    /// How it moves by itself, each second: specimen units, then growth (0.1 is ten percent, negative
+    /// shrinks) and radians around the centre of the picture.
+    pub drift_x: f32 = 0.0
+    pub drift_y: f32 = 0.0
+    pub grow: f32 = 0.0
+    pub spin: f32 = 0.0
+}
+
+/// Longest trail, in seconds.
+pub const MAX_TRAIL: f32 = 10.0
+
 /// A second specimen in the same shot: it shares the shot's clock, camera and optics.
 pub struct Layer {
     pub generator: pblood.contract.Generator = .Cells
@@ -59,6 +79,7 @@ pub struct Layer {
     pub open_pull: f32 = 0.0
     pub tracks: Vec<LayerTrack> = []
     pub audio: Vec<LayerAudio> = []
+    pub trail: Option<Trail> = .None
 }
 
 /// The layer at shot time `t`, with what the sound of the film's frame `frame` adds.
@@ -108,6 +129,8 @@ pub struct Shot {
     pub fields: Vec<pblood.fields.Field> = []
     /// Merged in order over the shot's own generator.
     pub layers: Vec<Layer> = []
+    /// Of the shot's own generator.
+    pub trail: Option<Trail> = .None
     pub speed: Vec<SpeedKey> = []
     /// `.cube` path of this shot's LUT; empty follows the film.
     pub lut: str = ""

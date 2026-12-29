@@ -32,10 +32,11 @@ priv fn Graph.add_generator(mut g: Graph, v: std.json.Value, base: str, id: str,
     n.wires.push(Wire { port: "time", from: ["$base.clock"] })
     if fields.len() > 0 { n.wires.push(Wire { port: "fields", from: fields }) }
     if signals.len() > 0 { n.wires.push(Wire { port: "signals", from: signals.clone() }) }
-    let loops = n.simulated()
+    let trail = v.get_view("trail")
+    let loops = n.simulated() || trail is .Some(_)
     if loops { n.wires.push(Wire { port: "state", from: ["$id.memory"] }) }
     g.nodes.push(n)
-    if loops { g.nodes.push(Node { id: "$id.memory", kind: .Feedback, wires: [Wire { port: "layer", from: [id.clone()] }] }) }
+    if loops { g.nodes.push(Node { id: "$id.memory", kind: .Feedback, params: if trail is .Some(t) { settings(t, .Feedback) } else { [] }, wires: [Wire { port: "layer", from: [id.clone()] }] }) }
 }
 
 /// Adds the tracks and audio nodes of `v`, a shot or a layer, and sorts them by the node they drive:
@@ -152,6 +153,8 @@ priv fn Graph.take_generator(g: Graph, i: u64, mut o: Obj) {
         if g.find(f) is .Some(j) { let x = Obj {}; x.take_named(g.nodes[j]); fields.push(x.json()) }
     }
     if fields.len() > 0 { o.set("fields", pblood.json.list(fields)) }
+    if g.nodes[i].simulated() { return }
+    if g.find(g.nodes[i].one("state") ?? "") is .Some(j) { let x = Obj {}; x.take(g.nodes[j]); o.set("trail", x.json()) }
 }
 
 /// The tracks and audio nodes that drive the generator `gen` and what shows it, `eye`.

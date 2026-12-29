@@ -13,10 +13,10 @@ pub enum Hold {
 
 /// What the buttons add to a shot.
 @derive(Copy, Eq, Show)
-pub enum Piece { Layer, Field, Track, Audio, Overlay, Transition, Shot }
+pub enum Piece { Layer, Field, Trail, Track, Audio, Overlay, Transition, Shot }
 
 pub fn Piece.label(p: Piece) -> str {
-    match p { .Layer => "layer", .Field => "field", .Track => "track", .Audio => "audio", .Overlay => "overlay", .Transition => "transition", .Shot => "shot" }
+    match p { .Layer => "layer", .Field => "field", .Trail => "trail", .Track => "track", .Audio => "audio", .Overlay => "overlay", .Transition => "transition", .Shot => "shot" }
 }
 
 pub struct Board {
@@ -180,17 +180,33 @@ pub fn wheel(mut s: State, px: f32, py: f32, dx: f32, dy: f32, zoom: bool, w: f3
     s.board.lens = if zoom { l.zoomed((-dy * 0.004).exp(), px, py) } else { Lens { x: l.x + dx / l.z, y: l.y + dy / l.z, z: l.z } }
 }
 
-/// True when a change to node `i` makes a simulation start over or the soundtrack be scored again.
-priv fn costly(g: pblood.graph.Graph, i: u64) -> bool { g.nodes[i].simulated() || g.nodes[i].kind is .Clock | .Transition }
+/// True when a change to setting `key` of node `i` makes a simulation or a trail start over, or the
+/// soundtrack be scored again.
+priv fn costly(g: pblood.graph.Graph, i: u64, key: str) -> bool {
+    match g.nodes[i].kind {
+        .Clock | .Transition => true,
+        .Generator => g.nodes[i].one("state") is .Some(_),
+        .Feedback => key != "amount",
+        .Optics | .Merge | .Track => {
+            // the trail is drawn through the camera of its shot
+            let lanes = g.shots_of()
+            let moves = key is "plane" | "keys" | "mode" | "roll" || key.starts_with("zoom_") || key.starts_with("pan_") || key.starts_with("focus_") || key.starts_with("rack_")
+            let trails = false
+            for j in 0..g.nodes.len() { if lanes[j] == lanes[i] && g.nodes[j].kind == .Generator && !g.nodes[j].simulated() && g.nodes[j].one("state") is .Some(_) { trails = true } }
+            moves && trails
+        },
+        _ => false,
+    }
+}
 
 /// Rewrites setting `key` of the selected node; none restores its default.
 priv fn write_setting(mut s: State, i: u64, key: str, json: Option<str>, by: Option<Target>, now: u64) {
     let g = s.board.net.clone()
     g.nodes[i].put(key, json)
-    let slow = costly(s.board.net, i) || key == "generator" || key is "caption" | "lut" | "source"
+    let slow = costly(s.board.net, i, key) || key == "generator" || key is "caption" | "lut" | "source"
     if key == "generator" {
         let id = g.nodes[i].id.clone()
-        g.fit_memory(id) catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
+        g.fit_memory(id, s.board.net.nodes[i].simulated()) catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
     }
     settle(mut s, g, true, by, slow, now)
 }
@@ -329,6 +345,12 @@ pub fn make(mut s: State, what: Piece, now: u64) {
                 let i = on
                 if kind != .Generator { i = g.source(g.nodes[at], "layer")?; while g.nodes[i].kind == .Merge { i = g.source(g.nodes[i], "under")? } }
                 made = g.add_field(g.nodes[i].id.clone())?
+            },
+            .Trail => {
+                let i = on
+                if kind == .Merge { i = g.source(g.nodes[on], "over")? }
+                else if kind != .Generator { i = g.source(g.nodes[at], "layer")?; while g.nodes[i].kind == .Merge { i = g.source(g.nodes[i], "under")? } }
+                made = g.add_trail(g.nodes[i].id.clone())?
             },
             .Track => {
                 let i = driven(g, on, at)

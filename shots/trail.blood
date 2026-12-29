@@ -1,0 +1,145 @@
+/// Trails: a generator's own past, faded and moved, under its present (`trail_step` in the shaders).
+/// The engine keeps the state between frames; this file gives it the inputs of any step, so that a
+/// frame reached by a jump or backwards gets the very trail it has when the film plays.
+namespace pblood.shots
+
+/// Steps handed over at once (`PB_REPLAY_CHUNK`).
+pub const TRAIL_CHUNK: u64 = 30
+
+/// Which generator of `shot` leaves a trail: 0 for its own, then its layers.
+pub fn Shot.trail_on(s: Shot) -> Option<(u64, Trail)> {
+    if s.trail is .Some(t) { return .Some((0, t)) }
+    for i in 0..s.layers.len() { if s.layers[i].trail is .Some(t) { return .Some((i + 1, t)) } }
+    .None
+}
+
+/// Frames a trail has behind it when `shot` opens: a specimen that has already lived has left one,
+/// up to where a thousandth of it is left.
+priv fn Film.trail_past(f: Film, shot: u64, t: Trail) -> u64 {
+    std.num.min(f.age(shot).frames, (t.seconds * 3.0 * f.fps.to_f32()).ceil().to_u64())
+}
+
+priv fn Film.first_frame(f: Film, shot: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..shot { n += f.clock().frames_for(f.shots[i].seconds) }
+    n
+}
+
+/// Everything the trail of `shot` depends on, and nothing else: turning a knob of the optics or of a
+/// title keeps it.
+priv fn Film.trail_key(f: Film, shot: u64, on: u64, t: Trail, a: Assets, ov: Overrides) -> u64 {
+    let s = f.shots[shot].clone()
+    let age = f.age(shot)
+    s.start = 0.0
+    s.continues = false
+    s.transition = Transition {}
+    s.titles = []
+    s.caption = ""
+    s.scale_bar = 0
+    s.reticle = false
+    s.lut = ""
+    s.mode = ov.mode ?? s.mode
+    s.generator = ov.generator ?? s.generator
+    s.trail = .None
+    s.tracks = s.tracks.filter({ x => x.param.moves_trail() })
+    s.audio = s.audio.filter({ x => x.param.moves_trail() })
+    let hears = s.audio.len() > 0
+    if on > 0 {
+        let l = s.layers[on - 1].clone()
+        s.density = 1.0
+        s.scale = 1.0
+        s.wobble = 1.0
+        s.flow = 1.0
+        s.fields = []
+        let bare = Layer { generator: l.generator, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, fields: l.fields.clone(), plane: l.plane }
+        for x in l.tracks { if x.param.moves_trail() { bare.tracks.push(x.clone()) } }
+        for x in l.audio { if x.param.moves_trail() { bare.audio.push(x) ; hears = true } }
+        s.layers = [bare]
+    } else { s.layers = [] }
+    let h = std.hash.Blake3.new()
+    h.update(std.bytes.of_str(encode_film(Film { name: "", fps: f.fps, seed: f.seed, shots: [s] })))
+    h.update(std.bytes.of_str("$on ${age.frames} ${age.extra} ${t.seconds} ${t.drift_x} ${t.drift_y} ${t.grow} ${t.spin} ${ov.focus ?? -1.0}"))
+    if hears {
+        let first = f.first_frame(shot)
+        let tail = if shot + 1 < f.shots.len() { f.clock().frames_for(f.shots[shot + 1].transition.seconds) } else { 0 }
+        let past = std.num.min(f.trail_past(shot, t), first)
+        for n in first - past..first + f.clock().frames_for(f.shots[shot].seconds) + tail {
+            for b in [pblood.sound.Band.Sub, .Bass, .Mid, .High, .Onset] { h.update(std.bytes.of_str("${a.sound.at(b, n)} ")) }
+        }
+    }
+    let d = h.finish()
+    let k: u64 = 0
+    for i in 0..8 { k = (k << 8) | d[i].to_u64() }
+    k
+}
+
+/// Adds the trail of `shot`, `local` frames into it, to a frame where its own generator is `own` and
+/// its first layer `layers`.
+fn Film.leave_trail(f: Film, shot: u64, local: u64, a: Assets, ov: Overrides, own: u64, layers: u64, mut x: FrameInputs) {
+    let .Some((on, t)) = f.shots[shot].trail_on() else { return }
+    // the viewer can bring a simulation there
+    if on == 0 && (ov.generator ?? f.shots[shot].generator).simulated() { return }
+    let key = f.trail_key(shot, on, t, a, ov)
+    let dt = 1.0 / f.fps.to_f32()
+    x.trail_shots.push(shot)
+    x.trails.push(pblood.contract.TrailU {
+        layer: (if on == 0 { own } else { layers + on - 1 }).to_u32(),
+        key_lo: (key & 0xffff_ffff).to_u32(), key_hi: (key >> 32).to_u32(),
+        step: (f.trail_past(shot, t) + local).to_u32(),
+        keep: 0.1f32.pow(dt / t.seconds), amount: t.amount,
+        grow: (1.0 + t.grow).pow(dt), spin: t.spin * dt, drift_x: t.drift_x * dt, drift_y: t.drift_y * dt,
+        was_x: 0.0, was_y: 0.0, was_zoom: 1.0, was_roll: 0.0, margin: pblood.contract.TRAIL_MARGIN, spare: 0.0,
+    })
+}
+
+/// The inputs of a run of steps of one trail, on a grid of `w` by `h`.
+pub struct TrailSteps {
+    pub us: Vec<pblood.contract.FrameU> = []
+    pub trails: Vec<pblood.contract.TrailU> = []
+    pub cells: Vec<pblood.contract.CellInst> = []
+    pub segs: Vec<pblood.contract.SegInst> = []
+    pub fields: Vec<pblood.contract.FieldInst> = []
+}
+
+/// Steps `from` to `to` of `at`, a trail of `shot`.
+pub fn Film.trail_steps(f: Film, a: Assets, ov: Overrides, shot: u64, at: pblood.contract.TrailU, from: u64, to: u64, w: u64, h: u64) -> TrailSteps {
+    let out = TrailSteps {}
+    let .Some((on, t)) = f.shots[shot].trail_on() else { return out }
+    let past = f.trail_past(shot, t)
+    let first = f.first_frame(shot)
+    let was: Option<pblood.contract.FrameU> = .None
+    for s in (if from > 0 { from - 1 } else { 0 })..to + 1 {
+        let local = if s > past { s - past } else { 0 }
+        let before = if s < past { past - s } else { 0 }
+        let film_frame = first + local - std.num.min(before, first)
+        let b = f.layer(shot, local, before, film_frame, w, h, a, ov, false)
+        let u = b.u
+        if s >= from {
+            let fields: Vec<pblood.contract.FieldInst> = []
+            if on == 0 {
+                u.cell_first = out.cells.len().to_u32()
+                u.seg_first = out.segs.len().to_u32()
+                for x in b.cells { out.cells.push(x) }
+                for x in b.segs { out.segs.push(x) }
+                for x in f.shots[shot].fields { fields.push(x.inst()) }
+            } else { u = f.extra(shot, on - 1, local.to_f64() / f.fps.to_f64(), u, a, mut out.cells, mut out.segs, mut fields) }
+            out.fields = fields
+        }
+        // the grid sees a little more than the picture, blurred alike
+        u.cam_zoom = u.cam_zoom / at.margin
+        u.aperture = u.aperture / at.margin
+        if s >= from {
+            let n = at
+            n.step = s.to_u32()
+            let c = was ?? u
+            n.was_x = c.cam_x
+            n.was_y = c.cam_y
+            n.was_zoom = c.cam_zoom
+            n.was_roll = c.cam_roll
+            out.us.push(u)
+            out.trails.push(n)
+        }
+        was = .Some(u)
+    }
+    out
+}

@@ -12,7 +12,8 @@ pub enum Type {
     /// A parameter driven over time.
     Signal
     Sound
-    /// What a simulation remembers from one frame to the next.
+    /// What a generator remembers from one frame to the next: the state of a simulation, or the trail
+    /// of any other.
     State
     /// A G-buffer: matter, before any light.
     Layer
@@ -90,7 +91,7 @@ pub fn Kind.params(k: Kind) -> Vec<str> {
         .Soundtrack => ["source"],
         .Audio => ["param", "band", "amount"],
         .Generator => ["generator", "seed", "density", "scale", "wobble", "flow"],
-        .Feedback => [],
+        .Feedback => ["seconds", "amount", "drift_x", "drift_y", "grow", "spin"],
         .Merge => ["merge", "amount", "soft", "plane", "stain", "relief", "glow", "open_x", "open_y", "open_pull"],
         .Optics => ["mode", "focus_from", "focus_to", "rack_at", "rack_for", "rack_ease", "zoom_from", "zoom_to", "pan_x", "pan_y", "roll", "lut"],
         .Overlay => ["titles", "caption", "caption_at", "caption_hold", "caption_fade", "scale_bar", "reticle"],

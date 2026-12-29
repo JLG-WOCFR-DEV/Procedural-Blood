@@ -75,7 +75,7 @@ test "renaming follows the wires, and refuses what cannot be a name" {
 test "a named generator that becomes a simulation gets a memory nobody named" {
     let g = from_film("{ \"shots\": [{ \"names\": { \"gen\": \"moss\" } }] }")?
     g.nodes[g.find("moss") ?? 0].put("generator", .Some("\"physarum\""))
-    g.fit_memory("moss")?
+    g.fit_memory("moss", false)?
     let text = g.to_film()?
     assert text.contains("moss") && !text.contains("memory")
 }

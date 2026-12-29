@@ -91,7 +91,7 @@ pub fn estimate(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shot
         for k in 0..n {
             if k == 1 { t0 = std.perf.now_ns() }
             // same double buffering as the export
-            if !e.render_async(pblood.shots.compose(film, a, from + k, e.width, e.height, pblood.shots.Overrides {}), k % 2) { fail ExportError { msg: "frame ${from + k}: ${e.last_error()}" } }
+            if !e.draw_async(film, a, from + k, k % 2) { fail ExportError { msg: "frame ${from + k}: ${e.last_error()}" } }
             if k > 0 && e.readback_rgb48_wait((k - 1) % 2, mut raw.items.slice_mut(0, size)) != size { fail ExportError { msg: "frame ${from + k - 1}: ${e.last_error()}" } }
         }
         let _ = e.readback_rgb48_wait((n - 1) % 2, mut raw.items.slice_mut(0, size))
@@ -102,8 +102,7 @@ pub fn estimate(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shot
     let n = std.num.min(p.frames, RUN)
     let from = p.first + (p.frames - n) / 2
     let trial = "${o.dir}.trial${o.format.ext()}"
-    let warm = pblood.shots.compose(film, a, from, e.width, e.height, pblood.shots.Overrides {})
-    if !e.render(warm) { fail ExportError { msg: "frame $from: ${e.last_error()}" } }
+    if !e.draw(film, a, from, pblood.shots.Overrides {}) { fail ExportError { msg: "frame $from: ${e.last_error()}" } }
     let rep = run_ffmpeg(e, film, a, Options { first: from, last: from + n - 1, width: o.width, height: o.height, dir: trial.clone(), format: o.format }) { _frame, _px => true }?
     std.sys.Fs.remove(trial)?
     let (sum, bound) = total_ms(ps, ms, rep.wall_ms / n.to_f32(), ms[longest])

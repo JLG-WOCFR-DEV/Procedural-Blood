@@ -11,8 +11,12 @@ pub extern service Native {
     fn set_lut(h: u64, slot: u64, rgb: [f32], n: u64) -> u64 = "pb_engine_set_lut"
     fn set_blue_noise(h: u64, v: [f32], n: u64) -> u64 = "pb_engine_set_blue_noise"
     fn set_text(h: u64, slot: u64, utf8: [u8], px: f32, weight: u64, tracking: f32, mut w_out: f32, mut h_out: f32) -> u64 = "pb_engine_set_text"
-    fn render(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst]) -> u64 = "pb_engine_render"
-    fn render_async(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], slot: u64) -> u64 = "pb_engine_render_async"
+    fn render(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], trails: [pblood.contract.TrailU]) -> u64 = "pb_engine_render"
+    fn trail_width(h: u64) -> u64 = "pb_engine_trail_width"
+    fn trail_height(h: u64) -> u64 = "pb_engine_trail_height"
+    fn trail_from(h: u64, key: u64, target: u64) -> u64 = "pb_engine_trail_from"
+    fn trail_steps(h: u64, us: [pblood.contract.FrameU], trails: [pblood.contract.TrailU], target: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], fields: [pblood.contract.FieldInst]) -> u64 = "pb_engine_trail_steps"
+    fn render_async(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], trails: [pblood.contract.TrailU], slot: u64) -> u64 = "pb_engine_render_async"
     fn readback_rgb48_wait(h: u64, slot: u64, mut dst: [u8]) -> u64 = "pb_engine_readback_rgb48_wait"
     fn last_error(h: u64, mut out: [u8]) -> u64 = "pb_engine_last_error"
     fn system(h: u64, mut out: [u8]) -> u64 = "pb_engine_system"
@@ -127,9 +131,40 @@ pub fn Engine.set_output(e: Engine, o: Output) needs { Native } {
     let _ = Native.set_output(e.handle, match o { .Export => 0, .Display => 1, .Linear => 2 })
 }
 
-/// Renders one frame and waits for it.
+/// Renders one frame whose trails are up to date, and waits for it.
 pub fn Engine.render(e: Engine, x: pblood.shots.FrameInputs) -> bool needs { Native } {
-    Native.render(e.handle, x.u, x.ub, x.layers, x.layers_a, x.cells, x.segs, x.parts, x.fields, x.overlays) != 0
+    Native.render(e.handle, x.u, x.ub, x.layers, x.layers_a, x.cells, x.segs, x.parts, x.fields, x.overlays, x.trails) != 0
+}
+
+/// Runs the steps the trails of `x` still miss: one each when the film plays, more after a jump.
+/// `film`, `a` and `ov` are those `x` was composed from.
+pub fn Engine.catch_up(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets, ov: pblood.shots.Overrides, x: pblood.shots.FrameInputs) -> bool needs { Native } {
+    for i in 0..x.trails.len() {
+        let t = x.trails[i]
+        let target = t.step.to_u64()
+        let from = Native.trail_from(e.handle, (t.key_hi.to_u64() << 32) | t.key_lo.to_u64(), target)
+        while from <= target {
+            // whole chunks last: the last one is the one a playing film waits for
+            let to = from + (target - from) % pblood.shots.TRAIL_CHUNK
+            let s = film.trail_steps(a, ov, x.trail_shots[i], t, from, to, Native.trail_width(e.handle), Native.trail_height(e.handle))
+            if Native.trail_steps(e.handle, s.us, s.trails, target, s.cells, s.segs, s.fields) == 0 { return false }
+            from = to + 1
+        }
+    }
+    true
+}
+
+/// Composes frame `frame` of `film`, renders it and waits for it.
+pub fn Engine.draw(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, ov: pblood.shots.Overrides) -> bool needs { Native } {
+    let x = pblood.shots.compose(film, a, frame, e.width, e.height, ov)
+    e.catch_up(film, a, ov, x) && e.render(x)
+}
+
+/// The same into readback `slot`, without waiting.
+pub fn Engine.draw_async(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, slot: u64) -> bool needs { Native } {
+    let ov = pblood.shots.Overrides {}
+    let x = pblood.shots.compose(film, a, frame, e.width, e.height, ov)
+    e.catch_up(film, a, ov, x) && e.render_async(x, slot)
 }
 
 /// Histogram of the frame last rendered for display: 128 bins of R, G, B, then luma. Empty when
@@ -156,7 +191,7 @@ pub fn Engine.readback_half(e: Engine, plane: u64) -> Vec<u16> needs { Native } 
 
 /// Submits one frame into readback `slot` without waiting.
 pub fn Engine.render_async(e: Engine, x: pblood.shots.FrameInputs, slot: u64) -> bool needs { Native } {
-    Native.render_async(e.handle, x.u, x.ub, x.layers, x.layers_a, x.cells, x.segs, x.parts, x.fields, x.overlays, slot) != 0
+    Native.render_async(e.handle, x.u, x.ub, x.layers, x.layers_a, x.cells, x.segs, x.parts, x.fields, x.overlays, x.trails, slot) != 0
 }
 
 pub fn Engine.readback_rgb48_wait(e: Engine, slot: u64, mut dst: [u8]) -> u64 needs { Native } {

@@ -268,16 +268,17 @@ pub fn reset_edit(target: Target) -> pblood.agent.Edit {
     }
 }
 
-/// True when a change makes the engine replay a simulation or the soundtrack be scored again: the
+/// True when a change makes the engine replay a simulation or a trail, or the soundtrack be scored again: the
 /// studio then waits for the hand to rest.
 pub fn heavy(film: pblood.shots.Film, i: u64, target: Target) -> bool {
     match target {
         .Plain { f } => match f {
             .Seconds | .TransSeconds => true,
-            .Seed | .Density | .Scale | .Wobble | .Flow => film.shots[i].generator.simulated(),
-            _ => false,
+            .Seed | .Density | .Scale | .Wobble | .Flow => film.shots[i].generator.simulated() || film.shots[i].trail_on() is .Some(_),
+            _ => film.shots[i].trail_on() is .Some(_),
         },
-        .Track { .. } | .Setting { .. } => false,
+        .Track { p } => p.moves_trail() && film.shots[i].trail_on() is .Some(_),
+        .Setting { .. } => false,
     }
 }
 

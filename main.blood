@@ -319,8 +319,7 @@ priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Std
     let span = last + 1 - std.num.min(a.first, last)
     for i in 0..a.frames {
         let f = a.first + (i * span) / a.frames
-        let inp = pblood.shots.compose(film, ready.assets, f, e.width, e.height, pblood.shots.Overrides { debug_view: pblood.contract.DebugView.from_id(a.debug_view) })
-        if !e.render(inp) { fail pblood.export.ExportError { msg: "frame $f: ${e.last_error()}" } }
+        if !e.draw(film, ready.assets, f, pblood.shots.Overrides { debug_view: pblood.contract.DebugView.from_id(a.debug_view) }) { fail pblood.export.ExportError { msg: "frame $f: ${e.last_error()}" } }
         pblood.export.push_timings(e, mut rep)
         rep.frames += 1
     }

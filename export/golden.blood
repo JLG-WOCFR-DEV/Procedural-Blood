@@ -59,7 +59,7 @@ pub fn inputs(f: pblood.shots.Film, text: str) -> str needs { std.sys.Fs } fails
 
 priv fn shoot(e: pblood.engine.Engine, f: pblood.shots.Film, a: pblood.shots.Assets, m: Mark, mut raw: Vec<u8>) -> Frame needs { pblood.engine.Native } fails { pblood.export.ExportError } {
     let bytes = raw.len()
-    if !e.render_async(pblood.shots.compose(f, a, m.frame, e.width, e.height, pblood.shots.Overrides {}), 0)
+    if !e.draw_async(f, a, m.frame, 0)
         || e.readback_rgb48_wait(0, mut raw.items.slice_mut(0, bytes)) != bytes { fail pblood.export.ExportError { msg: "frame ${m.frame}: ${e.last_error()}" } }
     let picture = hex(raw)
     let scene: Vec<u8> = Vec.with_capacity(e.width * e.height * 28)

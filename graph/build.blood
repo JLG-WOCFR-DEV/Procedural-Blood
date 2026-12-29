@@ -256,9 +256,11 @@ pub fn Graph.add_shot(mut g: Graph, k: u64) -> str fails { Bad } {
     }
     g.nodes.push(Node { id: clock.clone(), kind: .Clock, wires: [Wire { port: "after", from: [old_clock] }] })
     let n = Node { id: gen.clone(), kind: .Generator, params: g.nodes[p.base].params.clone(), wires: [Wire { port: "time", from: [clock] }] }
-    if n.simulated() {
+    // its simulation goes on, or its trail
+    if g.nodes[p.base].one("state") is .Some(m) {
+        let params = g.nodes[g.at(m)?].params.clone()
         n.wires.push(Wire { port: "state", from: ["$gen.memory"] })
-        g.nodes.push(Node { id: "$gen.memory", kind: .Feedback, wires: [Wire { port: "layer", from: [gen.clone()] }] })
+        g.nodes.push(Node { id: "$gen.memory", kind: .Feedback, params, wires: [Wire { port: "layer", from: [gen.clone()] }] })
     }
     g.nodes.push(n)
     let o = Node { id: eye.clone(), kind: .Optics, wires: [Wire { port: "layer", from: [gen] }] }
@@ -333,7 +335,11 @@ pub fn Graph.take_out(mut g: Graph, id: str) fails { Bad } {
     match g.nodes[i].kind {
         .Output => fail Bad { msg: "the output is the film itself" },
         .Clock => fail Bad { msg: "every shot needs its clock: remove its optics to remove the shot" },
-        .Feedback => fail Bad { msg: "a simulation needs its memory: change its generator, or remove it" },
+        .Feedback => {
+            let j = g.at(g.nodes[i].one("layer") ?? "")?
+            if g.nodes[j].simulated() { fail Bad { msg: "a simulation needs its memory: change its generator, or remove it" } }
+            g.nodes[j].plug("state", [])
+        },
         .Optics => {
             let k = g.shots_of()[i] ?? return
             if g.ends().len() < 2 { fail Bad { msg: "a film needs at least one shot" } }
@@ -368,17 +374,31 @@ pub fn Graph.take_out(mut g: Graph, id: str) fails { Bad } {
     g.prune_except(.Some(loose))
 }
 
-/// Gives a simulation the feedback loop it needs, or takes it from a generator that became pure.
-pub fn Graph.fit_memory(mut g: Graph, id: str) fails { Bad } {
+/// Gives the generator `id` a trail, and returns the feedback node that holds it.
+pub fn Graph.add_trail(mut g: Graph, id: str) -> str fails { Bad } {
+    let i = g.at(id)?
+    if g.nodes[i].kind != .Generator { fail Bad { msg: "$id leaves no trail: pick a generator" } }
+    if g.nodes[i].simulated() { fail Bad { msg: "$id is a simulation, which has its own memory: only the other generators can have a trail" } }
+    if g.nodes[i].one("state") is .Some(m) { fail Bad { msg: "$id already has its trail, $m" } }
+    let m = g.fresh(if automatic(id) { "$id.memory" } else { "${g.prefix(i)}new_memory" })
+    g.nodes.push(Node { id: m.clone(), kind: .Feedback, wires: [Wire { port: "layer", from: [id.clone()] }] })
+    g.nodes[i].plug("state", [m.clone()])
+    m
+}
+
+/// Gives a simulation the feedback loop it needs, or takes it back from a generator that `was` one.
+/// The trail of a generator that stays a pure one is left alone.
+pub fn Graph.fit_memory(mut g: Graph, id: str, was: bool) fails { Bad } {
     let i = g.at(id)?
     if g.nodes[i].kind != .Generator { return }
     let has = g.nodes[i].one("state")
     if g.nodes[i].simulated() {
-        if has is .Some(_) { return }
+        // what a trail was set to means nothing to a simulation
+        if has is .Some(m) { let j = g.at(m)?; g.nodes[j].params = []; return }
         let m = g.fresh(if automatic(id) { "$id.memory" } else { "${g.prefix(i)}new_memory" })
         g.nodes.push(Node { id: m.clone(), kind: .Feedback, wires: [Wire { port: "layer", from: [id.clone()] }] })
         g.nodes[i].plug("state", [m])
-    } else if has is .Some(m) {
+    } else if has is .Some(m) && was {
         g.nodes[i].plug("state", [])
         g.apply("{\"op\":\"remove\",\"id\":${std.json.encode(m)}}")?
     }

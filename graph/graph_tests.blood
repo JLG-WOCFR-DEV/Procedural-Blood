@@ -10,7 +10,7 @@ priv fn rich() -> str {
       { \"generator\": \"vogel\", \"mode\": \"darkfield\", \"seconds\": 2.5, \"seed\": 5, \"lut\": \"b.cube\", \"zoom_to\": 1.3,
         \"transition\": { \"kind\": \"noise\", \"seconds\": 1.0, \"soft\": 0.2 },
         \"layers\": [{ \"generator\": \"laminar\", \"seed\": 3, \"merge\": \"stack\", \"amount\": 0.5, \"plane\": 0.2, \"tracks\": [{ \"param\": \"amount\", \"keys\": [{ \"t\": 0.0, \"v\": 0.0 }, { \"t\": 1.0, \"v\": 0.5 }] }], \"fields\": [{ \"kind\": \"wave\" }] },
-                     { \"generator\": \"cells\", \"merge\": \"depth\", \"glow\": 0.4, \"tracks\": [{ \"param\": \"scale\", \"keys\": [{ \"t\": 0.0, \"v\": 0.5 }] }, { \"param\": \"stain\", \"keys\": [{ \"t\": 0.0, \"v\": 2.0 }] }],
+                     { \"generator\": \"cells\", \"merge\": \"depth\", \"glow\": 0.4, \"trail\": { \"seconds\": 2.0, \"drift_x\": 0.1 }, \"tracks\": [{ \"param\": \"scale\", \"keys\": [{ \"t\": 0.0, \"v\": 0.5 }] }, { \"param\": \"stain\", \"keys\": [{ \"t\": 0.0, \"v\": 2.0 }] }],
                        \"audio\": [{ \"param\": \"relief\", \"band\": \"mid\", \"amount\": 1.5 }, { \"param\": \"wobble\", \"band\": \"sub\", \"amount\": 0.5 }] }],
         \"tracks\": [{ \"param\": \"dark_gain\", \"keys\": [{ \"t\": 0.0, \"v\": 1.0 }] }, { \"param\": \"density\", \"keys\": [{ \"t\": 0.0, \"v\": 0.5 }] }, { \"param\": \"focus\", \"keys\": [{ \"t\": 1.0, \"v\": 0.5 }] }] } ] }"
 }
@@ -40,7 +40,7 @@ test "films survive the trip through their graph" {
 
 test "the films of the project survive it too" {
     provide { std.sys.SystemFs } {
-        for p in ["films/launch_01.json", "films/layers_01.json", "films/physarum_01.json", "films/specimen_01.json", "films/specimen_02_all6.json"] {
+        for p in ["films/launch_01.json", "films/layers_01.json", "films/physarum_01.json", "films/specimen_01.json", "films/specimen_02_all6.json", "films/trail_01.json"] {
             same_film(std.sys.Fs.read_text(p)?)?
         }
     }
@@ -50,13 +50,13 @@ test "every key of a shot belongs to a node" {
     let v = json_of(std.json.encode(pblood.shots.ShotSpec {}))?
     for k in pblood.json.keys_of(v) {
         // these become nodes and wires of their own
-        if k is "continues" | "transition" | "tracks" | "audio" | "fields" | "layers" | "names" { continue }
+        if k is "continues" | "transition" | "tracks" | "audio" | "fields" | "layers" | "names" | "trail" { continue }
         let owners: u64 = 0
         for kind in [Kind.Clock, .Generator, .Optics, .Overlay] { for p in kind.params() { if p == k { owners += 1 } } }
         assert owners == 1
     }
     for k in pblood.json.keys_of(json_of(std.json.encode(pblood.shots.LayerSpec {}))?) {
-        if k is "fields" | "tracks" | "audio" | "names" { continue }
+        if k is "fields" | "tracks" | "audio" | "names" | "trail" { continue }
         let owners: u64 = 0
         for kind in [Kind.Generator, .Merge] { for p in kind.params() { if p == k { owners += 1 } } }
         assert owners == 1
@@ -69,6 +69,9 @@ test "only what the author wrote appears, simulations get their feedback" {
     assert gen.params.len() == 2 && gen.get("density") is .None
     assert gen.one("state") == .Some("s0.gen.memory")
     assert g.nodes[g.find("s1.gen") ?? 0].one("state") is .None
+    // a trail is a feedback node too, with its settings
+    let trail = g.nodes[g.find("s1.gen2.memory") ?? 0]
+    assert trail.kind == .Feedback && trail.params.len() == 2 && trail.get("drift_x") == .Some("0.1")
     // the density track drives matter, the two others drive light
     assert g.nodes[g.find("s1.gen") ?? 0].into("signals") == ["s1.track1"]
     assert g.nodes[g.find("s1.optics") ?? 0].into("signals") == ["s1.track0", "s1.track2"]
@@ -93,9 +96,9 @@ test "cycles are refused unless a feedback node closes them" {
     assert why(from_film(rich())?) == ""
 }
 
-test "feedback is for simulations, and simulations need it" {
+test "feedback joins a generator to itself, and simulations need it" {
     assert why(edited(["{\"op\":\"disconnect\",\"from\":\"s0.gen.memory\",\"to\":\"s0.gen\",\"port\":\"state\"}", "{\"op\":\"remove\",\"id\":\"s0.gen.memory\"}"])?).contains("physarum is a simulation")
-    assert why(edited(["{\"op\":\"set\",\"id\":\"s0.gen\",\"params\":{\"generator\":\"fern\"}}"])?).contains("remembers nothing")
+    assert why(edited(["{\"op\":\"set\",\"id\":\"s0.gen.memory\",\"params\":{\"grow\":0.2}}"])?).contains("the memory of physarum has none")
     // the memory of one simulation cannot feed another
     assert why(edited(["{\"op\":\"connect\",\"from\":\"s0.gen.memory\",\"to\":\"s1.gen1\",\"port\":\"state\"}"])?).contains("does not take it back")
 }
@@ -104,7 +107,7 @@ test "nothing is dropped silently" {
     assert why(edited(["{\"op\":\"add\",\"node\":{\"id\":\"x\",\"kind\":\"field\",\"params\":{\"kind\":\"wave\"}}}"])?).contains("not connected to the output: x")
     assert why(edited(["{\"op\":\"connect\",\"from\":\"s1.clock\",\"to\":\"s1.gen1\",\"port\":\"time\"}", "{\"op\":\"connect\",\"from\":\"s0.clock\",\"to\":\"s1.gen2\",\"port\":\"time\"}"])?).contains("must share s1.clock")
     // a merge as the upper layer has no equivalent in the engine
-    let g = edited(["{\"op\":\"connect\",\"from\":\"s1.gen\",\"to\":\"s1.merge2\",\"port\":\"under\"}", "{\"op\":\"connect\",\"from\":\"s1.merge1\",\"to\":\"s1.merge2\",\"port\":\"over\"}", "{\"op\":\"remove\",\"id\":\"s1.gen2\"}", "{\"op\":\"remove\",\"id\":\"s1.merge2.track0\"}", "{\"op\":\"remove\",\"id\":\"s1.merge2.audio1\"}"])?
+    let g = edited(["{\"op\":\"connect\",\"from\":\"s1.gen\",\"to\":\"s1.merge2\",\"port\":\"under\"}", "{\"op\":\"connect\",\"from\":\"s1.merge1\",\"to\":\"s1.merge2\",\"port\":\"over\"}", "{\"op\":\"remove\",\"id\":\"s1.gen2\"}", "{\"op\":\"remove\",\"id\":\"s1.gen2.memory\"}", "{\"op\":\"remove\",\"id\":\"s1.merge2.track0\"}", "{\"op\":\"remove\",\"id\":\"s1.merge2.audio1\"}"])?
     assert why(g).contains("chain merges through 'under'")
 }
 

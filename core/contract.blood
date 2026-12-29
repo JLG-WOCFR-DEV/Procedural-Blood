@@ -312,6 +312,37 @@ pub struct OverlayInst {
     pub blur: f32
 }
 
+/// The trail one generator of a frame leaves, for one step of it: `trail_step` adds the generator's
+/// new picture to the one before, faded and moved. Steps are kept by the engine under (`key`, `step`).
+@repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
+pub struct TrailU {
+    /// Whose trail it is: 0 for shot A's generator, 1 for B's, then the extra layers.
+    pub layer: u32
+    pub key_lo: u32
+    pub key_hi: u32
+    pub step: u32
+    /// What is left of it one frame later, and how much of it shows.
+    pub keep: f32
+    pub amount: f32
+    /// Its motion from one frame to the next, around the centre of the picture: growth, radians,
+    /// then specimen units.
+    pub grow: f32
+    pub spin: f32
+    pub drift_x: f32
+    pub drift_y: f32
+    /// Camera of the step before, as the grid sees it.
+    pub was_x: f32
+    pub was_y: f32
+    pub was_zoom: f32
+    pub was_roll: f32
+    /// How much more than the picture the grid shows.
+    pub margin: f32
+    pub spare: f32
+}
+
+/// The trail's grid shows this much more than the picture, so that what drifts in has a past.
+pub const TRAIL_MARGIN: f32 = 1.125
+
 /// The unified HDR G-buffer every generator writes and the optical chain reads.
 @derive(Copy, Eq, Show)
 pub enum Plane {
@@ -337,7 +368,8 @@ pub fn metal_header() -> str {
     let s: Option<SegInst> = .None
     let d: Option<FieldInst> = .None
     let o: Option<OverlayInst> = .None
-    abi.metal_header([abi.Metal.metal_decl(f), abi.Metal.metal_decl(c), abi.Metal.metal_decl(s), abi.Metal.metal_decl(d), abi.Metal.metal_decl(o)])
+    let t: Option<TrailU> = .None
+    abi.metal_header([abi.Metal.metal_decl(f), abi.Metal.metal_decl(c), abi.Metal.metal_decl(s), abi.Metal.metal_decl(d), abi.Metal.metal_decl(o), abi.Metal.metal_decl(t)])
 }
 
 /// The same structs for `native/pb_engine.m`, so the engine never hard-codes a field offset.
@@ -347,5 +379,6 @@ pub fn native_header() -> str {
     let s: Option<SegInst> = .None
     let d: Option<FieldInst> = .None
     let o: Option<OverlayInst> = .None
-    abi.c_header("PB_CONTRACT_H", [abi.C.c_decl(f), abi.C.c_decl(c), abi.C.c_decl(s), abi.C.c_decl(d), abi.C.c_decl(o)])
+    let t: Option<TrailU> = .None
+    abi.c_header("PB_CONTRACT_H", [abi.C.c_decl(f), abi.C.c_decl(c), abi.C.c_decl(s), abi.C.c_decl(d), abi.C.c_decl(o), abi.C.c_decl(t)])
 }

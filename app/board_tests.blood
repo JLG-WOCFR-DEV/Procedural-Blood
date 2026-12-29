@@ -160,7 +160,7 @@ test "the buttons add pieces and select them" {
 }
 
 test "a button never leaves the film unfinished, whatever is selected" {
-    for what in [Piece.Layer, .Field, .Track, .Audio, .Overlay, .Transition, .Shot] {
+    for what in [Piece.Layer, .Field, .Trail, .Track, .Audio, .Overlay, .Transition, .Shot] {
         let s = opened()?
         for i in 0..s.board.net.nodes.len() {
             if s.board.net.nodes[i].kind == .Output { continue }

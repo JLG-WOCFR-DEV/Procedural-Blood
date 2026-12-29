@@ -1477,6 +1477,86 @@ kernel void gen_physarum(constant FrameU &u [[buffer(0)]],
 }
 
 // ---------------------------------------------------------------------------------------------
+// Trail of a generator: its last picture, faded and moved, under the new one. The state lives on a
+// grid of fixed height that follows the camera, `margin` wider than the picture.
+// Slice 0 is g0; slice 1 is OPD, emission, depth, surface.
+// ---------------------------------------------------------------------------------------------
+
+kernel void trail_step(constant FrameU &u [[buffer(0)]],
+                       constant TrailU &tr [[buffer(1)]],
+                       texture2d<half, access::read> g0 [[texture(0)]],
+                       texture2d<half, access::read> g1 [[texture(1)]],
+                       texture2d<half, access::read> g2 [[texture(2)]],
+                       texture2d_array<half, access::sample> prev [[texture(3)]],
+                       texture2d_array<half, access::write> next [[texture(4)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    float2 res = float2(u.width, u.height);
+    float4 L0 = float4(g0.read(gid)), m = float4(g2.read(gid));
+    float4 L1 = float4(float(g1.read(gid).w), m.z, m.x, m.w);
+    if (tr.step == 0u) { next.write(half4(L0), gid, 0); next.write(half4(L1), gid, 1); return; }
+
+    // where this point of the specimen was one frame ago, then where the camera saw it
+    float2 c = float2(u.cam_x, u.cam_y);
+    float2 q = rot(field_of(float2(gid) + 0.5, u) - c, -tr.spin) / tr.grow + c - float2(tr.drift_x, tr.drift_y);
+    float2 uv = (rot((q - float2(tr.was_x, tr.was_y)) * tr.was_zoom, -tr.was_roll) * u.height) / res + 0.5;
+    float2 in = smoothstep(0.0, 0.02, uv) * smoothstep(0.0, 0.02, 1.0 - uv);
+    float keep = tr.keep * in.x * in.y;
+    float4 P0 = float4(prev.sample(lin_clamp, uv, 0)) * keep;
+    float4 P1 = float4(prev.sample(lin_clamp, uv, 1));
+    P1.xy *= keep;
+    // the denser of the two, so that what does not move leaves nothing behind
+    float w = clamp((P0.a - L0.a) / max(P0.a, 1e-3), 0.0, 1.0);
+    next.write(half4(max(L0, P0)), gid, 0);
+    next.write(half4(half2(max(L1.xy, P1.xy)), half2(mix(L1.zw, P1.zw, w))), gid, 1);
+}
+
+kernel void trail_copy(texture2d_array<half, access::read> src [[texture(0)]],
+                       texture2d_array<half, access::write> dst [[texture(1)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    dst.write(src.read(gid, 0), gid, 0);
+    dst.write(src.read(gid, 1), gid, 1);
+}
+
+// What the trail adds to the picture it follows: nothing at all where nothing moved
+kernel void trail_excess(texture2d<half, access::read> g0 [[texture(0)]],
+                         texture2d<half, access::read> g1 [[texture(1)]],
+                         texture2d<half, access::read> g2 [[texture(2)]],
+                         texture2d_array<half, access::read> state [[texture(3)]],
+                         texture2d_array<half, access::write> out [[texture(4)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    half4 s1 = state.read(gid, 1);
+    out.write(max(state.read(gid, 0) - g0.read(gid), 0.0h), gid, 0);
+    out.write(half4(max(s1.xy - half2(g1.read(gid).w, g2.read(gid).z), 0.0h), s1.zw), gid, 1);
+}
+
+// Lays that over the full-size G-buffer of the generator, before its merge
+kernel void trail_show(constant FrameU &u [[buffer(0)]],
+                       constant TrailU &tr [[buffer(1)]],
+                       texture2d<half, access::read_write> a0 [[texture(0)]],
+                       texture2d<half, access::read_write> a1 [[texture(1)]],
+                       texture2d<half, access::read_write> a2 [[texture(2)]],
+                       texture2d_array<half, access::sample> trail [[texture(3)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= uint(u.width) || gid.y >= uint(u.height)) return;
+    float2 res = float2(trail.get_width(), trail.get_height());
+    float2 at = (float2(gid) + 0.5 - 0.5 * float2(u.width, u.height)) / (u.height * tr.margin) * res.y;
+    float2 uv = at / res + 0.5, o = 1.0 / res;
+    float4 E0 = float4(trail.sample(lin_clamp, uv, 0)) * tr.amount;
+    float4 E1 = float4(trail.sample(lin_clamp, uv, 1));
+    E1.xy *= tr.amount;
+    if (E0.a < 0.0005 && E1.x < 0.0005 && E1.y < 0.0005) return;
+    float gx = float(trail.sample(lin_clamp, uv + float2(o.x, 0.0), 1).x) - float(trail.sample(lin_clamp, uv - float2(o.x, 0.0), 1).x);
+    float gy = float(trail.sample(lin_clamp, uv + float2(0.0, o.y), 1).x) - float(trail.sample(lin_clamp, uv - float2(0.0, o.y), 1).x);
+    float3 n = normalize(float3(-float2(gx, gy) * tr.amount * 2.8 * res.y / 1080.0, 1.0));
+
+    float4 A0 = float4(a0.read(gid)), A1 = float4(a1.read(gid)), A2 = float4(a2.read(gid));
+    float w = E0.a / (A0.a + E0.a + 1e-3);
+    a0.write(half4(min(A0 + E0, max(A0, 1.0))), gid);
+    a1.write(half4(half3(normalize(mix(A1.xyz, n, w))), half(A1.w + E1.x)), gid);
+    a2.write(half4(half(mix(A2.x, E1.z, w)), half(mix(A2.y, coc_px(E1.z, u), w)), half(A2.z + E1.y), half(mix(A2.w, E1.w, w))), gid);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Extra layer of a shot: folds it into the shot's G-buffer, in place
 // ---------------------------------------------------------------------------------------------
 

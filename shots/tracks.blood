@@ -42,6 +42,9 @@ pub fn Param.parse(s: str) -> Option<Param> {
 /// them there would invalidate every checkpoint, so `decode_film` refuses it.
 pub fn Param.shapes_simulation(p: Param) -> bool { p is .Density | .Scale | .Wobble }
 
+/// True for what a trail is made of: the generator's picture on its grid. The rest only shows it.
+pub fn Param.moves_trail(p: Param) -> bool { p is .Aperture | .Focus | .Zoom | .PanX | .PanY | .Roll | .Density | .Scale | .Wobble }
+
 pub fn Param.get(p: Param, u: pblood.contract.FrameU) -> f32 {
     match p {
         .Exposure => u.exposure, .Contrast => u.contrast, .Grain => u.grain, .Vignette => u.vignette, .LutMix => u.lut_mix,
@@ -94,6 +97,9 @@ pub fn LayerParam.parse(s: str) -> Option<LayerParam> {
 
 /// True for what defines the specimen, as for `Param`: refused on a simulated layer.
 pub fn LayerParam.shapes_simulation(p: LayerParam) -> bool { p is .Density | .Scale | .Wobble }
+
+/// True for what its trail is made of, as for `Param`.
+pub fn LayerParam.moves_trail(p: LayerParam) -> bool { p is .Plane | .Density | .Scale | .Wobble }
 
 /// The values a layer has on one frame.
 @derive(Copy, Show)

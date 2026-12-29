@@ -28,6 +28,12 @@
 //   replay longer than PB_REPLAY_CHUNK steps is committed in pieces ahead of the frame, so it never
 //   holds the GPU in one long command buffer.
 
+// Trails (free feedback): a generator's last picture, faded and moved, under the new one. The state
+// is stepped once per film frame like a simulation, but every step draws the generator again, on a
+// grid of PB_TRAIL_HEIGHT lines, from inputs Blood recomposes: `pb_engine_trail_from` tells which
+// steps are missing and `pb_engine_trail_steps` runs them, ahead of the frame that shows them. Two
+// states, one per side of a transition, and up to PB_TRAIL_CKPTS checkpoints.
+
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -89,6 +95,9 @@ enum {
     PB_SIM_HEIGHT = 1080,
     PB_CKPT_SLOTS = 8,
     PB_CKPT_STRIDE = 30,
+    PB_TRAIL_SLOTS = 2,
+    PB_TRAIL_HEIGHT = 720,
+    PB_TRAIL_CKPTS = 6,
     PB_REPLAY_CHUNK = 30 // most simulation steps in one command buffer
 };
 
@@ -99,6 +108,7 @@ typedef struct {
     id<MTLComputePipelineState> sim_copy, buffer_copy;
     id<MTLComputePipelineState> phys_init, phys_clear, phys_move, phys_diffuse;
     id<MTLComputePipelineState> gbuffer_blend, layer_merge;
+    id<MTLComputePipelineState> trail_step, trail_excess, trail_show, trail_copy;
     id<MTLComputePipelineState> opd_down, opd_blur, optics;
     id<MTLComputePipelineState> dof_pre, dof_blur, dof_comp;
     id<MTLComputePipelineState> hal_down, hal_down8, hal_blur;
@@ -124,6 +134,7 @@ typedef struct {
     const CellInst *parts; size_t part_n;
     const FieldInst *fields; size_t field_n;
     const OverlayInst *overlays; size_t overlay_n;
+    const TrailU *trails; size_t trail_n;
 } PbFrame;
 
 // A live Class B simulation: `a` holds the state of (`key`, `frame`).
@@ -133,6 +144,12 @@ typedef struct {
     uint64_t used; // last engine frame that read it
     bool valid;
 } PbSimMeta;
+
+// Where a generator finds its instances, and the size it draws at.
+typedef struct {
+    __unsafe_unretained id<MTLBuffer> cells, segs;
+    uint32_t w, h;
+} PbSource;
 
 @interface PbEngine : NSObject {
 @public
@@ -169,6 +186,13 @@ typedef struct {
     id<MTLBuffer> agents[PB_SIM_SLOTS], ckpt_agents[PB_CKPT_SLOTS], deposit;
     uint64_t sim_lru_clock, sim_frame; // counts encoded frames
     int sim_slots; // live simulations allowed: two, or what the frame needs
+    // Trails, allocated by the first one. After a step, `trail_b` holds what the picture lacks of it.
+    id<MTLTexture> trail_g[4], trail_a[PB_TRAIL_SLOTS], trail_b[PB_TRAIL_SLOTS], trail_ckpt[PB_TRAIL_CKPTS];
+    PbSimMeta trail[PB_TRAIL_SLOTS];
+    PbCkptMeta trail_meta[PB_TRAIL_CKPTS];
+    uint32_t trail_w, trail_idle, trail_steps; // steps run since the last frame
+    uint64_t trail_clock;
+    NSMutableArray<id<MTLCommandBuffer>> *trail_cbs; // replays not yet accounted to a frame
 
     uint32_t width, height, ring;
     uint32_t last_disp;
@@ -251,6 +275,10 @@ static bool build_pipelines(id<MTLDevice> dev, const uint8_t *header, size_t hea
     if (!(tmp.sim_copy = make_pipe(dev, lib, @"sim_copy", err))) return false;
     if (!(tmp.gbuffer_blend = make_pipe(dev, lib, @"gbuffer_blend", err))) return false;
     if (!(tmp.layer_merge = make_pipe(dev, lib, @"layer_merge", err))) return false;
+    if (!(tmp.trail_step = make_pipe(dev, lib, @"trail_step", err))) return false;
+    if (!(tmp.trail_excess = make_pipe(dev, lib, @"trail_excess", err))) return false;
+    if (!(tmp.trail_show = make_pipe(dev, lib, @"trail_show", err))) return false;
+    if (!(tmp.trail_copy = make_pipe(dev, lib, @"trail_copy", err))) return false;
     if (!(tmp.opd_down = make_pipe(dev, lib, @"opd_down", err))) return false;
     if (!(tmp.opd_blur = make_pipe(dev, lib, @"opd_blur", err))) return false;
     if (!(tmp.optics = make_pipe(dev, lib, @"optics", err))) return false;
@@ -432,7 +460,40 @@ static void release_layer_c(PbEngine *e) {
     for (int i = 0; i < 4; i++) e->gc[i] = nil;
 }
 
+static id<MTLTexture> make_trail(PbEngine *e) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:e->trail_w height:PB_TRAIL_HEIGHT mipmapped:NO];
+    d.textureType = MTLTextureType2DArray;
+    d.arrayLength = 2;
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    d.storageMode = MTLStorageModePrivate;
+    return [e->device newTextureWithDescriptor:d];
+}
+
+static bool ensure_trail(PbEngine *e, int slot) {
+    e->trail_idle = 0;
+    MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    for (int i = 0; i < 4; i++) {
+        if (!e->trail_g[i]) e->trail_g[i] = make_tex(e->device, i == 3 ? MTLPixelFormatRG16Float : MTLPixelFormatRGBA16Float, e->trail_w, PB_TRAIL_HEIGHT, rw, MTLStorageModePrivate);
+        if (!e->trail_g[i]) return false;
+    }
+    if (!e->trail_a[slot]) {
+        e->trail_a[slot] = make_trail(e);
+        e->trail_b[slot] = make_trail(e);
+        e->trail[slot].valid = false;
+    }
+    return e->trail_a[slot] && e->trail_b[slot];
+}
+
+static void release_trails(PbEngine *e) {
+    if (!e->trail_g[0] || ++e->trail_idle < PB_B_IDLE_FRAMES) return;
+    for (int i = 0; i < 4; i++) e->trail_g[i] = nil;
+    for (int i = 0; i < PB_TRAIL_SLOTS; i++) { e->trail_a[i] = e->trail_b[i] = nil; e->trail[i].valid = false; }
+    for (int i = 0; i < PB_TRAIL_CKPTS; i++) { e->trail_ckpt[i] = nil; e->trail_meta[i].valid = false; }
+}
+
 static void invalidate_sim_cache(PbEngine *e) {
+    for (int i = 0; i < PB_TRAIL_SLOTS; i++) e->trail[i].valid = false;
+    for (int i = 0; i < PB_TRAIL_CKPTS; i++) e->trail_meta[i].valid = false;
     for (int i = 0; i < PB_SIM_SLOTS; i++) e->sim[i].valid = false;
     for (int i = 0; i < PB_CKPT_SLOTS; i++) e->ckpt_meta[i].valid = false;
 }
@@ -527,34 +588,39 @@ static double ckpt_worth(const PbCkptMeta *c, const PbCkptMeta *all, int n) {
     return c->frame > c->head ? worth * 0.2 : worth;
 }
 
-// Offers the state of (`key`, `frame`) to the cache on the way to frame `head`. When the cache is
-// full, the least useful checkpoint of all, possibly this one, is dropped.
-static void save_ckpt(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, uint64_t key, uint32_t frame, uint32_t head, bool agents) {
+// Which of the `n` places of `kept` the checkpoint `mine` takes. When all are taken, the least
+// useful checkpoint of all is dropped: -1 if that is this one, or if it is there already.
+static int ckpt_place(const PbCkptMeta *kept, int n, PbCkptMeta *mine) {
     PbCkptMeta all[PB_CKPT_SLOTS + 1];
-    memcpy(all, e->ckpt_meta, sizeof e->ckpt_meta);
-    PbCkptMeta *mine = &all[PB_CKPT_SLOTS];
-    *mine = (PbCkptMeta){ .key = key, .frame = frame, .head = head, .reach = head, .asked = e->sim_frame, .valid = true };
+    memcpy(all, kept, (size_t)n * sizeof *kept);
     int victim = -1;
-    for (int i = 0; i < PB_CKPT_SLOTS; i++) {
+    for (int i = 0; i < n; i++) {
         if (!all[i].valid) { if (victim < 0) victim = i; continue; }
-        if (all[i].key != key) continue;
-        if (all[i].frame == frame) return;
+        if (all[i].key != mine->key) continue;
+        if (all[i].frame == mine->frame) return -1;
         mine->reach = MAX(mine->reach, all[i].reach);
     }
-    if (victim < 0) {
-        double least = INFINITY;
-        for (int i = 0; i <= PB_CKPT_SLOTS; i++) {
-            double w = ckpt_worth(&all[i], all, PB_CKPT_SLOTS + 1);
-            if (w < least) { least = w; victim = i; }
-        }
-        if (victim == PB_CKPT_SLOTS) return;
+    if (victim >= 0) return victim;
+    all[n] = *mine;
+    double least = INFINITY;
+    for (int i = 0; i <= n; i++) {
+        double w = ckpt_worth(&all[i], all, n + 1);
+        if (w < least) { least = w; victim = i; }
     }
+    return victim == n ? -1 : victim;
+}
+
+// Offers the state of (`key`, `frame`) to the cache on the way to frame `head`.
+static void save_ckpt(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, uint64_t key, uint32_t frame, uint32_t head, bool agents) {
+    PbCkptMeta mine = { .key = key, .frame = frame, .head = head, .reach = head, .asked = e->sim_frame, .valid = true };
+    int victim = ckpt_place(e->ckpt_meta, PB_CKPT_SLOTS, &mine);
+    if (victim < 0) return;
     [enc setComputePipelineState:e->p.sim_copy];
     [enc setTexture:e->sim_a[slot] atIndex:0];
     [enc setTexture:e->ckpt_tex[victim] atIndex:1];
     dispatch2d(enc, e->p.sim_copy, e->sim_w, e->sim_h);
     if (agents) copy_buffer(e, enc, e->agents[slot], e->ckpt_agents[victim]);
-    e->ckpt_meta[victim] = *mine;
+    e->ckpt_meta[victim] = mine;
 }
 
 uint64_t pb_engine_create(uint64_t w, uint64_t h, const uint8_t *header, size_t header_len,
@@ -894,24 +960,60 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> __strong
 }
 
 // Encodes one shot's generator into the G-buffer `g`.
-static void encode_generator(PbEngine *e, id<MTLComputeCommandEncoder> enc, const FrameU *u, uint32_t cslot,
+static void encode_generator(PbEngine *e, id<MTLComputeCommandEncoder> enc, const FrameU *u, PbSource from,
                              const FieldInst *fields, id<MTLTexture> sim, id<MTLTexture> __strong *g) {
     id<MTLComputePipelineState> ps = e->p.gen[u->gen_kind];
     [enc setComputePipelineState:ps];
     [enc setBytes:u length:sizeof *u atIndex:0];
-    [enc setBuffer:e->cells[cslot] offset:u->cell_first * sizeof(CellInst) atIndex:1];
-    [enc setBuffer:e->segs[cslot] offset:u->seg_first * sizeof(SegInst) atIndex:2];
+    [enc setBuffer:from.cells offset:u->cell_first * sizeof(CellInst) atIndex:1];
+    [enc setBuffer:from.segs offset:u->seg_first * sizeof(SegInst) atIndex:2];
     [enc setBytes:fields + u->field_first length:PB_LAYER_FIELDS * sizeof(FieldInst) atIndex:3];
     for (int i = 0; i < 4; i++) [enc setTexture:g[i] atIndex:i];
     if (sim) [enc setTexture:sim atIndex:4];
-    if (u->gen_kind == PB_GEN_CELLS || u->gen_kind == PB_GEN_VORONOI || u->gen_kind == PB_GEN_FERN || u->gen_kind == PB_GEN_VENATION) dispatch_tiled16(enc, e->width, e->height);
-    else dispatch2d(enc, ps, e->width, e->height);
+    if (u->gen_kind == PB_GEN_CELLS || u->gen_kind == PB_GEN_VORONOI || u->gen_kind == PB_GEN_FERN || u->gen_kind == PB_GEN_VENATION) dispatch_tiled16(enc, from.w, from.h);
+    else dispatch2d(enc, ps, from.w, from.h);
+}
+
+static uint64_t trail_key(const TrailU *t) { return (uint64_t)t->key_hi << 32 | t->key_lo; }
+
+// The slot holding trail `key`, -1 if none.
+static int trail_slot(const PbEngine *e, uint64_t key) {
+    for (int i = 0; i < PB_TRAIL_SLOTS; i++) if (e->trail[i].valid && e->trail[i].key == key) return i;
+    return -1;
+}
+
+// The checkpoint from which step `target` of trail `key` is nearest, -1 if none. Never `target`
+// itself: showing a trail takes the step that led to it.
+static int trail_ckpt_before(const PbEngine *e, uint64_t key, uint32_t target) {
+    int best = -1;
+    for (int i = 0; i < PB_TRAIL_CKPTS; i++) {
+        const PbCkptMeta *c = &e->trail_meta[i];
+        if (c->valid && c->key == key && c->frame < target && (best < 0 || c->frame > e->trail_meta[best].frame)) best = i;
+    }
+    return best;
+}
+
+// Lays the trail of generator `i` over its G-buffer. False if its steps were not run.
+static bool encode_trail(PbEngine *e, id<MTLComputeCommandEncoder> enc, const PbFrame *f, size_t i, const FrameU *u, id<MTLTexture> __strong *g) {
+    for (size_t k = 0; k < f->trail_n; k++) {
+        const TrailU *t = &f->trails[k];
+        if (t->layer != i) continue;
+        int slot = trail_slot(e, trail_key(t));
+        if (slot < 0 || e->trail[slot].frame != t->step) return false;
+        [enc setComputePipelineState:e->p.trail_show];
+        [enc setBytes:u length:sizeof *u atIndex:0];
+        [enc setBytes:t length:sizeof *t atIndex:1];
+        for (int j = 0; j < 3; j++) [enc setTexture:g[j] atIndex:j];
+        [enc setTexture:e->trail_b[slot] atIndex:3];
+        dispatch2d(enc, e->p.trail_show, e->width, e->height);
+    }
+    return true;
 }
 
 static bool frame_ok(const PbFrame *f) {
     if (f->cell_n > PB_MAX_CELLS || f->seg_n > PB_MAX_SEGS || f->part_n > PB_MAX_PARTS) return false;
     if (f->field_n > PB_MAX_FIELDS || f->overlay_n > PB_MAX_OVERLAYS) return false;
-    if (f->layer_n > PB_MAX_LAYERS || f->layers_a > f->layer_n) return false;
+    if (f->layer_n > PB_MAX_LAYERS || f->layers_a > f->layer_n || f->trail_n > PB_TRAIL_SLOTS) return false;
     for (size_t i = 0; i < 2 + f->layer_n; i++) {
         const FrameU *u = i == 0 ? &f->u : i == 1 ? &f->ub : &f->layers[i - 2];
         if (u->gen_kind >= PB_GEN_COUNT || u->lut_a >= PB_MAX_LUTS || u->lut_b >= PB_MAX_LUTS) return false;
@@ -982,8 +1084,11 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     uint32_t ew = (uint32_t)e->hal_8a.width, eh = (uint32_t)e->hal_8a.height;
 
     e->pass_mask[cslot] = 0;
-    e->steps[cslot] = 0;
-    e->replays[cslot] = [NSMutableArray array];
+    e->steps[cslot] = e->trail_steps;
+    e->replays[cslot] = e->trail_cbs ?: [NSMutableArray array];
+    e->trail_steps = 0;
+    e->trail_cbs = nil;
+    if (!f->trail_n) release_trails(e);
     id<MTLCommandBuffer> cb = [e->queue commandBuffer];
 
     // Simulations first, each in its own slot: generators then share a single encoder
@@ -1012,9 +1117,12 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     }
 
     // Shot A -> g[0..3]
+    PbSource from = { e->cells[cslot], e->segs[cslot], W, H };
+    bool trails = true;
     if (see_a) {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_GEN, cslot);
-        encode_generator(e, enc, &u, cslot, fields, sims[0], e->g);
+        encode_generator(e, enc, &u, from, fields, sims[0], e->g);
+        trails &= encode_trail(e, enc, f, 0, &u, e->g);
         [enc endEncoding];
     }
 
@@ -1023,13 +1131,18 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     if (blending || layers_a) {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_BLEND, cslot);
         for (size_t i = 0; see_a && i < layers_a; i++) {
-            encode_generator(e, enc, &layers[i], cslot, fields, sims[2 + i], e->gb);
+            encode_generator(e, enc, &layers[i], from, fields, sims[2 + i], e->gb);
+            trails &= encode_trail(e, enc, f, 2 + i, &layers[i], e->gb);
             encode_merge(e, enc, &u, &layers[i], e->g, e->gb);
         }
         if (blending) {
-            if (see_b) encode_generator(e, enc, &ub, cslot, fields, sims[1], e->gb);
+            if (see_b) {
+                encode_generator(e, enc, &ub, from, fields, sims[1], e->gb);
+                trails &= encode_trail(e, enc, f, 1, &ub, e->gb);
+            }
             for (size_t i = layers_a; see_b && i < f->layer_n; i++) {
-                encode_generator(e, enc, &layers[i], cslot, fields, sims[2 + i], e->gc);
+                encode_generator(e, enc, &layers[i], from, fields, sims[2 + i], e->gc);
+                trails &= encode_trail(e, enc, f, 2 + i, &layers[i], e->gc);
                 encode_merge(e, enc, &ub, &layers[i], e->gb, e->gc);
             }
             [enc setComputePipelineState:e->p.gbuffer_blend];
@@ -1044,6 +1157,10 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
             dispatch_tiled16(enc, W, H);
         }
         [enc endEncoding];
+    }
+    if (!trails) { // simulations may have been stepped in the command buffer this drops
+        invalidate_sim_cache(e);
+        return nil;
     }
     id<MTLTexture> velocity = blending ? e->g3m : e->g[3];
     e->velocity = velocity;
@@ -1190,18 +1307,124 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     return cb;
 }
 
+// Width and height of the grid trails are drawn on, in the picture's shape whatever its size.
+uint64_t pb_engine_trail_width(uint64_t h) {
+    PbEngine *e = engine_of(h);
+    if (!e) return 0;
+    if (!e->trail_w) e->trail_w = MAX(2u, MIN((uint32_t)lround((double)PB_TRAIL_HEIGHT * e->width / e->height / 2.0) * 2u, 4096u));
+    return e->trail_w;
+}
+uint64_t pb_engine_trail_height(uint64_t h) { return engine_of(h) ? PB_TRAIL_HEIGHT : 0; }
+
+// First step to run before a frame can show step `target` of trail `key`: `target + 1` if none is.
+uint64_t pb_engine_trail_from(uint64_t h, uint64_t key, uint64_t target) {
+    PbEngine *e = engine_of(h);
+    if (!e) return 0;
+    int slot = trail_slot(e, key), best = trail_ckpt_before(e, key, (uint32_t)target);
+    uint64_t from = best >= 0 ? (uint64_t)e->trail_meta[best].frame + 1u : 0u;
+    if (slot >= 0 && e->trail[slot].frame <= target) from = MAX(from, (uint64_t)e->trail[slot].frame + 1u);
+    return from;
+}
+
+// Runs steps of one trail on the way to step `target`, in one command buffer of their own: the
+// first is what `pb_engine_trail_from` asked for, or follows the last one run. Each has a generator
+// `us[i]`, on the trail's grid, whose instances and fields start at its `*_first`.
+uint64_t pb_engine_trail_steps(uint64_t h, const FrameU *us, size_t n, const TrailU *trails, size_t trail_n, uint64_t target,
+                               const CellInst *cells, size_t cell_n, const SegInst *segs, size_t seg_n, const FieldInst *fields, size_t field_n) {
+    PbEngine *e = engine_of(h);
+    if (!e || !n || n > PB_REPLAY_CHUNK || trail_n != n || field_n > PB_LAYER_FIELDS || !pb_engine_trail_width(h)) return 0;
+    for (size_t i = 0; i < n; i++) {
+        if (us[i].gen_kind >= PB_GEN_COUNT || is_simulated(us[i].gen_kind) || trails[i].step != trails[0].step + i || trails[i].step > target) return 0;
+        if ((size_t)us[i].cell_first + us[i].cell_count > cell_n || (size_t)us[i].seg_first + us[i].seg_count > seg_n || us[i].field_first) return 0;
+    }
+    @autoreleasepool {
+        uint64_t key = trail_key(&trails[0]);
+        uint32_t first = trails[0].step;
+        int slot = trail_slot(e, key);
+        if (slot < 0) {
+            slot = 0;
+            for (int i = 1; i < PB_TRAIL_SLOTS; i++) if (!e->trail[i].valid || (e->trail[slot].valid && e->trail[i].tick < e->trail[slot].tick)) slot = i;
+        }
+        if (!ensure_trail(e, slot)) { snprintf(e->last_error, sizeof e->last_error, "out of GPU memory for a trail"); return 0; }
+        PbSimMeta *m = &e->trail[slot];
+        e->trail_clock++;
+        id<MTLCommandBuffer> cb = [e->queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (first && !(m->valid && m->key == key && m->frame + 1u == first)) {
+            int best = trail_ckpt_before(e, key, first);
+            if (best < 0 || e->trail_meta[best].frame + 1u != first) { [enc endEncoding]; return 0; }
+            [enc setComputePipelineState:e->p.trail_copy];
+            [enc setTexture:e->trail_ckpt[best] atIndex:0];
+            [enc setTexture:e->trail_a[slot] atIndex:1];
+            dispatch2d(enc, e->p.trail_copy, e->trail_w, PB_TRAIL_HEIGHT);
+        }
+        for (int i = 0; i < PB_TRAIL_CKPTS; i++) {
+            PbCkptMeta *c = &e->trail_meta[i];
+            if (!c->valid || c->key != key) continue;
+            c->head = (uint32_t)target;
+            c->asked = e->trail_clock;
+            c->reach = MAX(c->reach, (uint32_t)target);
+        }
+        // Metal wants a buffer even where a generator has no instance
+        MTLResourceOptions shared = MTLResourceStorageModeShared;
+        id<MTLBuffer> cb_cells = cell_n ? [e->device newBufferWithBytes:cells length:cell_n * sizeof *cells options:shared] : e->cells[0];
+        id<MTLBuffer> cb_segs = seg_n ? [e->device newBufferWithBytes:segs length:seg_n * sizeof *segs options:shared] : e->segs[0];
+        FieldInst fs[PB_LAYER_FIELDS] = {0};
+        if (field_n) memcpy(fs, fields, field_n * sizeof *fields);
+        PbSource from = { cb_cells, cb_segs, e->trail_w, PB_TRAIL_HEIGHT };
+        for (size_t i = 0; i < n; i++) {
+            encode_generator(e, enc, &us[i], from, fs, nil, e->trail_g);
+            [enc setComputePipelineState:e->p.trail_step];
+            [enc setBytes:&us[i] length:sizeof us[i] atIndex:0];
+            [enc setBytes:&trails[i] length:sizeof trails[i] atIndex:1];
+            for (int j = 0; j < 3; j++) [enc setTexture:e->trail_g[j] atIndex:j];
+            [enc setTexture:e->trail_a[slot] atIndex:3];
+            [enc setTexture:e->trail_b[slot] atIndex:4];
+            dispatch2d(enc, e->p.trail_step, e->trail_w, PB_TRAIL_HEIGHT);
+            id<MTLTexture> t = e->trail_a[slot];
+            e->trail_a[slot] = e->trail_b[slot];
+            e->trail_b[slot] = t;
+            uint32_t s = trails[i].step;
+            if (s % PB_CKPT_STRIDE != 0u) continue;
+            PbCkptMeta mine = { .key = key, .frame = s, .head = (uint32_t)target, .reach = (uint32_t)target, .asked = e->trail_clock, .valid = true };
+            int place = ckpt_place(e->trail_meta, PB_TRAIL_CKPTS, &mine);
+            if (place < 0) continue;
+            if (!e->trail_ckpt[place] && !(e->trail_ckpt[place] = make_trail(e))) continue;
+            [enc setComputePipelineState:e->p.trail_copy];
+            [enc setTexture:e->trail_a[slot] atIndex:0];
+            [enc setTexture:e->trail_ckpt[place] atIndex:1];
+            dispatch2d(enc, e->p.trail_copy, e->trail_w, PB_TRAIL_HEIGHT);
+            e->trail_meta[place] = mine;
+        }
+        if (first + n - 1u == target) {
+            [enc setComputePipelineState:e->p.trail_excess];
+            for (int j = 0; j < 3; j++) [enc setTexture:e->trail_g[j] atIndex:j];
+            [enc setTexture:e->trail_a[slot] atIndex:3];
+            [enc setTexture:e->trail_b[slot] atIndex:4];
+            dispatch2d(enc, e->p.trail_excess, e->trail_w, PB_TRAIL_HEIGHT);
+        }
+        [enc endEncoding];
+        [cb commit];
+        *m = (PbSimMeta){ .key = key, .tick = e->trail_clock, .frame = first + (uint32_t)n - 1u, .valid = true };
+        if (!e->trail_cbs) e->trail_cbs = [NSMutableArray array];
+        [e->trail_cbs addObject:cb];
+        e->trail_steps += (uint32_t)n;
+        return 1;
+    }
+}
+
 uint64_t pb_engine_render(uint64_t h, const FrameU *u, const FrameU *ub, const FrameU *layers, size_t layer_n, uint64_t layers_a,
                           const CellInst *cells, size_t cell_n, const SegInst *segs, size_t seg_n,
                           const CellInst *parts, size_t part_n, const FieldInst *fields, size_t field_n,
-                          const OverlayInst *overlays, size_t overlay_n) {
+                          const OverlayInst *overlays, size_t overlay_n, const TrailU *trails, size_t trail_n) {
     PbEngine *e = engine_of(h);
     if (!e || !u || !ub) return 0;
     @autoreleasepool {
-        PbFrame f = { *u, *ub, layers, layer_n, layers_a, cells, cell_n, segs, seg_n, parts, part_n, fields, field_n, overlays, overlay_n };
+        PbFrame f = { *u, *ub, layers, layer_n, layers_a, cells, cell_n, segs, seg_n, parts, part_n, fields, field_n, overlays, overlay_n, trails, trail_n };
         double t0 = now_ms();
         id<MTLCommandBuffer> cb = encode_frame(e, &f, -1);
         if (!cb) {
-            snprintf(e->last_error, sizeof e->last_error, "frame rejected: inconsistent inputs or missing LUT, noise or texture memory");
+            snprintf(e->last_error, sizeof e->last_error, "frame rejected: inconsistent inputs or missing LUT, noise, trail or texture memory");
             return 0;
         }
         [cb commit];
@@ -1218,7 +1441,7 @@ uint64_t pb_engine_render(uint64_t h, const FrameU *u, const FrameU *ub, const F
 uint64_t pb_engine_render_async(uint64_t h, const FrameU *u, const FrameU *ub, const FrameU *layers, size_t layer_n, uint64_t layers_a,
                           const CellInst *cells, size_t cell_n, const SegInst *segs, size_t seg_n,
                           const CellInst *parts, size_t part_n, const FieldInst *fields, size_t field_n,
-                          const OverlayInst *overlays, size_t overlay_n, uint64_t slot) {
+                          const OverlayInst *overlays, size_t overlay_n, const TrailU *trails, size_t trail_n, uint64_t slot) {
     PbEngine *e = engine_of(h);
     if (!e || !u || !ub || slot >= PB_READBACK_SLOTS) return 0;
     @autoreleasepool {
@@ -1226,11 +1449,11 @@ uint64_t pb_engine_render_async(uint64_t h, const FrameU *u, const FrameU *ub, c
             [e->pending_cb[slot] waitUntilCompleted];
             e->pending_cb[slot] = nil;
         }
-        PbFrame f = { *u, *ub, layers, layer_n, layers_a, cells, cell_n, segs, seg_n, parts, part_n, fields, field_n, overlays, overlay_n };
+        PbFrame f = { *u, *ub, layers, layer_n, layers_a, cells, cell_n, segs, seg_n, parts, part_n, fields, field_n, overlays, overlay_n, trails, trail_n };
         double t0 = now_ms();
         id<MTLCommandBuffer> cb = encode_frame(e, &f, (int)slot);
         if (!cb) {
-            snprintf(e->last_error, sizeof e->last_error, "frame rejected: inconsistent inputs or missing LUT, noise or texture memory");
+            snprintf(e->last_error, sizeof e->last_error, "frame rejected: inconsistent inputs or missing LUT, noise, trail or texture memory");
             return 0;
         }
         [cb commit];

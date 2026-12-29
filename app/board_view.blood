@@ -159,7 +159,7 @@ fn bench(s: State, w: f32, mut v: ui.View<Msg>) {
     v.col("bench", ui.Box { w: .Fixed { pt: w }, gap: 8.0 }) { mut v =>
         v.text("add_t", if s.board.pick.is_empty() { "Add to shot ${s.film.cursor(s.frame).shot + 1}" } else { "Add to ${s.board.pick}, or to its shot" }, head)
         v.row("add", ui.Box { gap: 5.0 }) { mut v =>
-            for p in [Piece.Layer, .Field, .Track, .Audio, .Overlay, .Transition, .Shot] { v.button("add_${p.label()}", p.label(), Msg.Make { what: p }) }
+            for p in [Piece.Layer, .Field, .Trail, .Track, .Audio, .Overlay, .Transition, .Shot] { v.button("add_${p.label()}", p.label(), Msg.Make { what: p }) }
         }
         v.text("loose_t", "Unwired nodes, to connect by hand", head)
         for half in 0u64..2 {

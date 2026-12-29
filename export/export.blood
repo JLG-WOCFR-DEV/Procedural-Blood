@@ -168,8 +168,7 @@ pub fn render_png(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
 }
 
 priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, mut rep: Report) needs { pblood.engine.Native } fails { ExportError } {
-    let inp = pblood.shots.compose(film, a, frame, e.width, e.height, pblood.shots.Overrides {})
-    if !e.render(inp) { fail ExportError { msg: "frame $frame: ${e.last_error()}" } }
+    if !e.draw(film, a, frame, pblood.shots.Overrides {}) { fail ExportError { msg: "frame $frame: ${e.last_error()}" } }
     push_timings(e, mut rep)
 }
 
@@ -396,8 +395,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
     let count = o.last + 1 - o.first
 
     // Prime slot 0 with the first frame
-    let first_inp = pblood.shots.compose(film, a, o.first, e.width, e.height, pblood.shots.Overrides {})
-    if !e.render_async(first_inp, 0) {
+    if !e.draw_async(film, a, o.first, 0) {
         child.abort()
         fail ExportError { msg: "frame ${o.first}: ${e.last_error()}" }
     }
@@ -407,8 +405,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
         let cur = i % 2
         let prev = (i - 1) % 2
         // Submit frame f on GPU while we read back and pipe frame f-1 on CPU
-        let inp = pblood.shots.compose(film, a, f, e.width, e.height, pblood.shots.Overrides {})
-        if !e.render_async(inp, cur) {
+        if !e.draw_async(film, a, f, cur) {
             child.abort()
             fail ExportError { msg: "frame $f: ${e.last_error()}" }
         }
@@ -464,8 +461,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
         while f > o.first {
             f -= 1
             m.tick()
-            let inp = pblood.shots.compose(film, a, f, e.width, e.height, pblood.shots.Overrides {})
-            if !e.render_async(inp, 0) { fail ExportError { msg: "verify, frame $f: ${e.last_error()}" } }
+            if !e.draw_async(film, a, f, 0) { fail ExportError { msg: "verify, frame $f: ${e.last_error()}" } }
             if e.readback_rgb48_wait(0, mut raw.items.slice_mut(0, frame_bytes)) != frame_bytes { fail ExportError { msg: "verify, frame $f: ${e.last_error()}" } }
             note_replay(e, mut rep)
             let hx = hex(raw)

@@ -75,8 +75,7 @@ priv fn measure(e: pblood.engine.Engine, f: pblood.shots.Film, a: pblood.shots.A
     let rep = pblood.export.Report {}
     for i in 0..FRAMES + 1 {
         let n = std.num.min(first + i, last)
-        let x = pblood.shots.compose(f, a, n, e.width, e.height, pblood.shots.Overrides {})
-        if !e.render(x) { fail pblood.export.ExportError { msg: "frame $n: ${e.last_error()}" } }
+        if !e.draw(f, a, n, pblood.shots.Overrides {}) { fail pblood.export.ExportError { msg: "frame $n: ${e.last_error()}" } }
         // the first frame may replay a simulation from its start
         if i > 0 { pblood.export.push_timings(e, mut rep) }
     }

@@ -6,6 +6,7 @@ test "uniform, cell, and segment layouts are flat and 16-byte multiples" {
     assert std.mem.size_of<SegInst>() == 32
     assert std.mem.size_of<FieldInst>() == 48
     assert std.mem.size_of<OverlayInst>() == 32
+    assert std.mem.size_of<TrailU>() == 64
 }
 
 test "transition kinds round-trip through their film.json labels" {

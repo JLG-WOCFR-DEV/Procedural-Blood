@@ -83,11 +83,36 @@ test "a loose node survives the removal of another, and a generator gets the mem
     g.prune()
     assert g.find("s1.new") is .None
     g.apply("{\"op\":\"set\",\"id\":\"s0.gen\",\"params\":{\"generator\":\"laminar\"}}")?
-    g.fit_memory("s0.gen")?
+    g.fit_memory("s0.gen", false)?
     assert film_of(g)?.shots[0].generator == .Laminar
     g.apply("{\"op\":\"set\",\"id\":\"s0.gen\",\"params\":{\"generator\":\"fern\"}}")?
-    g.fit_memory("s0.gen")?
-    assert film_of(g)?.shots[0].generator == .Fern
+    g.fit_memory("s0.gen", true)?
+    assert film_of(g)?.shots[0].generator == .Fern && film_of(g)?.shots[0].trail is .None
+}
+
+test "a trail is put on a generator, follows it and goes" {
+    let g = from_film("{ \"shots\": [{ \"seconds\": 2, \"generator\": \"vogel\" }] }")?
+    let m = g.add_trail("s0.gen")?
+    assert m == "s0.gen.memory" && film_of(g)?.shots[0].trail is .Some(_)
+    g.apply("{\"op\":\"set\",\"id\":\"s0.gen.memory\",\"params\":{\"grow\":0.3}}")?
+    let msg = ""
+    let _ = g.add_trail("s0.gen") catch { Bad { msg: x } => { msg = x; "" } }
+    assert msg.contains("already has its trail")
+    // it stays on another generator that is no simulation, and on the shot that goes on with this one
+    g.apply("{\"op\":\"set\",\"id\":\"s0.gen\",\"params\":{\"generator\":\"fern\"}}")?
+    g.fit_memory("s0.gen", false)?
+    let _ = g.add_shot(0)?
+    for s in film_of(g)?.shots { let t = s.trail ?? fail Bad { msg: "no trail" }; assert t.grow == 0.3 }
+    g.take_out("s0.gen.memory")?
+    assert film_of(g)?.shots[0].trail is .None
+    // a simulation has its own memory, without settings
+    let one = from_film("{ \"shots\": [{ \"trail\": { \"grow\": 0.3 } }] }")?
+    one.apply("{\"op\":\"set\",\"id\":\"s0.gen\",\"params\":{\"generator\":\"physarum\"}}")?
+    one.fit_memory("s0.gen", false)?
+    assert film_of(one)?.shots[0].generator == .Physarum && film_of(one)?.shots[0].trail is .None
+    let why = ""
+    let _ = one.add_trail("s0.gen") catch { Bad { msg: x } => { why = x; "" } }
+    assert why.contains("has its own memory")
 }
 
 test "wires join sockets of one type" {

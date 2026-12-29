@@ -1,0 +1,85 @@
+namespace pblood.shots
+
+/// vogel, then the same going on, then fern with a cells layer; `extra` goes in the first shot.
+priv fn film(extra: str) -> Film fails { SpecError } {
+    decode_film("{ \"fps\": 60, \"shots\": [
+      { \"generator\": \"vogel\", \"seconds\": 2, \"seed\": 5, \"zoom_to\": 1.3, \"trail\": { \"seconds\": 0.5, \"grow\": 0.2 }$extra },
+      { \"generator\": \"vogel\", \"seconds\": 2, \"seed\": 5, \"continues\": true, \"mode\": \"dic\", \"zoom_from\": 1.3, \"zoom_to\": 1.3, \"trail\": { \"seconds\": 0.5, \"grow\": 0.2 } },
+      { \"generator\": \"fern\", \"seconds\": 2, \"transition\": { \"kind\": \"dissolve\", \"seconds\": 1 }, \"layers\": [{ \"generator\": \"voronoi\" }, { \"generator\": \"cells\", \"trail\": {} }] } ] }")?
+}
+
+priv fn why(json: str) -> str {
+    let _ = decode_film(json) catch { SpecError { msg } => return msg }
+    ""
+}
+
+priv fn trails_at(f: Film, frame: u64) -> Vec<pblood.contract.TrailU> { compose(f, Assets {}, frame, 640, 360, Overrides {}).trails }
+
+test "a trail belongs to one generator that is not simulated" {
+    assert why("{ \"shots\": [{ \"trail\": {} }] }").is_empty()
+    assert why("{ \"shots\": [{ \"generator\": \"physarum\", \"trail\": {} }] }").contains("has its own memory")
+    assert why("{ \"shots\": [{ \"trail\": {}, \"layers\": [{ \"trail\": {} }] }] }").contains("only one per shot")
+    assert why("{ \"shots\": [{ \"trail\": { \"seconds\": 0 } }] }").contains("0.05..10")
+    assert why("{ \"shots\": [{ \"trail\": { \"grow\": -1 } }] }").contains("grow")
+    let f = film("")?
+    let t = decode_film(encode_film(f))?.shots[0].trail ?? Trail {}
+    assert t.seconds == 0.5 && t.grow == 0.2 && t.amount == 1.0
+    assert !encode_film(specimen_01()).contains("trail")
+}
+
+test "a trail is counted from the first frame of its shot, or from the past of its specimen" {
+    let f = film("")?
+    let a = trails_at(f, 0)
+    assert a.len() == 1 && a[0].step == 0 && a[0].layer == 0
+    assert trails_at(f, 119)[0].step == 119
+    // the next shot goes on: a second and a half behind it, a thousandth of which is left
+    assert trails_at(f, 120)[0].step == 90
+    // a transition has two, the second one on B's second layer
+    let b = trails_at(f, 250)
+    assert b.len() == 2 && b[0].layer == 0 && b[0].step == 220 && b[1].layer == 3 && b[1].step == 10
+    // once a second has passed, a hundredth is left
+    let left: f32 = 1.0
+    for _ in 0..60 { left *= a[0].keep }
+    assert (left - 0.01).abs() < 0.0001 && (a[0].grow.pow(60.0) - 1.2).abs() < 0.001
+    // the viewer can bring a simulation there, which leaves none
+    assert compose(f, Assets {}, 60, 640, 360, Overrides { generator: .Some(.Physarum) }).trails.len() == 0
+}
+
+test "what only shows a trail does not make it start over" {
+    let key = trails_at(film("")?, 60)[0].key_lo
+    for same in [", \"caption\": \"A\"", ", \"tracks\": [{ \"param\": \"exposure\", \"keys\": [{ \"t\": 0, \"v\": 1 }] }]", ", \"layers\": [{ \"generator\": \"laminar\" }]"] {
+        assert trails_at(film(same)?, 60)[0].key_lo == key
+    }
+    for other in [", \"density\": 0.5", ", \"pan_x\": 0.1", ", \"start\": 1", ", \"speed\": [{ \"at\": 0, \"rate\": 0.5 }]", ", \"tracks\": [{ \"param\": \"zoom\", \"keys\": [{ \"t\": 0, \"v\": 1 }] }]"] {
+        assert trails_at(film(other)?, 60)[0].key_lo != key
+    }
+    // sound counts where the specimen hears it
+    let deaf = film(", \"audio\": [{ \"param\": \"exposure\", \"band\": \"sub\", \"amount\": 1 }]")?
+    let hears = film(", \"audio\": [{ \"param\": \"scale\", \"band\": \"sub\", \"amount\": 1 }]")?
+    let loud = Assets { sound: pblood.sound.Features { frames: 1, levels: [1.0, 1.0, 1.0, 1.0, 1.0] } }
+    assert compose(deaf, loud, 60, 640, 360, Overrides {}).trails[0].key_lo == key
+    assert compose(hears, loud, 60, 640, 360, Overrides {}).trails[0].key_lo != trails_at(hears, 60)[0].key_lo
+}
+
+test "a step has the same inputs wherever the replay starts" {
+    let f = film("")?
+    // the shot that goes on, across its opening
+    let at = trails_at(f, 160)[0]
+    let whole = f.trail_steps(Assets {}, Overrides {}, 1, at, 60, 130, 320, 180)
+    let part = f.trail_steps(Assets {}, Overrides {}, 1, at, 101, 130, 320, 180)
+    assert whole.us.len() == 71 && part.us.len() == 30 && part.trails[0].step == 101
+    for i in 0..30 {
+        let a = whole.us[41 + i]
+        let b = part.us[i]
+        assert a.t == b.t && a.cam_x == b.cam_x && a.cam_zoom == b.cam_zoom
+        assert whole.trails[41 + i].was_x == part.trails[i].was_x && whole.trails[41 + i].was_zoom == part.trails[i].was_zoom
+    }
+    // the specimen gets older by a frame each step, before the shot as in it
+    for i in 1..71 { assert (whole.us[i].t - whole.us[i - 1].t - 1.0 / 60.0).abs() < 0.0001 }
+    assert (whole.us[30].t - 2.0).abs() < 0.0001
+    // a layer has its own instances and focal plane, on the grid of its shot
+    let l = trails_at(f, 300)[0]
+    let s = f.trail_steps(Assets {}, Overrides {}, 2, l, 58, 60, 320, 180)
+    assert s.us.len() == 3 && s.us[0].gen_kind == 0 && s.us[1].cell_first == s.us[0].cell_count && s.segs.len() == 0
+    assert s.us[2].cell_first.to_u64() + s.us[2].cell_count.to_u64() == s.cells.len()
+}

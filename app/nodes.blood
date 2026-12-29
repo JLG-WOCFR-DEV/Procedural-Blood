@@ -188,7 +188,8 @@ pub fn fallback(k: pblood.graph.Kind, key: str) -> str {
         .Audio => std.json.encode(pblood.shots.AudioSpec { param: "exposure", band: "bass", amount: 0.0 }),
         .Output => std.json.encode(pblood.shots.FilmSpec {}),
         .Soundtrack => "{\"source\":\"synth\"}",
-        .Track | .Feedback => "{}",
+        .Feedback => std.json.encode(pblood.shots.TrailSpec {}),
+        .Track => "{}",
     }
     let v: Option<std.json.Value> = try std.json.Value.parse(all)
     if v is .Some(x) { pblood.json.value(x, key) ?? "" } else { "" }
@@ -252,7 +253,10 @@ pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
         "keys" => Control.Keys { range: named_range(g.nodes[i].word("param", "")) },
         "speed" => if k == .Field { dial(-2.0, 2.0, 0.05) } else { Control.Fixed },
         "titles" | "fps" => Control.Fixed,
-        "seconds" => if k == .Transition { dial(0.1, 5.0, 0.05) } else { dial(0.5, 12.0, 0.1) },
+        "seconds" => if k == .Transition { dial(0.1, 5.0, 0.05) } else if k == .Feedback { dial(0.05, 5.0, 0.05) } else { dial(0.5, 12.0, 0.1) },
+        "drift_x" | "drift_y" => dial(-0.5, 0.5, 0.005),
+        "grow" => dial(-0.5, 1.0, 0.01),
+        "spin" => dial(-1.5, 1.5, 0.01),
         "start" => dial(0.0, 20.0, 0.1),
         "seed" => dial(0.0, 999.0, 1.0),
         "density" => dial(0.1, 1.0, 0.01),
@@ -290,6 +294,8 @@ pub fn node_knobs(g: pblood.graph.Graph, i: u64, t: f64, fps: u32) -> Vec<Knob> 
     let out: Vec<Knob> = []
     let keys = g.nodes[i].kind.params()
     let how = title_of(g.nodes[i])
+    // the memory of a simulation has nothing to set
+    if g.nodes[i].kind == .Feedback { if g.find(g.nodes[i].one("layer") ?? "") is .Some(j) { if g.nodes[j].simulated() { return out } } }
     for k in 0..keys.len() {
         // settings that only act along with another one stay out of the way until it is there
         if keys[k].starts_with("open_") && !how.ends_with(" noise") { continue }
