@@ -12,15 +12,15 @@ const VALUE_W: f32 = 52.0
 const HIST_H: f32 = 92.0
 const BLOCK_H: f32 = 24.0
 
-priv fn ink(r: u8, g: u8, b: u8, a: f32) -> ui.Color { ui.Color.srgb(r, g, b, a) }
+fn ink(r: u8, g: u8, b: u8, a: f32) -> ui.Color { ui.Color.srgb(r, g, b, a) }
 
-priv fn small(size: f32) -> ui.Font { ui.Font { size_pt: size, tabular_digits: true } }
+fn small(size: f32) -> ui.Font { ui.Font { size_pt: size, tabular_digits: true } }
 
-priv fn bar(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color) {
+fn bar(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill })
 }
 
-priv fn word(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color, size: f32) {
+fn word(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color, size: f32) {
     let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { x, y, w, h }, color, font: small(size), pin_y: .Start })
 }
 
@@ -92,14 +92,15 @@ priv fn knob(k: Knob, ix: u64, active: bool, mut v: ui.View<Msg>) {
             bar(mut v, LABEL_W + std.num.clamp(fill - 2.0, 0.0, track_w - 4.0), mid - 6.0, 4.0, 12.0, ink(226, 245, 236, 1.0))
             word(mut v, brief(k.value), LABEL_W + track_w + 8.0, 4.0, VALUE_W - 8.0, 14.0, text, 11.0)
         }
-        if k.target is .Track { p } {
+        let flip: Option<Msg> = match k.target { .Track { p } => .Some(Msg.ToggleKey { p }), .Setting { .. } => if k.mark == .Never { .None } else { .Some(Msg.NodeKey) }, _ => .None }
+        if move flip is .Some(to) {
             let st = v.style(ui.Style { color: .Some(if k.mark is .Here { ink(248, 196, 96, 1.0) } else { ink(96, 128, 118, 1.0) }), font: small(12.0), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
-            v.button_box("key", if k.mark is .Here { "◆" } else { "◇" }, .Fixed { pt: 22.0 }, .Fixed { pt: KNOB_H }, st, Msg.ToggleKey { p })
+            v.button_box("key", if k.mark is .Here { "◆" } else { "◇" }, .Fixed { pt: 22.0 }, .Fixed { pt: KNOB_H }, st, to)
         }
     }
 }
 
-priv fn knobs(s: State, ks: [Knob], mut v: ui.View<Msg>) {
+fn knobs(s: State, ks: [Knob], mut v: ui.View<Msg>) {
     v.col("knobs", ui.Box { w: .Fixed { pt: PANEL_W }, gap: 1.0 }) { mut v =>
         for i in 0..ks.len() { knob(ks[i], i, s.active == .Some(ks[i].target), mut v) }
     }

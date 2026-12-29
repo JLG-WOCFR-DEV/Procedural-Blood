@@ -168,10 +168,11 @@ test "waveform peaks and clipped shares" {
 }
 
 test "an event script is read or refused with its line" {
-    let steps = parse_replay("# a note\ndown 1.5 2\nkey z cmd shift\nwait 10\nsay\nquit\n")?
-    assert steps.len() == 5
+    let steps = parse_replay("# a note\ndown 1.5 2\nkey z cmd shift\nwait 10\nsay\nquit\nscroll 0 -12 cmd\n")?
+    assert steps.len() == 6
+    if steps[5] is .Scroll { dy, cmd, .. } { assert dy == -12.0 && cmd } else { assert false }
     assert steps[1] is .Press { code: 122, mods: 3 }
-    for wrong in ["jump 3", "key nope", "wait x", "down 1"] {
+    for wrong in ["jump 3", "key nope", "wait x", "down 1", "scroll 3"] {
         let bad = try parse_replay(wrong)
         assert bad.is_err()
     }

@@ -1,0 +1,368 @@
+/// The board: the film's graph under the hand. A finished edit becomes the film at once; a wiring
+/// that does not make a film yet is kept as a draft, while the picture shows the last film that did.
+namespace pblood.app
+
+/// What the pointer is carrying.
+@derive(Copy, Eq, Show)
+pub enum Hold {
+    Nothing
+    Pan { px: f32, py: f32, moved: bool }
+    /// A wire out of `from`; `off` when it was lifted from port `port` of `node`.
+    Wire { from: u64, off: bool, node: u64, port: u64 }
+}
+
+/// What the buttons add to a shot.
+@derive(Copy, Eq, Show)
+pub enum Piece { Layer, Field, Track, Audio, Overlay, Transition, Shot }
+
+pub fn Piece.label(p: Piece) -> str {
+    match p { .Layer => "layer", .Field => "field", .Track => "track", .Audio => "audio", .Overlay => "overlay", .Transition => "transition", .Shot => "shot" }
+}
+
+pub struct Board {
+    pub net: pblood.graph.Graph = pblood.graph.Graph { nodes: [] }
+    /// True while `net` is not a film.
+    pub draft: bool = false
+    /// The graphs before each step of the draft, the first one being the film's.
+    pub past: Vec<pblood.graph.Graph> = []
+    /// What the draft lacks.
+    pub why: str = ""
+    /// Id of the selected node, "" when there is none.
+    pub pick: str = ""
+    pub lens: Lens = Lens {}
+    /// The lens in use when the pointer went down.
+    pub seen: Lens = Lens {}
+    pub hold: Hold = .Nothing
+    /// The pointer, on the board.
+    pub hand: (f32, f32) = origin()
+}
+
+priv fn origin() -> (f32, f32) { (0.0, 0.0) }
+
+pub fn Board.picked(b: Board) -> Option<u64> { b.net.find(b.pick) }
+
+fn on_board(s: State) -> bool { s.tab == BOARD_TAB }
+
+/// Takes the graph from the film, dropping any draft.
+fn show_net(mut s: State) {
+    if !on_board(s) { return }
+    let g = pblood.graph.from_film(s.doc.text) catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
+    s.board.net = g
+    s.board.draft = false
+    s.board.past = []
+    s.board.why = ""
+    s.board.hold = .Nothing
+    if s.board.picked() is .None { s.board.pick = "" }
+}
+
+priv fn choose_node(mut s: State, id: str) {
+    if s.board.pick != id { s.active = .None }
+    s.board.pick = id.clone()
+}
+
+/// Makes `g` the film, or a draft if it is not one yet. A setting is never worth a draft: when
+/// `whole`, a refused graph changes nothing.
+priv fn settle(mut s: State, g: pblood.graph.Graph, whole: bool, by: Option<Target>, slow: bool, now: u64) {
+    let shot = s.film.cursor(s.frame).shot
+    let text = g.to_film() catch { pblood.graph.Bad { msg } => {
+        if (whole && !s.board.draft) || msg.starts_with("cycle") { s.status = msg; return }
+        s.board.past.push(s.board.net.clone())
+        s.board.net = g.clone()
+        s.board.draft = true
+        s.board.why = msg
+        s.status = ""
+        return
+    } }
+    let pick = s.board.pick.clone()
+    // a setting keeps every name, and is turned many times a second
+    let named = whole && by is .Some(_)
+    s.doc.put(text, by, shot, now)
+    s.status = ""
+    s.leaving = false
+    adopt(mut s, if slow { SETTLE_NS } else { 0 }, now)
+    // the film names the nodes: stay on the same one
+    if !named && !pick.is_empty() { s.board.pick = g.twin(pick, s.board.net) ?? "" }
+    if s.active is .Some(t) { if t is .Setting { key, .. } { s.active = if s.board.picked() is .Some(i) { .Some(Target.Setting { node: i.to_u32(), key }) } else { .None } } }
+    stay(mut s, shot)
+    let jumps = s.film.seams()
+    if jumps.len() > 0 && by is .None { s.status = jumps[0].clone() }
+}
+
+/// Brings the playhead into shot `k`, past its transition.
+priv fn visit(mut s: State, k: u64) {
+    if s.film.cursor(s.frame).shot == k || k >= s.film.shots.len() { return }
+    let lead = if s.film.shots[k].transition.kind == .Cut { 0.0 } else { s.film.shots[k].transition.seconds }
+    let first = (s.film.starts()[k] * s.fps.to_f64()).round().to_u64()
+    let n = s.film.clock().frames_for(s.film.shots[k].seconds)
+    s.frame = std.num.min(first + std.num.min(s.film.clock().frames_for(lead), n - 1), s.total - 1)
+    s.playing = false
+    s.dirty = true
+}
+
+/// The shot the selected node belongs to, else the one under the playhead.
+priv fn shot_at_hand(s: State) -> u64 {
+    if s.board.picked() is .Some(i) { if s.board.net.shots_of()[i] is .Some(k) { return k } }
+    s.film.cursor(s.frame).shot
+}
+
+pub fn grab(mut s: State, px: f32, py: f32, w: f32, h: f32) {
+    let sheet = lay_out(s.board.net)
+    let shot = s.film.cursor(s.frame).shot
+    s.board.seen = s.board.lens.on(sheet, shot, w, h)
+    s.board.hand = s.board.seen.to_board(px, py)
+    match touch(s.board.net, sheet, s.board.hand.0, s.board.hand.1) {
+        .Nothing => { s.board.hold = Hold.Pan { px, py, moved: false } },
+        .Body { node } => {
+            choose_node(mut s, s.board.net.nodes[node].id.clone())
+            if s.board.net.shots_of()[node] is .Some(k) { visit(mut s, k) }
+        },
+        .Plug { node } => { s.board.hold = Hold.Wire { from: node, off: false, node: 0, port: 0 } },
+        .Socket { node, port } => {
+            let ports = s.board.net.nodes[node].kind.ports()
+            let from = s.board.net.nodes[node].into(ports[port].name)
+            choose_node(mut s, s.board.net.nodes[node].id.clone())
+            if from.len() == 0 { return }
+            if s.board.net.find(from[from.len() - 1]) is .Some(i) { s.board.hold = Hold.Wire { from: i, off: true, node, port } }
+        },
+    }
+}
+
+pub fn haul(mut s: State, px: f32, py: f32) {
+    if s.board.hold is .Pan { px: x0, py: y0, moved } {
+        let dx = px - x0
+        let dy = py - y0
+        if !moved && dx.abs() + dy.abs() < 3.0 { return }
+        s.board.hold = Hold.Pan { px: x0, py: y0, moved: true }
+        s.board.lens = Lens { x: s.board.seen.x - dx / s.board.seen.z, y: s.board.seen.y - dy / s.board.seen.z, z: s.board.seen.z }
+        return
+    }
+    s.board.hand = s.board.seen.to_board(px, py)
+}
+
+pub fn drop_it(mut s: State, now: u64) {
+    let hold = s.board.hold
+    s.board.hold = .Nothing
+    if hold is .Pan { moved, .. } { if !moved { choose_node(mut s, "") }; return }
+    let .Wire { from, off, node, port } = hold else { return }
+    let sheet = lay_out(s.board.net)
+    let there = touch(s.board.net, sheet, s.board.hand.0, s.board.hand.1)
+    if off && there == (Touch.Socket { node, port }) { return }
+    let g = s.board.net.clone()
+    let id = g.nodes[from].id.clone()
+    let gives = g.nodes[from].kind.gives() ?? return
+    if off {
+        let was = g.nodes[node].kind.ports()[port].name.clone()
+        g.apply("{\"op\":\"disconnect\",\"from\":${std.json.encode(id)},\"to\":${std.json.encode(g.nodes[node].id)},\"port\":\"$was\"}") catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
+    }
+    let end: Option<(u64, str)> = match there {
+        .Socket { node: n, port: p } => .Some((n, g.nodes[n].kind.ports()[p].name.clone())),
+        .Body { node: n } => if g.nodes[n].socket_for(gives) is .Some(p) { .Some((n, p)) } else {
+            s.status = "${g.nodes[n].id} takes no ${gives.label()}"
+            return
+        },
+        _ => .None,
+    }
+    if end is .Some((n, p)) {
+        let to = g.nodes[n].id.clone()
+        g.join(id, to, p) catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
+        choose_node(mut s, to)
+    } else if !off { s.status = "drop the wire on a node that takes a ${gives.label()}"; return }
+    settle(mut s, g, false, .None, true, now)
+}
+
+/// Scrolls the board, or zooms around the pointer.
+pub fn wheel(mut s: State, px: f32, py: f32, dx: f32, dy: f32, zoom: bool, w: f32, h: f32) {
+    let l = s.board.lens.on(lay_out(s.board.net), s.film.cursor(s.frame).shot, w, h)
+    s.board.lens = if zoom { l.zoomed((-dy * 0.004).exp(), px, py) } else { Lens { x: l.x + dx / l.z, y: l.y + dy / l.z, z: l.z } }
+}
+
+/// True when a change to node `i` makes a simulation start over or the soundtrack be scored again.
+priv fn costly(g: pblood.graph.Graph, i: u64) -> bool { g.nodes[i].simulated() || g.nodes[i].kind is .Clock | .Transition }
+
+/// Rewrites setting `key` of the selected node; none restores its default.
+priv fn write_setting(mut s: State, i: u64, key: str, json: Option<str>, by: Option<Target>, now: u64) {
+    let g = s.board.net.clone()
+    g.nodes[i].put(key, json)
+    let slow = costly(s.board.net, i) || key == "generator" || key is "caption" | "lut" | "source"
+    if key == "generator" {
+        let id = g.nodes[i].id.clone()
+        g.fit_memory(id) catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
+    }
+    settle(mut s, g, true, by, slow, now)
+}
+
+/// Seconds into the shot under the playhead.
+priv fn here(s: State) -> f64 { s.film.cursor(s.frame).local_t }
+
+priv fn key_name(s: State, i: u64, key: u32) -> str {
+    let all = s.board.net.nodes[i].kind.params()
+    if key.to_u64() < all.len() { all[key.to_u64()].clone() } else { "" }
+}
+
+pub fn turn_setting(mut s: State, node: u32, key: u32, v: f32, now: u64) {
+    let i = node.to_u64()
+    if i >= s.board.net.nodes.len() { return }
+    let name = key_name(s, i, key)
+    s.active = .Some(Target.Setting { node, key })
+    if name == "keys" && s.playing { s.playing = false }
+    write_setting(mut s, i, name, .Some(dial_json(s.board.net, i, name, v, here(s), s.fps)), .Some(Target.Setting { node, key }), now)
+}
+
+/// The value a parameter has when nothing drives it.
+priv fn natural(name: str, mode: pblood.contract.Mode) -> f32 {
+    if pblood.shots.LayerParam.parse(name) is .Some(_) { return std.num.parse_f32(fallback(.Merge, name)) ?? 0.0 }
+    let u = pblood.shots.blank_frame()
+    pblood.optics.Look.for_mode(mode).write(mut u)
+    if pblood.shots.Param.parse(name) is .Some(p) { p.get(u) } else { 0.0 }
+}
+
+priv fn constant(name: str, s: State) -> str {
+    "[{\"t\":0,\"v\":${dec(natural(name, s.film.shots[s.film.cursor(s.frame).shot].mode).to_f64())}}]"
+}
+
+pub fn reset_setting(mut s: State, node: u32, key: u32, now: u64) {
+    let i = node.to_u64()
+    if i >= s.board.net.nodes.len() { return }
+    let name = key_name(s, i, key)
+    let json: Option<str> = if name == "keys" { .Some(constant(s.board.net.nodes[i].word("param", ""), s)) } else { .None }
+    write_setting(mut s, i, name, json, .None, now)
+}
+
+/// Goes to the next, or the previous, word of a choice.
+pub fn choose(mut s: State, key: u32, d: i32, now: u64) {
+    let i = s.board.picked() ?? return
+    let name = key_name(s, i, key)
+    let .Choice { of } = control(s.board.net, i, name) else { return }
+    if of.len() == 0 { return }
+    let now_is = unquoted(current(s.board.net.nodes[i], name))
+    let at: u64 = if d < 0 { 0 } else { of.len() - 1 }
+    for k in 0..of.len() { if of[k] == now_is { at = k } }
+    let next = of[if d < 0 { (at + of.len() - 1) % of.len() } else { (at + 1) % of.len() }].clone()
+    let json = if next == "true" || next == "false" { next.clone() } else { std.json.encode(next) }
+    if name == "param" && s.board.net.nodes[i].kind == .Track {
+        // the values of one parameter mean nothing to another
+        let g = s.board.net.clone()
+        g.nodes[i].put("param", .Some(json))
+        g.nodes[i].put("keys", .Some(constant(next, s)))
+        settle(mut s, g, true, .None, false, now)
+        return
+    }
+    write_setting(mut s, i, name, .Some(json), .None, now)
+}
+
+pub fn write_words(mut s: State, key: u32, text: str, now: u64) {
+    let i = s.board.picked() ?? return
+    let name = key_name(s, i, key)
+    let json: Option<str> = if text.is_empty() { .None } else { .Some(std.json.encode(text)) }
+    write_setting(mut s, i, name, json, .Some(Target.Setting { node: i.to_u32(), key }), now)
+}
+
+/// Adds or removes a keyframe of the selected track at the playhead.
+pub fn flip_node_key(mut s: State, now: u64) {
+    let i = s.board.picked() ?? return
+    let l: Option<Vec<pblood.shots.Key>> = try pblood.shots.decode_keys(s.board.net.nodes[i].get("keys") ?? "[]")
+    let .Some(keys) = l else { return }
+    s.playing = false
+    let t = here(s)
+    write_setting(mut s, i, "keys", .Some(keys_json(flip_key(keys, t, pblood.shots.keys_at(keys, t), s.fps))), .None, now)
+}
+
+priv fn param(key: str, json: str) -> pblood.graph.Param { pblood.graph.Param { key: key.clone(), json: json.clone() } }
+
+/// The first parameter `on` could animate that nothing drives yet.
+priv fn free_param(g: pblood.graph.Graph, on: u64) -> str {
+    let names: Vec<str> = []
+    if g.nodes[on].kind == .Merge { for p in pblood.shots.LayerParam.all() { names.push(p.label()) } }
+    else { for p in pblood.shots.Param.all() { if p.shapes_simulation() == (g.nodes[on].kind == .Generator) { names.push(p.label()) } } }
+    for n in names {
+        let taken = false
+        for f in g.nodes[on].into("signals") { if g.find(f) is .Some(j) { if g.nodes[j].word("param", "") == n { taken = true } } }
+        if !taken { return n.clone() }
+    }
+    names[0].clone()
+}
+
+/// Adds a piece to the shot at hand, on the selected node when it can take it.
+pub fn make(mut s: State, what: Piece, now: u64) {
+    let g = s.board.net.clone()
+    let k = shot_at_hand(s)
+    let made = ""
+    let done = try {
+        let at = g.eye(k)?
+        let on = if s.board.picked() is .Some(i) { i } else { at }
+        let kind = g.nodes[on].kind
+        match what {
+            .Layer => { let top = g.nodes[at].one("layer") ?? ""; let id = if kind is .Generator | .Merge { g.nodes[on].id.clone() } else { top }; let m = g.add_layer(id)?; if g.find(m) is .Some(j) { made = g.nodes[j].one("over") ?? m } },
+            .Field => {
+                let i = on
+                if kind != .Generator { i = g.source(g.nodes[at], "layer")?; while g.nodes[i].kind == .Merge { i = g.source(g.nodes[i], "under")? } }
+                made = g.add_field(g.nodes[i].id.clone())?
+            },
+            .Track => {
+                // an added layer moves through the merge that holds it
+                let i = if kind is .Merge || (on == g.ground(k)? && !g.nodes[on].simulated()) { on } else { g.merge_over(g.nodes[on].id) ?? at }
+                let name = free_param(g, i)
+                made = g.add_signal(g.nodes[i].id.clone(), .Track, [param("param", std.json.encode(name)), param("keys", constant(name, s))])?
+            },
+            .Audio => {
+                let i = if on == g.ground(k)? && !g.nodes[on].simulated() { on } else { at }
+                let name = if g.nodes[i].kind == .Generator { "scale" } else { "exposure" }
+                made = g.add_signal(g.nodes[i].id.clone(), .Audio, [param("param", std.json.encode(name)), param("band", "\"bass\""), param("amount", "0.2")])?
+            },
+            .Overlay => { made = g.add_overlay(k)? },
+            .Transition => { made = g.add_transition(k)? },
+            .Shot => { made = g.add_shot(k)? },
+        }
+    }
+    if done is .Err(pblood.graph.Bad { msg }) { s.status = msg; return }
+    let was = s.board.pick.clone()
+    choose_node(mut s, made)
+    // a button never leaves a film unfinished
+    settle(mut s, g, true, .None, true, now)
+    if s.board.picked() is .None { s.board.pick = was }
+    if what == .Shot && !s.board.draft { visit(mut s, k + 1) }
+}
+
+/// Puts an unwired node on the board.
+pub fn add_loose(mut s: State, kind: pblood.graph.Kind, now: u64) {
+    let g = s.board.net.clone()
+    let id = g.fresh("s${shot_at_hand(s)}.new_${kind.label()}")
+    let n = pblood.graph.Node { id: id.clone(), kind }
+    match kind {
+        .Field => { n.params.push(param("kind", "\"radial\"")) },
+        .Track => { n.params.push(param("param", "\"exposure\"")); n.params.push(param("keys", constant("exposure", s))) },
+        .Audio => { for (key, json) in [("param", "\"exposure\""), ("band", "\"bass\""), ("amount", "0.2")] { n.params.push(param(key, json)) } },
+        .Transition => { n.params.push(param("kind", "\"dissolve\"")) },
+        _ => {},
+    }
+    g.nodes.push(n)
+    choose_node(mut s, id)
+    settle(mut s, g, false, .None, true, now)
+}
+
+pub fn cut_out(mut s: State, now: u64) {
+    if s.board.pick.is_empty() { s.status = "select a node first"; return }
+    let g = s.board.net.clone()
+    g.take_out(s.board.pick) catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
+    choose_node(mut s, "")
+    settle(mut s, g, true, .None, true, now)
+}
+
+/// Removes what is not wired to the output.
+pub fn sweep(mut s: State, now: u64) {
+    let g = s.board.net.clone()
+    g.prune()
+    settle(mut s, g, false, .None, true, now)
+}
+
+/// One step back in the draft; false when there is none.
+pub fn undo_draft(mut s: State) -> bool {
+    if !on_board(s) || !s.board.draft { return false }
+    s.board.net = s.board.past.pop() ?? return false
+    s.board.draft = s.board.past.len() > 0
+    s.board.why = ""
+    if s.board.draft { let r = try s.board.net.to_film(); if r is .Err(pblood.graph.Bad { msg }) { s.board.why = msg } }
+    if s.board.picked() is .None { s.board.pick = "" }
+    s.active = .None
+    true
+}

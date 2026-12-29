@@ -227,7 +227,16 @@ le studio en M6.
     par plan dans le rapport d'export.
   - **Reste ouvert** : choisir l'endroit où s'ouvre une membrane, durée et fondu des légendes, un aperçu animé, écouter le son,
     une estimation de la durée d'un export.
-- [ ] **Éditeur visuel** du graphe, seulement une fois le format éprouvé par le MCP.
+- [x] **Éditeur visuel** du graphe : onglet `graph` du studio (touche N), une bande par plan sous l'image en direct.
+  - Tirer un fil, le débrancher, régler un nœud, le retirer ; ajouter d'un bouton une couche, un champ, une piste, un pilotage par
+    le son, une légende, une transition ou un plan qui prolonge le précédent.
+  - **Toujours un film** : un montage valide s'applique aussitôt et s'annule comme un réglage. Un câblage incomplet reste un brouillon,
+    avec ce qui lui manque ; l'image montre le dernier film complet, et `⌘S` n'écrit jamais un brouillon.
+  - Vérifié par 22 tests, dont un qui essaie chaque bouton sur chaque nœud, et par des scripts de souris, molette et clavier joués sans fenêtre.
+    `pblood golden` : 36 images sur 36 identiques.
+  - Lecture non ralentie par le graphe affiché (mesure sur machine chargée, à reprendre au calme).
+  - **Limites** : les cartes sont placées automatiquement ; `titles` et `speed` se modifient dans le fichier ; les noms de nœuds sont
+    renumérotés à chaque modification, et le JSON est réécrit dans son ordre canonique.
 
 ---
 

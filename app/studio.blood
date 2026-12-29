@@ -26,6 +26,8 @@ pub fn Field.label(f: Field) -> str {
 pub enum Target {
     Plain { f: Field }
     Track { p: pblood.shots.Param }
+    /// Setting `key` of node `node` of the board's graph.
+    Setting { node: u32, key: u32 }
 }
 
 /// Whether a knob can hold keyframes, and whether one sits under the playhead.
@@ -69,7 +71,7 @@ priv fn field_range(f: Field, s: pblood.shots.Shot) -> Range {
     }
 }
 
-priv fn param_range(p: pblood.shots.Param) -> Range {
+fn param_range(p: pblood.shots.Param) -> Range {
     match p {
         .Exposure => Range { lo: -3.0, hi: 3.0, step: 0.02 },
         .Contrast => Range { lo: 0.5, hi: 1.8, step: 0.01 },
@@ -104,8 +106,8 @@ priv fn track_of(s: pblood.shots.Shot, p: pblood.shots.Param) -> Option<u64> {
 }
 
 /// The keyframe within half a frame of `t`.
-priv fn key_at(tr: pblood.shots.Track, t: f64, fps: u32) -> Option<u64> {
-    for i in 0..tr.keys.len() { if (tr.keys[i].t - t).abs() * fps.to_f64() < 0.5 { return .Some(i) } }
+fn key_at(keys: [pblood.shots.Key], t: f64, fps: u32) -> Option<u64> {
+    for i in 0..keys.len() { if (keys[i].t - t).abs() * fps.to_f64() < 0.5 { return .Some(i) } }
     .None
 }
 
@@ -113,7 +115,7 @@ priv fn track_knob(s: pblood.shots.Shot, p: pblood.shots.Param, t: f64, fps: u32
     let k = Knob { target: Target.Track { p }, label: p.label(), value: 0.0, range: param_range(p), mark: .Constant }
     if track_of(s, p) is .Some(i) {
         k.value = s.tracks[i].at(t)
-        if s.tracks[i].keys.len() > 1 { k.mark = if key_at(s.tracks[i], t, fps) is .Some(_) { .Here } else { .Between } }
+        if s.tracks[i].keys.len() > 1 { k.mark = if key_at(s.tracks[i].keys, t, fps) is .Some(_) { .Here } else { .Between } }
     } else {
         let u = pblood.shots.blank_frame()
         pblood.optics.Look.for_mode(s.mode).write(mut u)
@@ -190,7 +192,7 @@ pub fn dec(v: f64) -> str {
     if s == "-0" { "0" } else { s }
 }
 
-priv fn keys_json(keys: [pblood.shots.Key]) -> str {
+fn keys_json(keys: [pblood.shots.Key]) -> str {
     let s = "["
     for i in 0..keys.len() {
         if i > 0 { s.push(",") }
@@ -203,12 +205,12 @@ priv fn keys_json(keys: [pblood.shots.Key]) -> str {
 }
 
 /// Copies `keys` with the one at `t` set to `v`, inserting it in time order if needed.
-priv fn with_key(tr: pblood.shots.Track, t: f64, v: f32, fps: u32) -> Vec<pblood.shots.Key> {
+fn with_key(keys: [pblood.shots.Key], t: f64, v: f32, fps: u32) -> Vec<pblood.shots.Key> {
     let out: Vec<pblood.shots.Key> = []
-    let here = key_at(tr, t, fps)
+    let here = key_at(keys, t, fps)
     let placed = here is .Some(_)
-    for i in 0..tr.keys.len() {
-        let k = tr.keys[i]
+    for i in 0..keys.len() {
+        let k = keys[i]
         if !placed && t < k.t { out.push(pblood.shots.Key { t, v }); placed = true }
         out.push(if here == .Some(i) { pblood.shots.Key { v, ..k } } else { k })
     }
@@ -227,26 +229,30 @@ pub fn turn_edit(film: pblood.shots.Film, i: u64, t: f64, target: Target, v: f32
         .Track { p } => {
             let keys: Vec<pblood.shots.Key> = [pblood.shots.Key { t: 0.0, v }]
             if track_of(film.shots[i], p) is .Some(k) {
-                keys = if film.shots[i].tracks[k].keys.len() > 1 { with_key(film.shots[i].tracks[k], t, v, film.fps) }
+                keys = if film.shots[i].tracks[k].keys.len() > 1 { with_key(film.shots[i].tracks[k].keys, t, v, film.fps) }
                     else { [pblood.shots.Key { v, ..film.shots[i].tracks[k].keys[0] }] }
             }
             pblood.agent.Edit.Keys { param: p.label(), json: keys_json(keys) }
         },
+        // the board edits its graph (`turn_setting`)
+        .Setting { .. } => pblood.agent.Edit.Patch { json: "{}" },
     }
+}
+
+/// `keys` without the one at `t`, or with one more there, on the curve. The last key stays: it is
+/// the constant.
+fn flip_key(keys: [pblood.shots.Key], t: f64, now: f32, fps: u32) -> Vec<pblood.shots.Key> {
+    let here = key_at(keys, t, fps)
+    if here is .None || keys.len() < 2 { return with_key(keys, t, now, fps) }
+    let out: Vec<pblood.shots.Key> = []
+    for j in 0..keys.len() { if here != .Some(j) { out.push(keys[j]) } }
+    out
 }
 
 /// Adds a key at `t` with the current value, or removes the one that is there.
 pub fn key_edit(film: pblood.shots.Film, i: u64, t: f64, p: pblood.shots.Param) -> pblood.agent.Edit {
     let now = track_knob(film.shots[i], p, t, film.fps).value
-    let keys: Vec<pblood.shots.Key> = [pblood.shots.Key { t, v: now }]
-    if track_of(film.shots[i], p) is .Some(k) {
-        let tr = film.shots[i].tracks[k]
-        let here = key_at(tr, t, film.fps)
-        if here is .Some(at) && tr.keys.len() > 1 {
-            keys = []
-            for j in 0..tr.keys.len() { if j != at { keys.push(tr.keys[j]) } }
-        } else { keys = with_key(tr, t, now, film.fps) }
-    }
+    let keys: Vec<pblood.shots.Key> = if track_of(film.shots[i], p) is .Some(k) { flip_key(film.shots[i].tracks[k].keys, t, now, film.fps) } else { [pblood.shots.Key { t, v: now }] }
     pblood.agent.Edit.Keys { param: p.label(), json: keys_json(keys) }
 }
 
@@ -258,6 +264,7 @@ pub fn reset_edit(target: Target) -> pblood.agent.Edit {
             if f is .TransSeconds | .TransSoft { pblood.agent.Edit.Nested { key: "transition", json } } else { pblood.agent.Edit.Patch { json } }
         },
         .Track { p } => pblood.agent.Edit.Keys { param: p.label(), json: "[]" },
+        .Setting { .. } => pblood.agent.Edit.Patch { json: "{}" },
     }
 }
 
@@ -270,7 +277,7 @@ pub fn heavy(film: pblood.shots.Film, i: u64, target: Target) -> bool {
             .Seed | .Density | .Scale | .Wobble | .Flow => film.shots[i].generator.simulated(),
             _ => false,
         },
-        .Track { .. } => false,
+        .Track { .. } | .Setting { .. } => false,
     }
 }
 

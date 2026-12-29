@@ -1,6 +1,7 @@
 /// Replays pointer and key events into the studio's own window, so the whole path from a press to
 /// the picture and the file can be tested without anyone's mouse. One step per line:
 ///   down X Y | move X Y | up X Y      pointer, in points from the window's top left corner
+///   scroll DX DY [cmd]               the wheel where the pointer last went; down and right are positive
 ///   key NAME [cmd|shift]              a character, or esc, space, backspace, up, down, left, right
 ///   wait MS                           let the studio run
 ///   say                               print its state on stderr
@@ -10,6 +11,7 @@ namespace pblood.app
 
 pub enum Step {
     Pointer { kind: u32, x: f32, y: f32 }
+    Scroll { dx: f32, dy: f32, cmd: bool }
     Press { code: u32, mods: u32 }
     Wait { ms: u64 }
     Say
@@ -45,6 +47,7 @@ pub fn parse_replay(text: str) -> Vec<Step> fails { BadReplay } {
         let w = line.split(" ")
         let kind: u32 = if w[0] == "down" { ui.engine.EV_DOWN } else if w[0] == "move" { ui.engine.EV_MOVE } else if w[0] == "up" { ui.engine.EV_UP } else { 0 }
         if kind != 0 && w.len() == 3 { out.push(Step.Pointer { kind, x: coord(w[1], line)?, y: coord(w[2], line)? }) }
+        else if w[0] == "scroll" && w.len() >= 3 { out.push(Step.Scroll { dx: coord(w[1], line)?, dy: coord(w[2], line)?, cmd: line.ends_with(" cmd") }) }
         else if w[0] == "key" && w.len() >= 2 {
             let code = key_code(w[1]) ?? fail BadReplay { msg: "unknown key in '$line'" }
             let mods: u32 = 0

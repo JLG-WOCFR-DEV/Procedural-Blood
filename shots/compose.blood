@@ -120,19 +120,22 @@ priv fn Shot.frame_up(s: Shot, mut u: pblood.contract.FrameU, t: f64) {
     u.focus = s.focus_at(t)
 }
 
+/// Camera and focal plane of `shot` at local time `t`, keyframes included; the rest is blank.
+pub fn Film.framing(f: Film, shot: u64, t: f64) -> pblood.contract.FrameU {
+    let u = blank_frame()
+    f.shots[shot].frame_up(mut u, t)
+    for tr in f.shots[shot].tracks { tr.param.set(mut u, tr.at(t)) }
+    u
+}
+
 /// What breaks the continuity of the shots that go on with the previous one's specimens: another
 /// specimen, or a framing that jumps at the cut. One line per shot concerned.
 pub fn Film.seams(f: Film) -> Vec<str> {
     let out: Vec<str> = []
     for i in 1..f.shots.len() {
         if !f.shots[i].continues { continue }
-        let a = blank_frame()
-        let b = blank_frame()
-        let end = f.shots[i - 1].seconds
-        f.shots[i - 1].frame_up(mut a, end)
-        f.shots[i].frame_up(mut b, 0.0)
-        for tr in f.shots[i - 1].tracks { tr.param.set(mut a, tr.at(end)) }
-        for tr in f.shots[i].tracks { tr.param.set(mut b, tr.at(0.0)) }
+        let a = f.framing(i - 1, f.shots[i - 1].seconds)
+        let b = f.framing(i, 0.0)
         let jumps = ""
         for p in [Param.Zoom, .PanX, .PanY, .Roll, .Focus] {
             if (p.get(a) - p.get(b)).abs() > 0.004 { jumps.push(" ${p.label()} ${pblood.stats.f2(p.get(a))} -> ${pblood.stats.f2(p.get(b))}") }

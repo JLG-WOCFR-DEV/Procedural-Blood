@@ -18,13 +18,18 @@
 ///   R              reload shader + film + LUT from disk
 ///   H              show / hide the panel
 ///   S              snapshot (PNG16)
+///   N              graph: the film as nodes and wires (see board.blood)
+///   X              graph: remove the selected node
+///   - / =          graph: zoom out / in, Shift+= back to following the playhead
 ///   Esc            quit
 namespace pblood.app
 
 pub const SLOT: u32 = 1
 pub const SHADER_PATH: str = "shaders/pblood.metal"
 
-@derive(Copy, Eq)
+/// The tab that shows the graph instead of the full picture.
+pub const BOARD_TAB: u32 = 3
+
 pub enum Msg {
     Play
     Step { n: i64 }
@@ -58,6 +63,23 @@ pub enum Msg {
     NextGen
     SetMode { m: u32 }
     NextTransition
+    /// Opens the graph, or goes back to the shot.
+    Graph
+    Grab { px: f32, py: f32, w: f32, h: f32 }
+    Haul { px: f32, py: f32 }
+    Drop
+    LetGo
+    Wheel { px: f32, py: f32, dx: f32, dy: f32, zoom: bool, w: f32, h: f32 }
+    Zoom { k: f32 }
+    Follow
+    Choose { key: u32, d: i32 }
+    Words { key: u32, text: str }
+    NodeKey
+    Make { what: Piece }
+    Loose { kind: pblood.graph.Kind }
+    CutOut
+    Sweep
+    DropDraft
 }
 
 pub struct State {
@@ -111,6 +133,7 @@ pub struct State {
     pub leaving: bool = false
     pub hist: Vec<u32> = []
     pub wave: Vec<f32> = []
+    pub board: Board = Board {}
 }
 
 /// Delay without a new edit before an expensive change is shown.
@@ -133,13 +156,22 @@ priv fn follow(mut s: State) {
 }
 
 /// Takes `s.doc.text` as the film. The text was checked when it was written.
-priv fn adopt(mut s: State, wait: u64, now: u64) {
+fn adopt(mut s: State, wait: u64, now: u64) {
     let film = pblood.shots.decode_film(s.doc.text) catch { pblood.shots.SpecError { msg } => { s.status = msg; return } }
     if !s.lut.is_empty() { film.use_lut(s.lut) }
     s.film = film
     follow(mut s)
     s.pending = true
     s.settle_at = now + wait
+    show_net(mut s)
+}
+
+/// Keeps the playhead inside `shot`: a shorter one must not slide it into the next.
+fn stay(mut s: State, shot: u64) {
+    if shot >= s.film.shots.len() { return }
+    let c = s.film.starts()[shot]
+    let last = (c * s.fps.to_f64()).round().to_u64() + s.film.clock().frames_for(s.film.shots[shot].seconds) - 1
+    if s.frame > last { s.frame = last }
 }
 
 /// Applies one edit to the shot under the playhead; a refused edit changes nothing but the status.
@@ -150,13 +182,11 @@ priv fn edit(mut s: State, move e: pblood.agent.Edit, by: Option<Target>, slow: 
     s.status = ""
     s.leaving = false
     adopt(mut s, if slow { SETTLE_NS } else { 0 }, now)
-    // a shorter shot must not slide the playhead into the next one
-    let c = s.film.starts()[shot]
-    let last = (c * s.fps.to_f64()).round().to_u64() + s.film.clock().frames_for(s.film.shots[shot].seconds) - 1
-    if s.frame > last { s.frame = last }
+    stay(mut s, shot)
 }
 
 priv fn turn(mut s: State, target: Target, v: f32, now: u64) {
+    if target is .Setting { node, key } { turn_setting(mut s, node, key, v, now); return }
     let c = s.film.cursor(s.frame)
     s.active = .Some(target)
     if target is .Track { p } {
@@ -170,7 +200,9 @@ priv fn turn(mut s: State, target: Target, v: f32, now: u64) {
 /// The knobs of the open tab, for the shot under the playhead.
 priv fn shown_knobs(s: State) -> Vec<Knob> {
     let c = s.film.cursor(s.frame)
-    if s.tab == 0 { shot_knobs(s.film, c.shot, c.local_t) } else if s.tab == 1 { look_knobs(s.film, c.shot, c.local_t) } else { [] }
+    if s.tab == 0 { shot_knobs(s.film, c.shot, c.local_t) } else if s.tab == 1 { look_knobs(s.film, c.shot, c.local_t) }
+    else if s.tab == BOARD_TAB { if s.board.picked() is .Some(i) { node_knobs(s.board.net, i, c.local_t, s.fps) } else { [] } }
+    else { [] }
 }
 
 priv fn nudge(mut s: State, n: i64, now: u64) {
@@ -222,23 +254,33 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.Snap => { s.snap = true },
         Msg.Hud => { s.hud = !s.hud },
         Msg.Quit => {
-            if s.doc.dirty() && !s.leaving { s.leaving = true; s.status = "unsaved edits: cmd+S writes them, esc again leaves" }
+            if (s.doc.dirty() || s.board.draft) && !s.leaving {
+                s.leaving = true
+                s.status = if s.board.draft { "the graph is unfinished: cmd+S writes the last complete film, esc again leaves" } else { "unsaved edits: cmd+S writes them, esc again leaves" }
+            }
             else { s.quit = true }
         },
         Msg.Tick => {},
-        Msg.Tab { i } => { s.tab = i },
+        Msg.Tab { i } => {
+            // a draft waits for its board to come back
+            let back = i == BOARD_TAB && s.tab != i && !s.board.draft
+            s.tab = i
+            s.active = .None
+            if back { show_net(mut s) }
+        },
         Msg.Pick { target } => { s.active = .Some(target) },
         Msg.Turn { target, v } => { turn(mut s, target, v, now) },
         Msg.Release => { s.doc.last = .None },
         Msg.Nudge { n } => { nudge(mut s, n, now) },
         Msg.Reset => {
             let target = s.active ?? return
+            if target is .Setting { node, key } { reset_setting(mut s, node, key, now); return }
             let slow = heavy(s.film, s.film.cursor(s.frame).shot, target)
             edit(mut s, reset_edit(target), .None, slow, now)
         },
-        Msg.KeyActive => { if s.active is .Some(target) { if target is .Track { p } { toggle_key(mut s, p, now) } } },
+        Msg.KeyActive => { if s.active is .Some(target) { if target is .Track { p } { toggle_key(mut s, p, now) } else if target is .Setting { .. } { flip_node_key(mut s, now) } } },
         Msg.ToggleKey { p } => { toggle_key(mut s, p, now) },
-        Msg.Undo => { if s.doc.step(true) { s.status = "undone"; adopt(mut s, 0, now) } else { s.status = "nothing to undo" } },
+        Msg.Undo => { if undo_draft(mut s) { s.status = "undone" } else if s.doc.step(true) { s.status = "undone"; adopt(mut s, 0, now) } else { s.status = "nothing to undo" } },
         Msg.Redo => { if s.doc.step(false) { s.status = "redone"; adopt(mut s, 0, now) } else { s.status = "nothing to redo" } },
         Msg.Save => { s.want_save = true },
         Msg.NextGen => {
@@ -253,6 +295,22 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
             let k = pblood.contract.TransitionKind.from_id((s.film.shots[s.film.cursor(s.frame).shot].transition.kind.id() + 1) % 6)
             edit(mut s, pblood.agent.Edit.Nested { key: "transition", json: "{\"kind\":\"${k.label()}\"}" }, .None, true, now)
         },
+        Msg.Graph => { update(mut s, Msg.Tab { i: if on_board(s) { 0 } else { BOARD_TAB } }, now) },
+        Msg.Grab { px, py, w, h } => { grab(mut s, px, py, w, h) },
+        Msg.Haul { px, py } => { haul(mut s, px, py) },
+        Msg.Drop => { drop_it(mut s, now) },
+        Msg.LetGo => { s.board.hold = .Nothing },
+        Msg.Wheel { px, py, dx, dy, zoom, w, h } => { wheel(mut s, px, py, dx, dy, zoom, w, h) },
+        Msg.Zoom { k } => { s.board.lens = s.board.lens.on(lay_out(s.board.net), s.film.cursor(s.frame).shot, 1300.0, 400.0).zoomed(k, 650.0, 200.0) },
+        Msg.Follow => { s.board.lens = Lens {} },
+        Msg.Choose { key, d } => { choose(mut s, key, d, now) },
+        Msg.Words { key, text } => { write_words(mut s, key, text, now) },
+        Msg.NodeKey => { flip_node_key(mut s, now) },
+        Msg.Make { what } => { make(mut s, what, now) },
+        Msg.Loose { kind } => { add_loose(mut s, kind, now) },
+        Msg.CutOut => { if on_board(s) { cut_out(mut s, now) } },
+        Msg.Sweep => { sweep(mut s, now) },
+        Msg.DropDraft => { show_net(mut s); s.status = "back to the film" },
     }
 }
 
@@ -315,6 +373,15 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Down, shift, Msg.Nudge { n: -10 })
     v.key(.Backspace, none, Msg.Reset)
     v.key(.Char('k'), none, Msg.KeyActive)
+    v.key(.Char('n'), none, Msg.Graph)
+    if on_board(s) {
+        v.key(.Char('x'), none, Msg.CutOut)
+        v.key(.Delete, none, Msg.CutOut)
+        v.key(.Char('-'), none, Msg.Zoom { k: 0.8 })
+        v.key(.Char('='), none, Msg.Zoom { k: 1.25 })
+        v.key(.Char('='), shift, Msg.Follow)
+        v.key(.Char('+'), shift, Msg.Follow)
+    }
     let mono = v.style(ui.Style { color: .Some(ui.Color.srgb(170, 222, 196, 1.0)), font: ui.Font { size_pt: 12.0, tabular_digits: true } })
     let dim = v.style(ui.Style { color: .Some(ui.Color.srgb(110, 150, 136, 1.0)), font: ui.Font { size_pt: 11.0 } })
     let head = v.style(ui.Style { color: .Some(ui.Color.srgb(236, 251, 242, 1.0)), font: ui.Font { size_pt: 15.0 } })
@@ -333,7 +400,16 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let pic_w = std.num.min(room_w, room_h * aspect).floor()
     v.row("root", ui.Box { style: root, gap: GAP, pad: ui.Insets.all(GAP), h: .Fill }) { mut v =>
         v.col("stage", ui.Box { gap: GAP, w: .Fixed { pt: room_w } }) { mut v =>
-            v.image("frame", ui.Size { w: pic_w, h: (pic_w / aspect).round() }, ui.ImageId.external(slot))
+            if on_board(s) {
+                // the picture on top, the graph below
+                let top_h = std.num.clamp(room_h * 0.42, 90.0, room_w * 0.5 / aspect).floor()
+                let small_w = (top_h * aspect).floor()
+                v.row("top", ui.Box { gap: GAP, w: .Fixed { pt: room_w }, h: .Fixed { pt: top_h } }) { mut v =>
+                    v.image("frame", ui.Size { w: small_w, h: top_h }, ui.ImageId.external(slot))
+                    bench(s, room_w - small_w - GAP, mut v)
+                }
+                board_view(s, room_w, room_h - top_h - GAP, mut v)
+            } else { v.image("frame", ui.Size { w: pic_w, h: (pic_w / aspect).round() }, ui.ImageId.external(slot)) }
             strip(s, room_w, mut v)
         }
         if s.hud {
@@ -348,7 +424,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     v.button("save_b", "save", Msg.Save)
                     v.button("snap_b", "snap", Msg.Snap)
                 }
-                ui.kit.segments(mut v, "tabs", ["shot", "look", "stats"], s.tab.to_u64(), PANEL_W, .Dark, { i => Msg.Tab { i: i.to_u32() } })
+                ui.kit.segments(mut v, "tabs", ["shot", "look", "stats", "graph"], s.tab.to_u64(), PANEL_W, .Dark, { i => Msg.Tab { i: i.to_u32() } })
                 if s.tab == 0 {
                     ui.kit.segments(mut v, "modes", ["bright", "phase", "dark", "dic"], s.film.shots[shot].mode.id().to_u64(), PANEL_W, .Dark, { i => Msg.SetMode { m: i.to_u32() } })
                     v.row("kinds", ui.Box { gap: 5.0 }) { mut v =>
@@ -356,7 +432,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         if shot > 0 { v.button("tr_b", "from ${shot}: ${s.film.shots[shot].transition.kind.label()}", Msg.NextTransition) }
                     }
                 }
-                if s.tab < 2 { knobs(s, shown_knobs(s), mut v) } else {
+                if s.tab < 2 { knobs(s, shown_knobs(s), mut v) } else if on_board(s) { inspector(s, mut v) } else {
                     line(mut v, "sub", "${s.width}x${s.height}  Metal ($prec)", dim)
                     line(mut v, "shot", "shot ${s.shot + 1}/${s.shots}  ${s.gen_label}  ${s.mode_label}", mono)
                     line(mut v, "view", "view $dbg_label  focus ${pblood.stats.f2(s.focus)} ${if s.focus_ov < 0.0 { "(film)" } else { "(preview)" }}", mono)
@@ -443,6 +519,7 @@ priv fn reload_film(e: pblood.engine.Engine, film_path: str, mut film: pblood.sh
             s.conflict = false
             s.pending = false
             follow(mut s)
+            show_net(mut s)
             show_wave(ready, mut s)
             s.status = "reloaded ${film.name}"
             s.dirty = true
@@ -486,7 +563,7 @@ priv fn save(path: str, known: FileStamp, mut s: State) -> FileStamp needs { std
     s.doc.saved = s.doc.text.clone()
     s.conflict = false
     s.leaving = false
-    s.status = "saved $path"
+    s.status = if s.board.draft { "saved $path, without the unfinished graph" } else { "saved $path" }
     stamp_of(path)
 }
 
@@ -664,6 +741,7 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
             step_due = now + 30_000_000
             match steps[at_step] {
                 .Pointer { kind, x, y } => { let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.post_event(kind, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } } },
+                .Scroll { dx, dy, cmd } => { let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.post_event(ui.engine.EV_SCROLL, ui.engine.WHEEL_PRECISE | (if cmd { 1 } else { 0 }), (-dx * 16.0).to_i32(), (-dy * 16.0).to_i32()) } } },
                 .Press { code, mods } => { let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.post_event(ui.engine.EV_KEY, mods, code.to_i32(), code.to_i32()) } } },
                 .Wait { ms } => { step_due = now + ms * 1_000_000 },
                 .Say => { std.sys.Stdio.eprintln(s.report()) },
@@ -702,7 +780,7 @@ priv fn State.report(s: State) -> str {
         for k in shown_knobs(s) { if k.target == want { t = "${k.label}=${dec(k.value.to_f64())} ${k.mark}" } }
         t
     } else { "-" }
-    "studio: frame ${s.frame}/${s.total - 1} shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
+    "studio: frame ${s.frame}/${s.total - 1} shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
 }
 
 /// The window closed on unsaved edits: keep them in a file of their own.

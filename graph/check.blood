@@ -143,13 +143,7 @@ priv fn Graph.check_loop(g: Graph, n: Node) fails { Bad } {
 
 /// Whatever does not reach the output would be lost when the film is written.
 priv fn Graph.check_used(g: Graph) fails { Bad } {
-    let used: Vec<bool> = Vec.filled(g.nodes.len(), false)
-    let todo: Vec<u64> = []
-    for i in 0..g.nodes.len() { if g.nodes[i].kind == .Output { used[i] = true; todo.push(i) } }
-    while todo.len() > 0 {
-        let i = todo.pop() ?? break
-        for w in g.nodes[i].wires { for f in w.from { if g.find(f) is .Some(j) { if !used[j] { used[j] = true; todo.push(j) } } } }
-    }
+    let used = g.used()
     let lost: Vec<str> = []
     for i in 0..g.nodes.len() { if !used[i] { lost.push(g.nodes[i].id.clone()) } }
     if lost.len() > 0 { fail Bad { msg: "not connected to the output: ${words(lost)}. Wire or remove them" } }

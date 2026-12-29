@@ -107,7 +107,7 @@ priv fn Obj.take(mut o: Obj, n: Node) { for p in n.params { o.set(p.key, p.json)
 priv fn Obj.json(o: Obj) -> str { pblood.json.object(o.keys, o.values) }
 
 /// The node behind the only wire of `port`; `check` has made sure there is one.
-priv fn Graph.source(g: Graph, n: Node, port: str) -> u64 fails { Bad } {
+pub fn Graph.source(g: Graph, n: Node, port: str) -> u64 fails { Bad } {
     let id = n.one(port) ?? fail Bad { msg: "${n.id}.$port is not wired" }
     g.find(id) ?? fail Bad { msg: "${n.id}.$port is wired to '$id', which does not exist" }
 }

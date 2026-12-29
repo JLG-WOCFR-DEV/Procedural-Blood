@@ -1,0 +1,101 @@
+namespace pblood.graph
+
+priv fn three() -> str {
+    "{ \"shots\": [
+      { \"generator\": \"cells\", \"seed\": 3, \"seconds\": 2.0, \"zoom_to\": 1.3, \"pan_x\": 0.1 },
+      { \"generator\": \"physarum\", \"seconds\": 0.5, \"layers\": [{ \"generator\": \"laminar\" }, { \"generator\": \"voronoi\", \"seed\": 8 }] },
+      { \"generator\": \"fern\", \"seconds\": 2.0, \"caption\": \"C\", \"transition\": { \"kind\": \"dissolve\" } } ] }"
+}
+
+priv fn film_of(g: Graph) -> pblood.shots.Film fails { Bad, pblood.shots.SpecError } { pblood.shots.decode_film(g.to_film()?)? }
+
+test "a layer, a field and signals go in with their wires" {
+    let g = from_film(three())?
+    let m = g.add_layer("s0.gen")?
+    assert m == "s0.merge" && g.add_layer(m)? == "s0.merge1"
+    let _ = g.add_field("s0.gen1")?
+    let _ = g.add_signal("s0.merge", .Track, [Param { key: "param", json: "\"amount\"" }, Param { key: "keys", json: "[{\"t\":0,\"v\":0.5}]" }])?
+    let _ = g.add_signal("s2.optics", .Audio, [Param { key: "param", json: "\"exposure\"" }, Param { key: "band", json: "\"bass\"" }, Param { key: "amount", json: "0.2" }])?
+    let f = film_of(g)?
+    assert f.shots[0].layers.len() == 2 && f.shots[0].layers[0].tracks.len() == 1 && f.shots[0].layers[0].fields.len() == 1
+    assert f.audio == "synth" && f.shots[2].audio.len() == 1
+    // laid over a layer, the new one goes above the merge that holds it
+    let h = from_film(three())?
+    let _ = h.remove_shot(0)?
+    assert (try h.add_layer("s1.gen1")).is_ok()
+}
+
+test "a new shot goes on with the specimen and the framing of the one before it" {
+    let g = from_film(three())?
+    let _ = g.add_shot(0)?
+    let _ = g.add_shot(2)?
+    let f = film_of(g)?
+    assert f.shots.len() == 5 && f.shots[1].continues && f.shots[1].seed == 3 && f.shots[1].zoom_from == 1.3
+    assert f.shots[3].continues && f.shots[3].generator == .Physarum && f.shots[4].transition.kind == .Dissolve
+    assert f.seams().len() == 0
+}
+
+test "overlays and transitions slip between their neighbours" {
+    let g = from_film(three())?
+    let _ = g.add_overlay(1)?
+    let _ = g.add_transition(1)?
+    let f = film_of(g)?
+    assert f.shots[1].caption == "FIG. 2" && f.shots[1].transition.kind == .Dissolve && f.shots[1].transition.seconds == 0.5
+    assert f.shots[2].transition.kind == .Dissolve
+    assert (try g.add_transition(0)).is_err() && (try g.add_transition(1)).is_err() && (try g.add_overlay(2)).is_err()
+}
+
+test "a node taken out leaves its neighbours joined" {
+    for (id, left) in [("s1.gen1", 1u64), ("s1.merge2", 1), ("s1.gen", 1), ("s2.overlay", 2), ("s2.transition", 2)] {
+        let g = from_film(three())?
+        g.take_out(id)?
+        let f = film_of(g)?
+        assert f.shots.len() == 3 && f.shots[1].layers.len() == left
+        if id == "s1.gen" { assert f.shots[1].generator == .Laminar && f.shots[1].layers[0].seed == 8 }
+        if id == "s2.overlay" { assert f.shots[2].caption.is_empty() && f.shots[2].transition.kind == .Dissolve }
+        if id == "s2.transition" { assert f.shots[2].transition.kind == .Cut && f.shots[2].caption == "C" }
+    }
+    for id in ["output", "s0.clock", "s0.gen", "s1.gen.memory"] {
+        let g = from_film(three())?
+        assert (try g.take_out(id)).is_err()
+    }
+}
+
+test "removing a shot closes the gap" {
+    for k in 0u64..3 {
+        let g = from_film(three())?
+        g.take_out("s$k.optics")?
+        let f = film_of(g)?
+        assert f.shots.len() == 2
+        if k == 1 { assert f.shots[1].transition.kind == .Dissolve }
+    }
+    let g = from_film(three())?
+    g.remove_shot(0)?
+    g.remove_shot(0)?
+    assert film_of(g)?.shots[0].transition.kind == .Cut && (try g.remove_shot(0)).is_err()
+}
+
+test "a loose node survives the removal of another, and a generator gets the memory it needs" {
+    let g = from_film(three())?
+    g.apply("{\"op\":\"add\",\"node\":{\"id\":\"s1.new\",\"kind\":\"field\"}}")?
+    g.take_out("s1.gen2")?
+    assert g.find("s1.new") is .Some(_) && g.find("s1.merge2") is .None && g.shots_of()[g.find("s1.new") ?? 0] == .Some(1)
+    g.prune()
+    assert g.find("s1.new") is .None
+    g.apply("{\"op\":\"set\",\"id\":\"s0.gen\",\"params\":{\"generator\":\"laminar\"}}")?
+    g.fit_memory("s0.gen")?
+    assert film_of(g)?.shots[0].generator == .Laminar
+    g.apply("{\"op\":\"set\",\"id\":\"s0.gen\",\"params\":{\"generator\":\"fern\"}}")?
+    g.fit_memory("s0.gen")?
+    assert film_of(g)?.shots[0].generator == .Fern
+}
+
+test "wires join sockets of one type" {
+    let g = from_film(three())?
+    assert g.nodes[g.find("s1.merge1") ?? 0].socket_for(.Layer) == .Some("over") && g.nodes[g.find("s0.gen") ?? 0].socket_for(.Sound) is .None
+    let msg = ""
+    g.join("s0.clock", "s0.optics", "layer") catch { Bad { msg: m } => { msg = m } }
+    assert msg == "s0.optics.layer takes a Layer, but s0.clock gives a Time"
+    g.join("s0.gen", "s1.merge1", "over")?
+    assert g.nodes[g.find("s1.merge1") ?? 0].one("over") == .Some("s0.gen")
+}

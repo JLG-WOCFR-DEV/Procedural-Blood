@@ -1,0 +1,417 @@
+/// Larger edits, made of several nodes and wires at once: they turn a graph that makes a film into
+/// another that does, without going through the half-wired states in between.
+namespace pblood.graph
+
+/// Which nodes reach the output.
+pub fn Graph.used(g: Graph) -> Vec<bool> {
+    let used: Vec<bool> = Vec.filled(g.nodes.len(), false)
+    let todo: Vec<u64> = []
+    for i in 0..g.nodes.len() { if g.nodes[i].kind == .Output { used[i] = true; todo.push(i) } }
+    while todo.len() > 0 {
+        let i = todo.pop() ?? break
+        for w in g.nodes[i].wires { for f in w.from { if g.find(f) is .Some(j) { if !used[j] { used[j] = true; todo.push(j) } } } }
+    }
+    used
+}
+
+/// Removes every node that does not reach the output.
+pub fn Graph.prune(mut g: Graph) {
+    let used = g.used()
+    let kept: Vec<Node> = []
+    for i in 0..g.nodes.len() { if used[i] { kept.push(g.nodes[i].clone()) } }
+    g.nodes = kept
+}
+
+priv fn Graph.output(g: Graph) -> u64 fails { Bad } { g.last() ?? fail Bad { msg: "a graph needs an output node" } }
+
+priv fn Graph.last(g: Graph) -> Option<u64> {
+    for i in 0..g.nodes.len() { if g.nodes[i].kind == .Output { return .Some(i) } }
+    .None
+}
+
+/// The nodes that end each shot, in film order.
+pub fn Graph.ends(g: Graph) -> Vec<str> {
+    for n in g.nodes { if n.kind == .Output { return n.into("shots") } }
+    []
+}
+
+/// The shot each node belongs to: the first one made from it, or the one its name speaks of when
+/// it is not wired yet. The output and the soundtrack belong to none.
+pub fn Graph.shots_of(g: Graph) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = Vec.filled(g.nodes.len(), .None)
+    let ends = g.ends()
+    for k in 0..ends.len() {
+        let todo: Vec<u64> = []
+        if g.find(ends[k]) is .Some(i) { todo.push(i) }
+        while todo.len() > 0 {
+            let i = todo.pop() ?? break
+            if out[i] is .Some(_) || g.nodes[i].kind == .Soundtrack { continue }
+            out[i] = .Some(k)
+            for w in g.nodes[i].wires {
+                if w.port == "from" || w.port == "after" { continue }
+                for f in w.from { if g.find(f) is .Some(j) { todo.push(j) } }
+            }
+        }
+    }
+    for i in 0..g.nodes.len() {
+        if out[i] is .Some(_) || g.nodes[i].kind is .Output | .Soundtrack { continue }
+        let head = g.nodes[i].id.split(".")
+        if head[0].len() < 2 || !head[0].starts_with("s") { continue }
+        let named: Option<u64> = try std.num.parse_u64(head[0][1..])
+        if named is .Some(k) { if k < ends.len() { out[i] = .Some(k) } }
+    }
+    out
+}
+
+/// An id nobody has: `base`, or `base` and a number.
+pub fn Graph.fresh(g: Graph, base: str) -> str {
+    if g.find(base) is .None { return base.clone() }
+    let k: u64 = 1
+    while g.find("$base$k") is .Some(_) { k += 1 }
+    "$base$k"
+}
+
+/// `s2.` for a node of the third shot.
+priv fn Graph.prefix(g: Graph, i: u64) -> str { if g.shots_of()[i] is .Some(k) { "s$k." } else { "" } }
+
+/// Plugs `to` wherever `id` gives matter or a picture, except into the nodes named in `but`.
+priv fn Graph.reroute(mut g: Graph, id: str, to: str, but: [str]) {
+    for i in 0..g.nodes.len() {
+        let skip = g.nodes[i].kind == .Feedback
+        for b in but { if b == g.nodes[i].id { skip = true } }
+        if skip { continue }
+        let wires: Vec<Wire> = []
+        for w in g.nodes[i].wires {
+            let from: Vec<str> = []
+            for f in w.from { from.push(if f == id { to.clone() } else { f.clone() }) }
+            wires.push(Wire { port: w.port.clone(), from })
+        }
+        g.nodes[i].wires = wires
+    }
+}
+
+priv fn Graph.at(g: Graph, id: str) -> u64 fails { Bad } { g.find(id) ?? fail Bad { msg: "no node '$id'" } }
+
+/// The node of `b` that stands where `id` stands in `g`, following the wires from the output: a film
+/// names its nodes by their rank, so an edit renames them.
+pub fn Graph.twin(g: Graph, id: str, b: Graph) -> Option<str> {
+    let want = g.find(id) ?? return .None
+    let seen = Vec<bool>.filled(g.nodes.len(), false)
+    let todo: Vec<(u64, u64)> = [(g.last() ?? return .None, b.last() ?? return .None)]
+    while todo.len() > 0 {
+        let (i, j) = todo.pop() ?? break
+        if seen[i] || g.nodes[i].kind != b.nodes[j].kind { continue }
+        if i == want { return .Some(b.nodes[j].id.clone()) }
+        seen[i] = true
+        for p in g.nodes[i].kind.ports() {
+            // tracks and audio share a port, and a film lists the tracks first: match kind by kind
+            let theirs = b.nodes[j].into(p.name)
+            let taken = Vec<bool>.filled(theirs.len(), false)
+            for a in g.nodes[i].into(p.name) {
+                let m = g.find(a) ?? continue
+                for t in 0..theirs.len() {
+                    let n = b.find(theirs[t]) ?? continue
+                    if taken[t] || b.nodes[n].kind != g.nodes[m].kind { continue }
+                    taken[t] = true
+                    todo.push((m, n))
+                    break
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// The generator shot `k` is built on, under every layer: the only one a signal can move.
+pub fn Graph.ground(g: Graph, k: u64) -> u64 fails { Bad } { g.parts(k)?.base }
+
+/// The merge that lays the generator `id` over another one.
+pub fn Graph.merge_over(g: Graph, id: str) -> Option<u64> {
+    for i in 0..g.nodes.len() { if g.nodes[i].kind == .Merge && g.nodes[i].one("over") == .Some(id.clone()) { return .Some(i) } }
+    .None
+}
+
+/// Lays a new specimen over the matter `id` stands for, a generator or a merge.
+pub fn Graph.add_layer(mut g: Graph, id: str) -> str fails { Bad } {
+    let i = g.at(id)?
+    if g.nodes[i].kind.gives() != .Some(.Layer) { fail Bad { msg: "$id is not matter: pick a generator or a merge" } }
+    // over a layer means over the merge that holds it
+    let under = if g.merge_over(id) is .Some(m) { g.nodes[m].id.clone() } else { id.clone() }
+    let base = g.at(under)?
+    while g.nodes[base].kind == .Merge { base = g.source(g.nodes[base], "under")? }
+    let time = g.nodes[base].one("time") ?? fail Bad { msg: "${g.nodes[base].id}.time is not wired" }
+    let p = g.prefix(i)
+    let gen = g.fresh("${p}gen")
+    g.nodes.push(Node { id: gen.clone(), kind: .Generator, params: [Param { key: "generator", json: "\"fern\"" }], wires: [Wire { port: "time", from: [time] }] })
+    let m = g.fresh("${p}merge")
+    g.reroute(under, m, [])
+    g.nodes.push(Node { id: m.clone(), kind: .Merge, wires: [Wire { port: "under", from: [under] }, Wire { port: "over", from: [gen] }] })
+    m
+}
+
+/// Adds a falloff to a generator.
+pub fn Graph.add_field(mut g: Graph, id: str) -> str fails { Bad } {
+    let i = g.at(id)?
+    if g.nodes[i].kind != .Generator { fail Bad { msg: "$id takes no field: pick a generator" } }
+    let f = g.fresh("${g.prefix(i)}field")
+    g.nodes.push(Node { id: f.clone(), kind: .Field, params: [Param { key: "kind", json: "\"radial\"" }] })
+    let all = g.nodes[i].into("fields")
+    all.push(f.clone())
+    g.nodes[i].plug("fields", all)
+    f
+}
+
+/// Adds a signal, a track or an audio node, to the node whose parameter it drives.
+pub fn Graph.add_signal(mut g: Graph, id: str, kind: Kind, params: Vec<Param>) -> str fails { Bad } {
+    let i = g.at(id)?
+    if g.nodes[i].kind.port("signals") is .None { fail Bad { msg: "nothing in $id follows a signal: pick a generator, a merge or optics" } }
+    let n = Node { id: g.fresh("${g.prefix(i)}${kind.label()}"), kind, params: params.clone() }
+    let made = n.id.clone()
+    if kind == .Audio {
+        let o = g.output()?
+        let sound = g.nodes[o].one("sound") ?? ""
+        if sound.is_empty() {
+            sound = g.fresh("sound")
+            g.nodes.push(Node { id: sound.clone(), kind: .Soundtrack, params: [Param { key: "source", json: "\"synth\"" }] })
+            g.nodes[o].plug("sound", [sound.clone()])
+        }
+        n.wires.push(Wire { port: "sound", from: [sound] })
+    }
+    g.nodes.push(n)
+    let all = g.nodes[i].into("signals")
+    all.push(made.clone())
+    g.nodes[i].plug("signals", all)
+    made
+}
+
+/// The optics, overlay, clock and base generator of shot `k`.
+@derive(Copy)
+priv struct Parts { optics: u64, overlay: Option<u64>, clock: u64, base: u64 }
+
+priv fn Graph.parts(g: Graph, k: u64) -> Parts fails { Bad } {
+    let ends = g.ends()
+    if k >= ends.len() { fail Bad { msg: "there is no shot $k" } }
+    let at = g.at(ends[k])?
+    if g.nodes[at].kind == .Transition { at = g.source(g.nodes[at], "to")? }
+    let overlay: Option<u64> = .None
+    if g.nodes[at].kind == .Overlay { overlay = .Some(at); at = g.source(g.nodes[at], "shot")? }
+    let optics = at
+    at = g.source(g.nodes[optics], "layer")?
+    while g.nodes[at].kind == .Merge { at = g.source(g.nodes[at], "under")? }
+    Parts { optics, overlay, clock: g.source(g.nodes[at], "time")?, base: at }
+}
+
+/// Writes over the picture of shot `k`.
+pub fn Graph.add_overlay(mut g: Graph, k: u64) -> str fails { Bad } {
+    let p = g.parts(k)?
+    if p.overlay is .Some(i) { fail Bad { msg: "shot $k already has ${g.nodes[i].id}" } }
+    let from = g.nodes[p.optics].id.clone()
+    let id = g.fresh("s$k.overlay")
+    g.reroute(from, id, [])
+    g.nodes.push(Node { id: id.clone(), kind: .Overlay, params: [Param { key: "caption", json: "\"FIG. ${k + 1}\"" }], wires: [Wire { port: "shot", from: [from] }] })
+    id
+}
+
+/// Makes shot `k` take over from the one before it with a dissolve, instead of a cut.
+pub fn Graph.add_transition(mut g: Graph, k: u64) -> str fails { Bad } {
+    let ends = g.ends()
+    if k == 0 { fail Bad { msg: "the first shot has nothing to transition from" } }
+    let p = g.parts(k)?
+    let to = ends[k].clone()
+    if g.nodes[g.at(to)?].kind == .Transition { fail Bad { msg: "shot $k already has $to" } }
+    let id = g.fresh("s$k.transition")
+    // a transition cannot outlast its shot
+    let secs = std.num.parse_f64(g.nodes[p.clock].get("seconds") ?? "4") ?? 4.0
+    let params: Vec<Param> = [Param { key: "kind", json: "\"dissolve\"" }]
+    if secs < 1.0 { params.push(Param { key: "seconds", json: "$secs" }) }
+    g.reroute(to, id, [])
+    g.nodes.push(Node { id: id.clone(), kind: .Transition, params, wires: [Wire { port: "from", from: [ends[k - 1].clone()] }, Wire { port: "to", from: [to] }] })
+    id
+}
+
+/// `v` to a ten-thousandth, as JSON.
+priv fn decimal(v: f32) -> str {
+    let s = ""
+    std.text.push_f64_trimmed(mut s, v.to_f64(), 4)
+    if s == "-0" { "0" } else { s }
+}
+
+/// Adds a shot after shot `k`, going on with its specimen under the same light, from the framing it ends with.
+pub fn Graph.add_shot(mut g: Graph, k: u64) -> str fails { Bad } {
+    let text = g.to_film()?
+    let film = pblood.shots.decode_film(text) catch { pblood.shots.SpecError { msg } => fail Bad { msg } }
+    if k >= film.shots.len() { fail Bad { msg: "there is no shot $k" } }
+    let now = film.framing(k, film.shots[k].seconds)
+    let p = g.parts(k)?
+    let ends = g.ends()
+    let old_clock = g.nodes[p.clock].id.clone()
+    let clock = g.fresh("s${k + 1}.new_clock")
+    let gen = g.fresh("s${k + 1}.new_gen")
+    let eye = g.fresh("s${k + 1}.new_optics")
+    // whatever went on from shot k now goes on from the new one
+    for i in 0..g.nodes.len() { if g.nodes[i].kind == .Clock && g.nodes[i].one("after") == .Some(old_clock.clone()) { g.nodes[i].plug("after", [clock.clone()]) } }
+    if k + 1 < ends.len() {
+        let next = g.at(ends[k + 1])?
+        if g.nodes[next].kind == .Transition { g.nodes[next].plug("from", [eye.clone()]) }
+    }
+    g.nodes.push(Node { id: clock.clone(), kind: .Clock, wires: [Wire { port: "after", from: [old_clock] }] })
+    let n = Node { id: gen.clone(), kind: .Generator, params: g.nodes[p.base].params.clone(), wires: [Wire { port: "time", from: [clock] }] }
+    if n.simulated() {
+        n.wires.push(Wire { port: "state", from: ["$gen.memory"] })
+        g.nodes.push(Node { id: "$gen.memory", kind: .Feedback, wires: [Wire { port: "layer", from: [gen.clone()] }] })
+    }
+    g.nodes.push(n)
+    let o = Node { id: eye.clone(), kind: .Optics, wires: [Wire { port: "layer", from: [gen] }] }
+    for key in ["mode", "lut"] { if g.nodes[p.optics].get(key) is .Some(j) { o.params.push(Param { key: key.clone(), json: j }) } }
+    let zoom = decimal(now.cam_zoom)
+    let focus = decimal(now.focus)
+    for (key, json) in [("focus_from", focus.clone()), ("focus_to", focus), ("zoom_from", zoom.clone()), ("zoom_to", zoom)] { o.params.push(Param { key: key.clone(), json: json.clone() }) }
+    // a shot starts its drift from the middle: only a constant keeps the framing it takes over
+    let still: Vec<str> = []
+    for q in [pblood.shots.Param.PanX, .PanY, .Roll] {
+        let v = q.get(now)
+        if v.abs() < 0.0005 { continue }
+        let t = g.fresh("s${k + 1}.new_track")
+        g.nodes.push(Node { id: t.clone(), kind: .Track, params: [Param { key: "param", json: std.json.encode(q.label()) }, Param { key: "keys", json: "[{\"t\":0,\"v\":${decimal(v)}}]" }] })
+        still.push(t)
+    }
+    if still.len() > 0 { o.wires.push(Wire { port: "signals", from: still }) }
+    g.nodes.push(o)
+    let all: Vec<str> = []
+    for i in 0..ends.len() { all.push(ends[i].clone()); if i == k { all.push(eye.clone()) } }
+    let out = g.output()?
+    g.nodes[out].plug("shots", all)
+    eye
+}
+
+/// Removes shot `k` and everything only it was made from.
+pub fn Graph.remove_shot(mut g: Graph, k: u64) fails { Bad } {
+    let ends = g.ends()
+    if ends.len() < 2 { fail Bad { msg: "a film needs at least one shot" } }
+    let p = g.parts(k)?
+    let clock = g.nodes[p.clock].id.clone()
+    for i in 0..g.nodes.len() { if g.nodes[i].kind == .Clock && g.nodes[i].one("after") == .Some(clock.clone()) { g.nodes[i].plug("after", []) } }
+    let all: Vec<str> = []
+    for i in 0..ends.len() { if i != k { all.push(ends[i].clone()) } }
+    if k + 1 < ends.len() {
+        let next = g.at(ends[k + 1])?
+        if g.nodes[next].kind == .Transition {
+            if k > 0 { g.nodes[next].plug("from", [ends[k - 1].clone()]) }
+            else {
+                // the shot that opens the film cuts in
+                let to = g.nodes[next].one("to") ?? ""
+                g.reroute(ends[1], to, [])
+                all[0] = to
+            }
+        }
+    }
+    let out = g.output()?
+    g.nodes[out].plug("shots", all)
+    g.prune_except(.None)
+}
+
+/// Drops what the last edit left without a use, and only that: nodes on their way in stay.
+priv fn Graph.prune_except(mut g: Graph, loose: Option<[str]>) {
+    let used = g.used()
+    let kept: Vec<Node> = []
+    for i in 0..g.nodes.len() {
+        let keep = used[i]
+        if loose is .Some(ids) { for x in ids { if x == g.nodes[i].id { keep = true } } }
+        if keep { kept.push(g.nodes[i].clone()) }
+    }
+    g.nodes = kept
+}
+
+/// Takes a node out and joins what it stood between. A merge goes with its upper layer, optics with
+/// their whole shot, a soundtrack with everything that listens to it.
+pub fn Graph.take_out(mut g: Graph, id: str) fails { Bad } {
+    let i = g.at(id)?
+    let used = g.used()
+    let loose: Vec<str> = []
+    for j in 0..g.nodes.len() { if !used[j] && j != i { loose.push(g.nodes[j].id.clone()) } }
+    if !used[i] { g.apply("{\"op\":\"remove\",\"id\":${std.json.encode(id)}}")?; return }
+    match g.nodes[i].kind {
+        .Output => fail Bad { msg: "the output is the film itself" },
+        .Clock => fail Bad { msg: "every shot needs its clock: remove its optics to remove the shot" },
+        .Feedback => fail Bad { msg: "a simulation needs its memory: change its generator, or remove it" },
+        .Optics => {
+            let k = g.shots_of()[i] ?? return
+            if g.ends().len() < 2 { fail Bad { msg: "a film needs at least one shot" } }
+            g.remove_shot(k)?
+            return
+        },
+        .Overlay => { let from = g.nodes[i].one("shot") ?? ""; g.reroute(id, from, []) },
+        .Transition => { let to = g.nodes[i].one("to") ?? ""; g.reroute(id, to, []) },
+        .Merge => { let under = g.nodes[i].one("under") ?? ""; g.reroute(id, under, []) },
+        .Generator => {
+            if g.merge_over(id) is .Some(m) {
+                let name = g.nodes[m].id.clone()
+                let under = g.nodes[m].one("under") ?? ""
+                g.reroute(name, under, [])
+            } else {
+                // the layer above becomes the specimen of the shot
+                let above: Option<u64> = .None
+                for j in 0..g.nodes.len() { if g.nodes[j].kind == .Merge && g.nodes[j].one("under") == .Some(id.clone()) { above = .Some(j) } }
+                let m = above ?? fail Bad { msg: "$id is the only specimen of its shot: remove the optics to remove the shot" }
+                let name = g.nodes[m].id.clone()
+                let over = g.nodes[m].one("over") ?? ""
+                g.reroute(name, over, [])
+            }
+        },
+        .Soundtrack => {
+            let gone: Vec<str> = [id.clone()]
+            for n in g.nodes { if n.kind == .Audio && n.one("sound") == .Some(id.clone()) { gone.push(n.id.clone()) } }
+            for x in gone { g.apply("{\"op\":\"remove\",\"id\":${std.json.encode(x)}}")? }
+        },
+        .Field | .Track | .Audio => { g.apply("{\"op\":\"remove\",\"id\":${std.json.encode(id)}}")? },
+    }
+    g.prune_except(.Some(loose))
+}
+
+/// Gives a simulation the feedback loop it needs, or takes it from a generator that became pure.
+pub fn Graph.fit_memory(mut g: Graph, id: str) fails { Bad } {
+    let i = g.at(id)?
+    if g.nodes[i].kind != .Generator { return }
+    let has = g.nodes[i].one("state")
+    if g.nodes[i].simulated() {
+        if has is .Some(_) { return }
+        let m = g.fresh("$id.memory")
+        g.nodes.push(Node { id: m.clone(), kind: .Feedback, wires: [Wire { port: "layer", from: [id.clone()] }] })
+        g.nodes[i].plug("state", [m])
+    } else if has is .Some(m) {
+        g.nodes[i].plug("state", [])
+        g.apply("{\"op\":\"remove\",\"id\":${std.json.encode(m)}}")?
+    }
+}
+
+/// The input of `n` where a wire carrying `t` would go: an empty one first.
+pub fn Node.socket_for(n: Node, t: Type) -> Option<str> {
+    let last: Option<str> = .None
+    for p in n.kind.ports() {
+        if p.takes != t { continue }
+        if p.many || n.into(p.name).len() == 0 { return .Some(p.name.clone()) }
+        last = .Some(p.name.clone())
+    }
+    last
+}
+
+/// Wires `from` into `to`. The types must agree; the rest is for `check`.
+pub fn Graph.join(mut g: Graph, from: str, to: str, port: str) fails { Bad } {
+    let a = g.at(from)?
+    let b = g.at(to)?
+    let gives = g.nodes[a].kind.gives() ?? fail Bad { msg: "the output gives nothing" }
+    let p = g.nodes[b].kind.port(port) ?? fail Bad { msg: "$to has no input '$port'" }
+    if p.takes != gives { fail Bad { msg: "$to.$port takes a ${p.takes.label()}, but $from gives a ${gives.label()}" } }
+    for f in g.nodes[b].into(port) { if f == from { fail Bad { msg: "$from is already wired to $to.$port" } } }
+    g.apply("{\"op\":\"connect\",\"from\":${std.json.encode(from)},\"to\":${std.json.encode(to)},\"port\":${std.json.encode(port)}}")?
+}
+
+/// The optics of shot `k`.
+pub fn Graph.eye(g: Graph, k: u64) -> u64 fails { Bad } {
+    let ends = g.ends()
+    if k >= ends.len() { fail Bad { msg: "there is no shot $k" } }
+    let at = g.at(ends[k])?
+    while g.nodes[at].kind is .Transition | .Overlay { at = g.source(g.nodes[at], if g.nodes[at].kind == .Transition { "to" } else { "shot" })? }
+    if g.nodes[at].kind != .Optics { fail Bad { msg: "shot $k has no optics" } }
+    at
+}

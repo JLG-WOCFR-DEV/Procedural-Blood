@@ -1,0 +1,308 @@
+/// The board's model: where each node of the film's graph is drawn, what the pointer touches, and
+/// the settings a node offers. Positions follow from the graph, so there is nothing to tidy up or to
+/// save; every coordinate here is in board points, before zoom.
+namespace pblood.app
+
+pub const CARD_W: f32 = 148.0
+const PITCH: f32 = 206.0
+const HEAD_H: f32 = 22.0
+const NOTE_H: f32 = 15.0
+const PORT_H: f32 = 14.0
+const CARD_GAP: f32 = 12.0
+const LANE_GAP: f32 = 34.0
+const REACH: f32 = 10.0
+
+@derive(Copy)
+pub struct Card { pub x: f32, pub y: f32, pub h: f32, pub lane: u64 }
+
+/// The layout of a graph: one card per node, one lane per shot.
+pub struct Sheet {
+    pub cards: Vec<Card> = []
+    /// Top and height of each lane.
+    pub lanes: Vec<(f32, f32)> = []
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+priv fn card_h(n: pblood.graph.Node) -> f32 { HEAD_H + NOTE_H + 5.0 + n.kind.ports().len().to_f32() * PORT_H }
+
+/// Merges under `i`, down to the shot's own generator.
+priv fn depth(g: pblood.graph.Graph, i: u64) -> u64 {
+    let n: u64 = 0
+    let at = i
+    while g.nodes[at].kind == .Merge && n <= pblood.contract.MAX_LAYERS {
+        at = g.find(g.nodes[at].one("under") ?? "") ?? return n
+        if g.nodes[at].kind == .Merge { n += 1 }
+    }
+    n
+}
+
+/// The node that follows the signal, or reads the field, `id`.
+priv fn reader(g: pblood.graph.Graph, id: str) -> Option<u64> {
+    for i in 0..g.nodes.len() { for w in g.nodes[i].wires { for f in w.from { if f == id { return .Some(i) } } } }
+    .None
+}
+
+/// Time flows to the right: clocks, falloffs, generators, merges, optics, graphics, transitions.
+pub fn lay_out(g: pblood.graph.Graph) -> Sheet {
+    let lanes = g.shots_of()
+    let most: u64 = 0
+    for i in 0..g.nodes.len() { if g.nodes[i].kind == .Merge { most = std.num.max(most, depth(g, i) + 1) } }
+    let eye = 3 + most
+    let cols: Vec<u64> = []
+    for i in 0..g.nodes.len() {
+        cols.push(match g.nodes[i].kind {
+            .Clock | .Soundtrack => 0, .Field | .Feedback => 1, .Generator => 2,
+            .Merge => 3 + depth(g, i), .Optics => eye, .Overlay => eye + 1, .Transition => eye + 2, .Output => eye + 3,
+            .Track | .Audio => if reader(g, g.nodes[i].id) is .Some(r) {
+                if g.nodes[r].kind == .Generator { 1 } else if g.nodes[r].kind == .Merge { 2 + depth(g, r) } else { eye - 1 }
+            } else { 1 },
+        })
+    }
+    let n = std.num.max(g.ends().len(), 1)
+    let out = Sheet { w: (eye + 3).to_f32() * PITCH + CARD_W }
+    for _ in 0..g.nodes.len() { out.cards.push(Card { x: 0.0, y: 0.0, h: 0.0, lane: 0 }) }
+    let top: f32 = 0.0
+    for lane in 0..n {
+        let fill: Vec<f32> = Vec.filled(eye + 4, top)
+        // the way of the picture on the first row, what feeds it below
+        for pass in 0..2 {
+            for i in 0..g.nodes.len() {
+                if (lanes[i] ?? 0) != lane { continue }
+                let main = g.nodes[i].kind is .Clock | .Generator | .Merge | .Optics | .Overlay | .Transition | .Output
+                if main != (pass == 0) { continue }
+                let h = card_h(g.nodes[i])
+                out.cards[i] = Card { x: cols[i].to_f32() * PITCH, y: fill[cols[i]], h, lane }
+                fill[cols[i]] += h + CARD_GAP
+            }
+        }
+        let low = top
+        for y in fill { low = std.num.max(low, y) }
+        out.lanes.push((top, low - top - CARD_GAP))
+        top = low - CARD_GAP + LANE_GAP
+    }
+    out.h = top - LANE_GAP
+    out
+}
+
+/// Where a wire enters port `p`, and where it leaves the node.
+pub fn Card.socket(c: Card, p: u64) -> (f32, f32) { (c.x, c.y + HEAD_H + NOTE_H + (p.to_f32() + 0.5) * PORT_H) }
+pub fn Card.plug(c: Card) -> (f32, f32) { (c.x + CARD_W, c.y + HEAD_H * 0.5) }
+
+@derive(Copy, Eq, Show)
+pub enum Touch {
+    Nothing
+    Body { node: u64 }
+    /// The plug a node gives.
+    Plug { node: u64 }
+    Socket { node: u64, port: u64 }
+}
+
+priv fn near(p: (f32, f32), x: f32, y: f32) -> bool { (p.0 - x).abs() < REACH && (p.1 - y).abs() < REACH * 0.8 }
+
+/// What lies under a point of the board. Sockets win over the cards they stick out of.
+pub fn touch(g: pblood.graph.Graph, s: Sheet, x: f32, y: f32) -> Touch {
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].kind.gives() is .Some(_) && near(s.cards[i].plug(), x, y) { return .Plug { node: i } }
+        for p in 0..g.nodes[i].kind.ports().len() { if near(s.cards[i].socket(p), x, y) { return .Socket { node: i, port: p } } }
+    }
+    for i in 0..g.nodes.len() {
+        let c = s.cards[i]
+        if x >= c.x && x <= c.x + CARD_W && y >= c.y && y <= c.y + c.h { return .Body { node: i } }
+    }
+    .Nothing
+}
+
+/// The part of the board a window shows: its top left corner and its scale; `z` is 0 until someone
+/// moves it, and the view then follows the shot under the playhead.
+@derive(Copy)
+pub struct Lens { pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0 }
+
+const ZOOM_MIN: f32 = 0.3
+const ZOOM_MAX: f32 = 1.6
+
+/// The lens in use on a board of `w` by `h` points.
+pub fn Lens.on(l: Lens, s: Sheet, lane: u64, w: f32, h: f32) -> Lens {
+    if l.z > 0.0 { return l }
+    let none: (f32, f32) = (0.0, 0.0)
+    let (top, tall) = if lane < s.lanes.len() { s.lanes[lane] } else { none }
+    let z = std.num.clamp(std.num.min(w / (s.w + 40.0), h / (tall + 44.0)), 0.5, 1.0)
+    Lens { x: -20.0, y: top - 28.0, z }
+}
+
+pub fn Lens.to_board(l: Lens, px: f32, py: f32) -> (f32, f32) { (l.x + px / l.z, l.y + py / l.z) }
+pub fn Lens.to_window(l: Lens, p: (f32, f32)) -> (f32, f32) { ((p.0 - l.x) * l.z, (p.1 - l.y) * l.z) }
+
+/// Zooms by `k`, keeping the point under (`px`, `py`) in place.
+pub fn Lens.zoomed(l: Lens, k: f32, px: f32, py: f32) -> Lens {
+    let (x, y) = l.to_board(px, py)
+    let z = std.num.clamp(l.z * k, ZOOM_MIN, ZOOM_MAX)
+    Lens { x: x - px / z, y: y - py / z, z }
+}
+
+// --- cards -------------------------------------------------------------------------------------
+
+/// The setting a card is named after, when it has one.
+priv fn naming(k: pblood.graph.Kind) -> str {
+    match k { .Generator => "generator", .Optics => "mode", .Merge => "merge", .Transition | .Field => "kind", .Track | .Audio => "param", .Output => "name", _ => "" }
+}
+
+pub fn title_of(n: pblood.graph.Node) -> str {
+    let key = naming(n.kind)
+    if key.is_empty() { return n.kind.label() }
+    let v = n.word(key, unquoted(fallback(n.kind, key)))
+    if v.is_empty() { n.kind.label() } else if n.kind == .Generator { v } else { "${n.kind.label()}  $v" }
+}
+
+/// The other settings its author wrote, in one line.
+pub fn note_of(n: pblood.graph.Node) -> str {
+    let s = ""
+    for p in n.params {
+        if p.key == naming(n.kind) { continue }
+        if !s.is_empty() { s.push("  ") }
+        if p.key is "keys" | "speed" | "titles" {
+            let v: Option<std.json.Value> = try std.json.Value.parse(p.json)
+            let count = if v is .Some(l) { l.len() } else { 0 }
+            s.push("$count ${if p.key == "speed" { "speeds" } else { p.key.clone() }}")
+        } else { s.push("${p.key} ${unquoted(p.json)}") }
+    }
+    s
+}
+
+/// A JSON string without its quotes, anything else as it is.
+fn unquoted(json: str) -> str {
+    let v: Option<std.json.Value> = try std.json.Value.parse(json)
+    if v is .Some(x) { if x.as_str() is .Some(s) { return s } }
+    json.clone()
+}
+
+/// The value the engine uses when a setting is absent, as JSON; "" when there is none.
+pub fn fallback(k: pblood.graph.Kind, key: str) -> str {
+    let all = match k {
+        .Clock | .Generator | .Optics | .Overlay => std.json.encode(pblood.shots.ShotSpec {}),
+        .Field => std.json.encode(pblood.shots.FieldSpec { kind: "radial" }),
+        .Merge => std.json.encode(pblood.shots.LayerSpec {}),
+        .Transition => std.json.encode(pblood.shots.TransitionSpec {}),
+        .Audio => std.json.encode(pblood.shots.AudioSpec { param: "exposure", band: "bass", amount: 0.0 }),
+        .Output => std.json.encode(pblood.shots.FilmSpec {}),
+        .Soundtrack => "{\"source\":\"synth\"}",
+        .Track | .Feedback => "{}",
+    }
+    let v: Option<std.json.Value> = try std.json.Value.parse(all)
+    if v is .Some(x) { pblood.json.value(x, key) ?? "" } else { "" }
+}
+
+// --- settings ----------------------------------------------------------------------------------
+
+/// How a setting is turned.
+pub enum Control {
+    Dial { range: Range }
+    /// One of a few words.
+    Choice { of: Vec<str> }
+    Words
+    /// The keyframes of a track: a dial at the playhead.
+    Keys { range: Range }
+    /// Written in the file only.
+    Fixed
+}
+
+priv fn dial(lo: f32, hi: f32, step: f32) -> Control { Control.Dial { range: Range { lo, hi, step } } }
+
+priv fn eases() -> Vec<str> {
+    ["linear", "smoothstep", "quad_out", "quad_in_out", "cubic_in", "cubic_out", "cubic_in_out", "expo_in", "expo_out", "expo_in_out", "circ_in_out"]
+}
+
+/// The parameters a signal may drive, given who follows it.
+priv fn drivable(g: pblood.graph.Graph, i: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let who: Option<pblood.graph.Kind> = if reader(g, g.nodes[i].id) is .Some(r) { .Some(g.nodes[r].kind) } else { .None }
+    if who == .Some(.Merge) || who is .None { for p in pblood.shots.LayerParam.all() { if g.nodes[i].kind == .Track { out.push(p.label()) } } }
+    if who == .Some(.Merge) { return out }
+    for p in pblood.shots.Param.all() { if who is .None || p.shapes_simulation() == (who == .Some(.Generator)) { out.push(p.label()) } }
+    out
+}
+
+/// Bounds of the parameter called `name`, of a shot or of a merge.
+priv fn named_range(name: str) -> Range {
+    if pblood.shots.Param.parse(name) is .Some(p) { return param_range(p) }
+    if name == "soft" { Range { lo: 0.005, hi: 0.6, step: 0.005 } } else if name == "plane" { Range { lo: -1.0, hi: 1.0, step: 0.01 } } else { Range { lo: 0.0, hi: 1.0, step: 0.01 } }
+}
+
+pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
+    let k = g.nodes[i].kind
+    match key {
+        "generator" => { let of: Vec<str> = []; for q in 0u32..7 { of.push(pblood.contract.Generator.from_id(q).label()) }; Control.Choice { of } },
+        "mode" => { let of: Vec<str> = []; for q in 0u32..4 { of.push(pblood.contract.Mode.from_id(q).label()) }; Control.Choice { of } },
+        "merge" => Control.Choice { of: ["stack", "depth", "noise"] },
+        "kind" => Control.Choice { of: if k == .Field { ["radial", "linear", "wave", "noise"] } else { ["dissolve", "depth", "noise", "focus_whip", "transfer"] } },
+        "target" => Control.Choice { of: ["size", "opacity", "reveal"] },
+        "band" => Control.Choice { of: ["sub", "bass", "mid", "high", "onset"] },
+        "param" => Control.Choice { of: drivable(g, i) },
+        "ease" | "rack_ease" => Control.Choice { of: eases() },
+        "invert" | "reticle" => Control.Choice { of: ["false", "true"] },
+        "caption" | "lut" | "name" | "source" => Control.Words,
+        "keys" => Control.Keys { range: named_range(g.nodes[i].word("param", "")) },
+        "speed" => if k == .Field { dial(-2.0, 2.0, 0.05) } else { Control.Fixed },
+        "titles" | "fps" => Control.Fixed,
+        "seconds" => if k == .Transition { dial(0.1, 5.0, 0.05) } else { dial(0.5, 12.0, 0.1) },
+        "start" => dial(0.0, 20.0, 0.1),
+        "seed" => dial(0.0, 999.0, 1.0),
+        "density" => dial(0.1, 1.0, 0.01),
+        "scale" => dial(0.4, 2.0, 0.01),
+        "wobble" => dial(0.0, 2.0, 0.01),
+        "flow" => dial(0.0, 1.5, 0.01),
+        "x" | "y" => dial(-1.0, 1.0, 0.01),
+        "radius" => dial(0.0, 1.5, 0.01),
+        "angle" => dial(-3.14, 3.14, 0.02),
+        "freq" => dial(0.2, 8.0, 0.05),
+        "soft" => if k == .Field { dial(0.01, 1.5, 0.01) } else { dial(0.005, 0.6, 0.005) },
+        "amount" => if k == .Audio { dial(-2.0, 2.0, 0.02) } else if k == .Field { dial(0.0, 2.0, 0.01) } else { dial(0.0, 1.0, 0.01) },
+        "plane" => dial(-1.0, 1.0, 0.01),
+        "focus_from" | "focus_to" => dial(0.0, 1.0, 0.01),
+        "rack_at" => dial(0.0, 10.0, 0.05),
+        "rack_for" => dial(0.05, 10.0, 0.05),
+        "zoom_from" | "zoom_to" => dial(0.5, 3.0, 0.01),
+        "pan_x" | "pan_y" => dial(-0.5, 0.5, 0.005),
+        "roll" => dial(-1.0, 1.0, 0.01),
+        "scale_bar" => dial(0.0, 100.0, 5.0),
+        "um_per_unit" => dial(10.0, 500.0, 5.0),
+        _ => Control.Fixed,
+    }
+}
+
+/// The JSON of a setting: what the film says, or its default.
+pub fn current(n: pblood.graph.Node, key: str) -> str { n.get(key) ?? fallback(n.kind, key) }
+
+/// The dials of node `i`, `t` seconds into its shot.
+pub fn node_knobs(g: pblood.graph.Graph, i: u64, t: f64, fps: u32) -> Vec<Knob> {
+    let out: Vec<Knob> = []
+    let keys = g.nodes[i].kind.params()
+    for k in 0..keys.len() {
+        let target = Target.Setting { node: i.to_u32(), key: k.to_u32() }
+        match control(g, i, keys[k]) {
+            .Dial { range } => {
+                let value = std.num.parse_f32(current(g.nodes[i], keys[k])) ?? 0.0
+                // a value set by hand beyond the dial stretches it rather than being clamped
+                let wide = Range { lo: std.num.min(range.lo, value), hi: std.num.max(range.hi, value), step: range.step }
+                out.push(Knob { target, label: keys[k].clone(), value, range: wide })
+            },
+            .Keys { range } => {
+                let ks: Option<Vec<pblood.shots.Key>> = try pblood.shots.decode_keys(current(g.nodes[i], keys[k]))
+                if ks is .Some(l) {
+                    let mark: KeyMark = if key_at(l, t, fps) is .Some(_) && l.len() > 1 { .Here } else if l.len() > 1 { .Between } else { .Constant }
+                    out.push(Knob { target, label: g.nodes[i].word("param", "value"), value: pblood.shots.keys_at(l, t), range, mark })
+                }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// The JSON that gives setting `key` of node `i` the value `v`, `t` seconds into its shot.
+pub fn dial_json(g: pblood.graph.Graph, i: u64, key: str, v: f32, t: f64, fps: u32) -> str {
+    if key != "keys" { return dec(v.to_f64()) }
+    let ks: Option<Vec<pblood.shots.Key>> = try pblood.shots.decode_keys(current(g.nodes[i], key))
+    let .Some(l) = ks else { return "[{\"t\":0,\"v\":${dec(v.to_f64())}}]" }
+    if l.len() < 2 { keys_json([pblood.shots.Key { v, ..l[0] }]) } else { keys_json(with_key(l, t, v, fps)) }
+}

@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 99 tests
+blood test                                   # 121 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -197,6 +197,7 @@ scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
 
 | Key | Action |
 |---|---|
+| N | the graph editor |
 | Space | play / pause |
 | ← → | step one frame (`Shift` = ±10) |
 | ↑ ↓ | turn the selected knob one step (`Shift` = ±10) |
@@ -214,8 +215,32 @@ scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
 | S | snapshot (16-bit PNG) |
 | Esc | quit |
 
-`--replay PATH` plays a script of pointer and key events into the studio, and `--headless` runs it without a window: see
+`--replay PATH` plays a script of pointer, wheel and key events into the studio, and `--headless` runs it without a window: see
 `app/replay.blood`.
+
+### The graph editor
+
+The `graph` tab (or N) shows [the film's graph](#the-film-as-a-typed-graph), one lane per shot, under the live picture:
+
+![graph editor](docs/graph.jpg)
+
+- **Wires**: drag from the plug on the right of a card to a socket, or anywhere on a card that takes that type. While a wire is held, the
+  sockets that accept it light up. Drag a socket to lift its wire; drop it in the void to unplug it.
+- **Pieces**: `layer`, `field`, `track`, `audio`, `overlay`, `transition` and `shot` arrive wired to the selected node or to its shot. A new
+  shot goes on from the one before it, with the same specimen and framing. A second row adds nodes you wire yourself.
+- **Settings** of the selected node are in the panel: knobs, choices, texts, and keyframes for a `track`.
+- **Always a film**: a change that makes a valid film is applied at once. A wiring that does not yet is kept as a draft: the editor says
+  what is missing and the picture shows the last complete film. Cmd+S never writes a draft.
+
+| Key | Action |
+|---|---|
+| X or Delete | remove the selected node |
+| Two-finger scroll, or drag the background | move the view |
+| Cmd+scroll, a mouse wheel, `-` `=` | zoom |
+| Shift+= | back to following the shot under the playhead |
+
+Cards are placed by the editor: their position cannot be changed. The film does not store node names, so they are numbered again after
+each edit, and an edit rewrites the JSON in its canonical order. `titles` and `speed` are shown but edited in the file.
 
 ## Architecture
 
@@ -250,7 +275,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `shots/film.blood`, `shots/spec.blood`, `shots/compose.blood` | film, JSON spec, cuts, rack focus, pure frame composition |
 | `shots/tracks.blood`, `shots/transfer.blood`, `shots/overlay.blood` | animated parameters, particle transfer between shots, titles and scale bars |
 | `graph/kinds.blood`, `graph/graph.blood` | node kinds, ports and types; the graph and its JSON |
-| `graph/check.blood`, `graph/film.blood`, `graph/edit.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations |
+| `graph/check.blood`, `graph/film.blood`, `graph/edit.blood`, `graph/build.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations, whole pieces added to a shot |
 | `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit |
 | `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
@@ -260,6 +285,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `agent/server.blood`, `agent/edit.blood` | `pblood mcp`: film tools for agents, validated JSON edits |
 | `app/viewer.blood`, `app/panel.blood` | `pkg/ui` window and its loop; knobs, timeline strip, histogram |
 | `app/studio.blood`, `app/replay.blood` | what a knob edits, undo and keyframes; event scripts for tests |
+| `app/nodes.blood`, `app/board.blood`, `app/board_view.blood` | graph editor: placement of the cards and hit tests; wiring, drafts and pieces; drawing |
 | `native/pb_engine.m` | Metal engine (1 CB, `MTLCounterSampleBuffer`, atomic hot-reload, async readback ring) |
 | `shaders/pblood.metal` | 16×16 tiled cells and Voronoi, agent-based Physarum, Optics v2 (Bright/Phase/Dark/DIC, bi-field DoF, `g3` motion blur, 2-oct halation) |
 

@@ -189,6 +189,12 @@ priv fn parse_keys(tr: TrackSpec, i: u64) -> Vec<Key> fails { SpecError } {
     keys
 }
 
+/// The keys written as `[{"t", "v", "ease"}]`.
+pub fn decode_keys(json: str) -> Vec<Key> fails { SpecError } {
+    let tr = std.json.decode<TrackSpec>("{\"param\":\"\",\"keys\":$json}") catch { e => fail SpecError { msg: "keys: $e" } }
+    parse_keys(tr, 0)?
+}
+
 priv fn key_specs(xs: [Key]) -> Vec<KeySpec> {
     let keys: Vec<KeySpec> = []
     for k in xs { keys.push(KeySpec { t: k.t, v: k.v, ease: ease_label(k.ease) }) }
