@@ -16,6 +16,8 @@ partie, le manque est écrit. `[ ]` : à faire. Une cible n'est jamais présent�
 | M6 | Lever les réserves de M5, studio interactif, puis graphe nodal | **en cours** : budgets 4K, studio et graphe typé faits (voir § 5) |
 | M7 | Satellite JEPA **optionnel** : carte visuelle des presets, critique temporel | **à l'étude**, après M6, soumis à un Go/No-Go (voir § 6) |
 
+Les [idées d’amélioration](#idées-damélioration) restent à choisir, indépendamment de M7.
+
 ---
 
 ## 1. Ce que M4 apporte
@@ -325,6 +327,65 @@ le studio en M6.
   - Lecture non ralentie par le graphe affiché (mesure sur machine chargée, à reprendre au calme).
   - **Limites** : les cartes sont placées automatiquement ; `titles` et `speed` se modifient dans le fichier ; les noms de nœuds sont
     renumérotés à chaque modification, et le JSON est réécrit dans son ordre canonique.
+
+---
+
+## Idées d’amélioration
+
+Ordre conseillé : d’abord **la justesse des images**, puis **la lecture en boucle**, qui permettrait de régler un raccord en
+quelques passages et de comparer deux variantes en mouvement. Les critères ci-dessous sont des cibles à vérifier.
+
+### Justesse des images
+
+- [ ] **Compter la caméra dans les vitesses (défaut).** `g3` ne décrit que le mouvement propre du spécimen, jamais le zoom, le
+  panoramique ni la rotation ; `fern` et `physarum` y écrivent zéro. Constaté à la lecture du shader, pas encore mesuré : un
+  mouvement de caméra rapide reste net, la passe EXR `velocity` est incomplète, et le critique temporel de M7 (§ 6) recalerait mal
+  ses images. Transmettre au shader la caméra de l’image précédente. Vérifier, sur un spécimen immobile et pour chacun des trois
+  mouvements, que l’image précédente recalée par `g3` retombe sur l’image courante ; puis réenregistrer `pblood golden`.
+- [ ] **Étendre `pblood golden` à la 4K et à l’EXR.** Ces sorties, celles du master et de l’archivage, ne sont pas couvertes (§ 5).
+  Ajouter quelques images de chacune, passes du G-buffer comprises. Vérifier qu’une erreur volontaire propre à la 4K, puis une
+  autre dans l’écriture EXR, sont toutes deux trouvées, et noter le temps ajouté au contrôle.
+
+### Monter et comparer dans le studio
+
+- [ ] **Rejouer un raccord en boucle.** Poser deux bornes dans la timeline, écouter l’extrait en boucle et reprendre ces
+  bornes pour `render --from … --to …`. Sur la deuxième transition de [`trail_01`](films/trail_01.json), vérifier après
+  dix tours que le son reste à moins de 45 ms de l’image et que la traînée à l’entrée est celle du film lu depuis le début.
+- [ ] **Isoler une couche.** Dans le graphe, afficher un spécimen seul ou le masquer le temps de régler la fusion.
+  Si sa forme alimente une autre traînée par `trail.of`, continuer à la calculer. En quittant ce mode à la même image,
+  retrouver le rendu initial bit à bit, sans toucher au JSON ni à l’historique d’annulation.
+- [ ] **Comparer deux variantes en mouvement.** Choisir deux vignettes de `pblood vary`, puis basculer de l’une à l’autre
+  au même instant, avec la caméra et le son du film. Vérifier sur un plan de `laminar` que chaque variante donne les mêmes
+  images au début, au milieu et à la fin que son propre export après `--pick`.
+
+### Explorer le spécimen
+
+- [ ] **Balayer la profondeur à temps arrêté.** Tirer d’une seule image une planche de mises au point, du premier plan
+  à l’arrière-plan. Sur [`layers_01`](films/layers_01.json), comparer chaque case à un rendu séparé au même foyer et
+  vérifier que le balayage ne fait avancer ni l’horloge ni les simulations.
+- [ ] **Dessiner un front de croissance.** Ajouter un champ qui révèle le spécimen le long d’une courbe dessinée
+  dans le studio. Enregistrer les points dans les coordonnées du spécimen. Vérifier sur une fougère
+  que le front reste sur la même branche pendant un zoom et suit le même trajet en 720p et en 4K.
+
+### Adapter le film à sa diffusion
+
+- [ ] **Formats vertical et carré.** `--size 1080x1920` est accepté, mais les textes suivent la seule hauteur de l’image : d’après
+  le calcul, pas encore d’après un rendu, le titre de [`launch_01`](films/launch_01.json) déborderait. Borner les textes à la largeur
+  et permettre un cadrage par format. Vérifier en 9:16 et en 1:1 que titres, légendes et barre d’échelle tiennent dans l’image
+  sans se chevaucher, et que les images en 16:9 restent identiques bit à bit.
+- [ ] **Une musique propre à chaque film.** La bande-son `synth` garde le même tempo (100 bpm), la même nappe (55 Hz) et des notes
+  indépendantes de la graine. Rendre réglables tempo, tonalité et graine, puis aimanter les coupes sur les temps dans le studio.
+  Vérifier que, sans ces réglages, le son des films existants ne change pas d’un échantillon, et qu’une coupe aimantée tombe à
+  moins d’une demi-image du temps.
+
+### Préparer et reprendre un export
+
+- [ ] **Voir ce qu’une retouche oblige à recalculer.** Avant de reprendre une séquence EXR, indiquer les plages touchées
+  et pourquoi, en tenant compte des transitions, de `continues` et du son. Tester une légende, une graine et une coupe
+  déplacée. Pour chaque retouche, comparer toutes les passes reprises à un export neuf et compter les images épargnées.
+- [ ] **Emporter un film avec ses sources.** Rassembler dans un dossier le JSON, les LUT et le son externe, avec leurs
+  empreintes et la version du moteur. Déplacer le dossier, rendre sans accès aux originaux sur la même machine et comparer
+  les images et le son décodé. Retirer ensuite une LUT et vérifier que le contrôle la nomme avant la première image.
 
 ---
 
