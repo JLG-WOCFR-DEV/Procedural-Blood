@@ -276,10 +276,10 @@ pub fn heavy(film: pblood.shots.Film, i: u64, target: Target) -> bool {
     match target {
         .Plain { f } => match f {
             .Seconds | .TransSeconds => true,
-            .Seed | .Density | .Scale | .Wobble | .Flow => film.shots[i].generator.simulated() || film.shots[i].trail_on() is .Some(_),
-            _ => film.shots[i].trail_on() is .Some(_),
+            .Seed | .Density | .Scale | .Wobble | .Flow => film.shots[i].generator.simulated() || film.shots[i].leaves_trail(),
+            _ => film.shots[i].leaves_trail(),
         },
-        .Track { p } => p.moves_trail() && film.shots[i].trail_on() is .Some(_),
+        .Track { p } => p.moves_trail() && film.shots[i].leaves_trail(),
         .Setting { .. } => false,
     }
 }

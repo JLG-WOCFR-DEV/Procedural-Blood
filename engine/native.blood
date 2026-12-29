@@ -14,6 +14,7 @@ pub extern service Native {
     fn render(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], trails: [pblood.contract.TrailU]) -> u64 = "pb_engine_render"
     fn trail_width(h: u64) -> u64 = "pb_engine_trail_width"
     fn trail_height(h: u64) -> u64 = "pb_engine_trail_height"
+    fn trail_begin(h: u64, keys: [u64]) -> u64 = "pb_engine_trail_begin"
     fn trail_from(h: u64, key: u64, target: u64, window: u64) -> u64 = "pb_engine_trail_from"
     fn trail_steps(h: u64, us: [pblood.contract.FrameU], trails: [pblood.contract.TrailU], target: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], fields: [pblood.contract.FieldInst]) -> u64 = "pb_engine_trail_steps"
     fn sim_ahead(h: u64, us: [pblood.contract.FrameU], lo: [u32], hi: [u32], segs: [pblood.contract.SegInst], most: u64) -> u64 = "pb_engine_sim_ahead"
@@ -142,10 +143,15 @@ pub fn Engine.render(e: Engine, x: pblood.shots.FrameInputs) -> bool needs { Nat
 /// shows. True once they are all there, none when the engine failed.
 priv fn Engine.advance(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets, ov: pblood.shots.Overrides, mut x: pblood.shots.FrameInputs, most: u64) -> Option<bool> needs { Native } {
     let left = most
+    if x.trails.len() == 0 { return .Some(true) }
+    let keys: Vec<u64> = []
+    for t in x.trails { keys.push((t.key_hi.to_u64() << 32) | t.key_lo.to_u64()) }
+    if Native.trail_begin(e.handle, keys) == 0 { return .None }
     for i in 0..x.trails.len() {
         let t = x.trails[i]
+        let of = x.trail_of[i]
         let target = t.step.to_u64()
-        let found = Native.trail_from(e.handle, (t.key_hi.to_u64() << 32) | t.key_lo.to_u64(), target, film.trail_window(x.trail_shots[i], ov))
+        let found = Native.trail_from(e.handle, keys[i], target, film.trail_window(of, ov))
         let from = found & 0xffff_ffff
         t.since = (found >> 32).to_u32()
         x.trails[i].since = t.since
@@ -154,7 +160,7 @@ priv fn Engine.advance(e: Engine, film: pblood.shots.Film, a: pblood.shots.Asset
             // whole chunks last: the last one is the one a playing film waits for
             let to = from + std.num.min((target - from) % pblood.shots.TRAIL_CHUNK, left - 1)
             left -= to + 1 - from
-            let s = film.trail_steps(a, ov, x.trail_shots[i], t, from, to, Native.trail_width(e.handle), Native.trail_height(e.handle))
+            let s = film.trail_steps(a, ov, of, t, from, to, Native.trail_width(e.handle), Native.trail_height(e.handle))
             if Native.trail_steps(e.handle, s.us, s.trails, target, s.cells, s.segs, s.fields) == 0 { return .None }
             from = to + 1
         }

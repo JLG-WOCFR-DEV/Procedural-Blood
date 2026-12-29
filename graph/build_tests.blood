@@ -98,6 +98,12 @@ test "a trail is put on a generator, follows it and goes" {
     let msg = ""
     let _ = g.add_trail("s0.gen") catch { Bad { msg: x } => { msg = x; "" } }
     assert msg.contains("already has its trail")
+    // and so may a layer of the same shot
+    let both = from_film("{ \"shots\": [{ \"layers\": [{ \"generator\": \"fern\" }] }] }")?
+    let _ = both.add_trail("s0.gen")?
+    assert both.add_trail("s0.gen1")? == "s0.gen1.memory"
+    let two = film_of(both)?.shots[0]
+    assert two.trail is .Some(_) && two.layers[0].trail is .Some(_)
     // it stays on another generator that is no simulation, and on the shot that goes on with this one
     g.apply("{\"op\":\"set\",\"id\":\"s0.gen\",\"params\":{\"generator\":\"fern\"}}")?
     g.fit_memory("s0.gen", false)?

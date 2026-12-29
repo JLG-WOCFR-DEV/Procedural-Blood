@@ -34,8 +34,9 @@
 // Trails (free feedback): a generator's last picture, faded and moved, under the new one. The state
 // is stepped once per film frame like a simulation, but every step draws the generator again, on a
 // grid of PB_TRAIL_HEIGHT lines, from inputs Blood recomposes: `pb_engine_trail_from` tells which
-// steps are missing and `pb_engine_trail_steps` runs them, ahead of the frame that shows them. Two
-// states, one per side of a transition, and up to PB_TRAIL_CKPTS checkpoints.
+// steps are missing and `pb_engine_trail_steps` runs them, ahead of the frame that shows them. Any
+// generator of a frame may have one: `pb_engine_trail_begin` says which it shows, and makes room for as
+// many states, two at least, with PB_TRAIL_KEPT checkpoints each. The room shrinks after a while.
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -101,9 +102,11 @@ enum {
     PB_MARKS = 16,
     PB_PLAN_MAX = 64, // simulations of a film that can have marks
     PB_WALKER = PB_SIM_SLOTS, // the slot after those of the frames
-    PB_TRAIL_SLOTS = 2,
+    PB_TRAIL_SLOTS = PB_MAX_GENS,
     PB_TRAIL_HEIGHT = 720,
-    PB_TRAIL_CKPTS = 6,
+    PB_TRAIL_KEPT = 3,
+    PB_TRAIL_CKPTS = PB_TRAIL_KEPT * PB_TRAIL_SLOTS,
+    PB_CKPT_MOST = PB_TRAIL_CKPTS > PB_CKPT_SLOTS ? PB_TRAIL_CKPTS : PB_CKPT_SLOTS,
     PB_REPLAY_CHUNK = 30 // most simulation steps in one command buffer
 };
 
@@ -212,7 +215,8 @@ typedef struct {
     PbSimMeta trail[PB_TRAIL_SLOTS];
     PbCkptMeta trail_meta[PB_TRAIL_CKPTS];
     uint32_t trail_w, trail_idle, trail_steps; // steps run since the last frame
-    uint64_t trail_clock;
+    int trail_room, trail_less; // trails there is memory for, and frames that needed fewer
+    uint64_t trail_clock; // counts the frames that show trails
     NSMutableArray<id<MTLCommandBuffer>> *trail_cbs; // replays not yet accounted to a frame
 
     uint32_t width, height, ring;
@@ -510,6 +514,26 @@ static void release_trails(PbEngine *e) {
     for (int i = 0; i < 4; i++) e->trail_g[i] = nil;
     for (int i = 0; i < PB_TRAIL_SLOTS; i++) { e->trail_a[i] = e->trail_b[i] = nil; e->trail[i].valid = false; }
     for (int i = 0; i < PB_TRAIL_CKPTS; i++) { e->trail_ckpt[i] = nil; e->trail_meta[i].valid = false; }
+    e->trail_room = e->trail_less = 0;
+}
+
+// The state longest unused, -1 if there is none; `held` counts them.
+static int oldest_trail(const PbEngine *e, int *held) {
+    int oldest = -1;
+    *held = 0;
+    for (int i = 0; i < PB_TRAIL_SLOTS; i++) {
+        if (!e->trail_a[i]) continue;
+        ++*held;
+        if (oldest < 0 || !e->trail[i].valid || (e->trail[oldest].valid && e->trail[i].tick < e->trail[oldest].tick)) oldest = i;
+    }
+    return oldest;
+}
+
+// Where a new trail goes: a place of its own while there is room, that of the oldest otherwise.
+static int trail_place(const PbEngine *e) {
+    int held, oldest = oldest_trail(e, &held);
+    for (int i = 0; i < PB_TRAIL_SLOTS && held < MAX(e->trail_room, 2); i++) if (!e->trail_a[i]) return i;
+    return oldest;
 }
 
 static void invalidate_sim_cache(PbEngine *e) {
@@ -613,7 +637,7 @@ static double ckpt_worth(const PbCkptMeta *c, const PbCkptMeta *all, int n) {
 // Which of the `n` places of `kept` the checkpoint `mine` takes. When all are taken, the least
 // useful checkpoint of all is dropped: -1 if that is this one, or if it is there already.
 static int ckpt_place(const PbCkptMeta *kept, int n, PbCkptMeta *mine) {
-    PbCkptMeta all[PB_CKPT_SLOTS + 1];
+    PbCkptMeta all[PB_CKPT_MOST + 1];
     memcpy(all, kept, (size_t)n * sizeof *kept);
     int victim = -1;
     for (int i = 0; i < n; i++) {
@@ -1066,7 +1090,7 @@ static int trail_ckpt_place(const PbEngine *e, PbCkptMeta *mine) {
         const PbCkptMeta *c = &e->trail_meta[i];
         if (c->valid && c->key == mine->key && c->frame == mine->frame) return c->since == mine->since || !c->since ? -1 : i;
     }
-    return ckpt_place(e->trail_meta, PB_TRAIL_CKPTS, mine);
+    return ckpt_place(e->trail_meta, PB_TRAIL_KEPT * MAX(e->trail_room, 2), mine);
 }
 
 // Lays the trail of generator `i` over its G-buffer. False if its steps were not run.
@@ -1393,6 +1417,26 @@ uint64_t pb_engine_trail_width(uint64_t h) {
 }
 uint64_t pb_engine_trail_height(uint64_t h) { return engine_of(h) ? PB_TRAIL_HEIGHT : 0; }
 
+// The next frame shows the trails `keys`. None of them gives its place to another, and their
+// checkpoints are worth the same.
+uint64_t pb_engine_trail_begin(uint64_t h, const uint64_t *keys, size_t n) {
+    PbEngine *e = engine_of(h);
+    if (!e || n > PB_TRAIL_SLOTS) return 0;
+    e->trail_clock++;
+    for (size_t k = 0; k < n; k++) {
+        for (int i = 0; i < PB_TRAIL_SLOTS; i++) if (e->trail[i].valid && e->trail[i].key == keys[k]) e->trail[i].tick = e->trail_clock;
+        for (int i = 0; i < PB_TRAIL_CKPTS; i++) if (e->trail_meta[i].valid && e->trail_meta[i].key == keys[k]) e->trail_meta[i].asked = e->trail_clock;
+    }
+    int need = MAX((int)n, 2);
+    if (need >= e->trail_room) { e->trail_room = need; e->trail_less = 0; return 1; }
+    if (++e->trail_less < PB_B_IDLE_FRAMES) return 1;
+    e->trail_room = need;
+    e->trail_less = 0;
+    for (int i = PB_TRAIL_KEPT * need; i < PB_TRAIL_CKPTS; i++) { e->trail_ckpt[i] = nil; e->trail_meta[i].valid = false; }
+    for (int held, i = oldest_trail(e, &held); held > need; i = oldest_trail(e, &held)) { e->trail_a[i] = e->trail_b[i] = nil; e->trail[i].valid = false; }
+    return 1;
+}
+
 // First step to run before a frame can show step `target` of trail `key`, `target + 1` if none is,
 // and in the high half the step that state was started at (`TrailU.since`). With a `window`, a trail
 // further than that from anything kept starts over `window` steps back, or a little more so that the
@@ -1431,13 +1475,9 @@ uint64_t pb_engine_trail_steps(uint64_t h, const FrameU *us, size_t n, const Tra
         uint64_t key = trail_key(&trails[0]);
         uint32_t first = trails[0].step, since = trails[0].since;
         int slot = trail_slot(e, key);
-        if (slot < 0) {
-            slot = 0;
-            for (int i = 1; i < PB_TRAIL_SLOTS; i++) if (!e->trail[i].valid || (e->trail[slot].valid && e->trail[i].tick < e->trail[slot].tick)) slot = i;
-        }
+        if (slot < 0) slot = trail_place(e);
         if (!ensure_trail(e, slot)) { snprintf(e->last_error, sizeof e->last_error, "out of GPU memory for a trail"); return 0; }
         PbSimMeta *m = &e->trail[slot];
-        e->trail_clock++;
         id<MTLCommandBuffer> cb = [e->queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (first != since && !(m->valid && m->key == key && m->since == since && m->frame + 1u == first)) {

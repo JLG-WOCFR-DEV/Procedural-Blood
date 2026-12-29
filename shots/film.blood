@@ -32,8 +32,8 @@ pub struct Title {
 }
 
 /// The trail a generator leaves behind: each frame shows what the one before held, a little fainter
-/// and a little moved. Only what moves leaves one. One generator per shot may have a trail, and not
-/// a simulated one, which has its own memory.
+/// and a little moved. Only what moves leaves one. Any generator of a shot may have a trail, but a
+/// simulated one, which has its own memory.
 @derive(Copy, Show)
 pub struct Trail {
     /// Time after which a tenth of it is left.

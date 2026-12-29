@@ -6,11 +6,20 @@ namespace pblood.shots
 /// Steps handed over at once (`PB_REPLAY_CHUNK`).
 pub const TRAIL_CHUNK: u64 = 30
 
-/// Which generator of `shot` leaves a trail: 0 for its own, then its layers.
-pub fn Shot.trail_on(s: Shot) -> Option<(u64, Trail)> {
-    if s.trail is .Some(t) { return .Some((0, t)) }
-    for i in 0..s.layers.len() { if s.layers[i].trail is .Some(t) { return .Some((i + 1, t)) } }
-    .None
+/// A generator of a film: `on` is 0 for the one `shot` is built on, then counts its layers.
+@derive(Copy, Eq, Show)
+pub struct TrailOf {
+    pub shot: u64
+    pub on: u64
+}
+
+/// The trail of generator `on` of a shot, counted as in `TrailOf`.
+fn Shot.trail_on(s: Shot, on: u64) -> Option<Trail> { if on == 0 { s.trail } else { s.layers[on - 1].trail } }
+
+/// True when a generator of the shot leaves a trail.
+pub fn Shot.leaves_trail(s: Shot) -> bool {
+    for on in 0..s.layers.len() + 1 { if s.trail_on(on) is .Some(_) { return true } }
+    false
 }
 
 /// Frames a trail has behind it when `shot` opens: a specimen that has already lived has left one,
@@ -20,8 +29,8 @@ priv fn Film.trail_past(f: Film, shot: u64, t: Trail) -> u64 {
 }
 
 /// Steps behind a frame that `ov` asks to run again after a jump, 0 for all of them.
-pub fn Film.trail_window(f: Film, shot: u64, ov: Overrides) -> u64 {
-    let .Some((_, t)) = f.shots[shot].trail_on() else { return 0 }
+pub fn Film.trail_window(f: Film, of: TrailOf, ov: Overrides) -> u64 {
+    let .Some(t) = f.shots[of.shot].trail_on(of.on) else { return 0 }
     (std.num.max(ov.trail_reach, 0.0) * t.seconds * f.fps.to_f32()).ceil().to_u64()
 }
 
@@ -31,7 +40,7 @@ priv fn Film.first_frame(f: Film, shot: u64) -> u64 {
     n
 }
 
-/// Everything the trail of `shot` depends on, and nothing else: turning a knob of the optics or of a
+/// Everything a trail of `shot` depends on, and nothing else: turning a knob of the optics or of a
 /// title keeps it.
 priv fn Film.trail_key(f: Film, shot: u64, on: u64, t: Trail, a: Assets, ov: Overrides) -> u64 {
     let s = f.shots[shot].clone()
@@ -85,16 +94,22 @@ pub fn FrameInputs.shortened(x: FrameInputs) -> bool {
     false
 }
 
-/// Adds the trail of `shot`, `local` frames into it, to a frame where its own generator is `own` and
+/// Adds the trails of `shot`, `local` frames into it, to a frame where its own generator is `own` and
 /// its first layer `layers`.
-fn Film.leave_trail(f: Film, shot: u64, local: u64, a: Assets, ov: Overrides, own: u64, layers: u64, mut x: FrameInputs) {
-    let .Some((on, t)) = f.shots[shot].trail_on() else { return }
+fn Film.leave_trails(f: Film, shot: u64, local: u64, a: Assets, ov: Overrides, own: u64, layers: u64, mut x: FrameInputs) {
+    for on in 0..f.shots[shot].layers.len() + 1 {
+        if f.shots[shot].trail_on(on) is .Some(t) { f.leave_trail(TrailOf { shot, on }, t, local, a, ov, own, layers, mut x) }
+    }
+}
+
+priv fn Film.leave_trail(f: Film, of: TrailOf, t: Trail, local: u64, a: Assets, ov: Overrides, own: u64, layers: u64, mut x: FrameInputs) {
+    let TrailOf { shot, on } = of
     // the viewer can bring a simulation there
     if on == 0 && (ov.generator ?? f.shots[shot].generator).simulated() { return }
     let key = f.trail_key(shot, on, t, a, ov)
     let dt = 1.0 / f.fps.to_f32()
     let amount = if on > 0 { x.layers[layers + on - 3].trail } else if own == 0 { x.u.trail } else { x.ub.trail }
-    x.trail_shots.push(shot)
+    x.trail_of.push(of)
     x.trails.push(pblood.contract.TrailU {
         layer: (if on == 0 { own } else { layers + on - 1 }).to_u32(),
         key_lo: (key & 0xffff_ffff).to_u32(), key_hi: (key >> 32).to_u32(),
@@ -114,10 +129,11 @@ pub struct TrailSteps {
     pub fields: Vec<pblood.contract.FieldInst> = []
 }
 
-/// Steps `from` to `to` of `at`, a trail of `shot`.
-pub fn Film.trail_steps(f: Film, a: Assets, ov: Overrides, shot: u64, at: pblood.contract.TrailU, from: u64, to: u64, w: u64, h: u64) -> TrailSteps {
+/// Steps `from` to `to` of `at`, the trail of `of`.
+pub fn Film.trail_steps(f: Film, a: Assets, ov: Overrides, of: TrailOf, at: pblood.contract.TrailU, from: u64, to: u64, w: u64, h: u64) -> TrailSteps {
     let out = TrailSteps {}
-    let .Some((on, t)) = f.shots[shot].trail_on() else { return out }
+    let TrailOf { shot, on } = of
+    let .Some(t) = f.shots[shot].trail_on(on) else { return out }
     let past = f.trail_past(shot, t)
     let first = f.first_frame(shot)
     let was: Option<pblood.contract.FrameU> = .None

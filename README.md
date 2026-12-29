@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 173 tests
+blood test                                   # 174 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -145,7 +145,7 @@ and a little moved.
 | `drift_x`, `drift_y` | its own motion, in specimen units per second (0) |
 | `grow`, `spin` | growth (0.2: a fifth larger) and rotation in radians, per second, around the centre of the picture (0) |
 
-What does not move leaves nothing, and stays exactly as sharp as without a trail. One generator per shot may have one, among `cells`,
+What does not move leaves nothing, and stays exactly as sharp as without a trail. The shot and each of its layers may have one, on `cells`,
 `voronoi`, `vogel` and `fern`: the simulated ones have their own memory. The trail lies in the specimen, so the camera moves over it, and it
 goes on through `continues`.
 
@@ -162,6 +162,9 @@ for the length of the shot.
 
 The trail is drawn on a grid of 720 lines whatever the output size, one step per frame, with checkpoints as for the simulations: a frame
 reached by a jump or backwards is bit for bit the one the film plays. A jump far into a long shot replays the steps before it.
+
+Each trail has its own steps: about 2.2 ms of GPU time per frame on an M4, whatever the output size, and up to 70 MiB, given back once
+the film needs fewer. A shot with two layers and three trails takes 7 ms more per frame, and may no longer play at 60 fps.
 
 The studio does not wait for them: it first shows the trail from what is still over a hundredth of it (twice its `seconds`), then runs the
 rest while nothing else happens and draws the picture again. Until then the `stats` tab says `finishing the trail`; most trails look the
@@ -266,7 +269,7 @@ intervals. The answers stay valid when a measure changes: run `pblood triplets` 
 
 ### Reference hashes
 
-`--verify` compares a render with itself; `pblood golden` compares it with the past. It renders 61 frames of
+`--verify` compares a render with itself; `pblood golden` compares it with the past. It renders 66 frames of
 [`golden/reference.json`](golden/reference.json) (every generator, microscope mode, transition, merge and field, animated merges, light and specimens of a layer, specimens that go on over two shots) at 1080p `--strict`, forwards
 then backwards, and compares them with [`golden/hashes.json`](golden/hashes.json). It exits with 1 when a frame moved, and says whether the
 scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).

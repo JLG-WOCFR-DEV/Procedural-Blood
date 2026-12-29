@@ -260,7 +260,16 @@ le studio en M6.
     pire, 0,14 % des valeurs étant à plus d'un demi-niveau. Après : aucune valeur ne diffère de celles d'un moteur neuf, transition comprise.
   - Une borne fixe pour tous les rendus a été écartée : à quatre fois `seconds` l'écart tombe à 0,1 niveau, mais une image n'aurait plus été
     la même selon qu'on y arrive en lisant ou en sautant.
-- [ ] **Limites restantes du feedback et des couches.** Une seule traînée par plan, réglages fixes sur la durée du plan (sauf l'intensité), et un générateur ne
+- [x] **Une traînée par générateur.** Le plan et chacune de ses deux couches peuvent laisser la leur : trois par plan, six pendant une
+  transition. Le moteur garde deux états, ou autant que l'image en montre, et trois checkpoints par traînée ; il rend le reste après 120 images.
+  - **Vérifié** sur un film à six traînées en transition : 16 sauts au hasard, 200 images à rebours et trois finitions après saut
+    raccourci donnent les images de la lecture, bit à bit.
+  - **Coût**, machine chargée, meilleures valeurs relevées en 1080p : 2,2 ms de GPU par traînée et par image, 6,6 à 7,4 ms pour trois. Mémoire :
+    70 Mio par traînée, de 291 à 670 Mio en tout dans l'essai selon que le film en montre une ou six.
+  - **Défaut corrigé au passage** : en pause dans une transition à deux traînées, modifier un seul des deux plans faisait jeter l'état
+    de l'autre, et l'image était refusée. Les traînées d'une image ne se prennent plus leur place.
+  - Film de référence allongé d'un plan à trois traînées : 66 images. L'ancien moteur donne les mêmes 61 premières.
+- [ ] **Limites restantes du feedback et des couches.** Réglages d'une traînée fixes sur la durée du plan (sauf l'intensité), et un générateur ne
   reprend que sa propre image, pas celle d'un autre. Hors du studio, un saut
   lointain rejoue tout ce qui précède ; dans le studio, une traînée de 10 s ne gagne rien avant 20 s de plan.
   Le mode du microscope, l'exposition et l'étalonnage restent ceux du plan : l'optique ne passe qu'une fois, sur la scène fusionnée.

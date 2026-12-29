@@ -55,9 +55,9 @@ pub struct FrameInputs {
     pub parts: Vec<pblood.contract.CellInst>
     pub fields: Vec<pblood.contract.FieldInst>
     pub overlays: Vec<pblood.contract.OverlayInst>
-    /// The trails to show, and the shot each belongs to: their steps are run first (`trail_steps`).
+    /// The trails to show, and the generator each belongs to: their steps are run first (`trail_steps`).
     pub trails: Vec<pblood.contract.TrailU> = []
-    pub trail_shots: Vec<u64> = []
+    pub trail_of: Vec<TrailOf> = []
     pub cursor: Cursor
 }
 
@@ -352,7 +352,7 @@ pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) ->
         let x = FrameInputs { u, ub: u, layers: [], layers_a: 0, cells: move b.cells, segs: move b.segs, parts, fields, overlays, cursor: cur }
         f.extras(cur.shot, cur.local_t, u, a, mut x)
         x.layers_a = x.layers.len()
-        f.leave_trail(cur.shot, cur.local_frame, a, ov, 0, 2, mut x)
+        f.leave_trails(cur.shot, cur.local_frame, a, ov, 0, 2, mut x)
         return x
     }
 
@@ -405,7 +405,7 @@ pub fn compose(f: Film, a: Assets, frame: u64, w: u64, h: u64, ov: Overrides) ->
     x.layers_a = x.layers.len()
     f.extras(cur.shot, cur.local_t, ub, a, mut x)
     // A's stops when it is gone for good; B's goes on while hidden, or it would have to catch up
-    if u.hidden & 1 == 0 { f.leave_trail(cur.shot - 1, len_a + cur.local_frame, a, ov, 0, 2, mut x) }
-    f.leave_trail(cur.shot, cur.local_frame, a, ov, 1, 2 + x.layers_a, mut x)
+    if u.hidden & 1 == 0 { f.leave_trails(cur.shot - 1, len_a + cur.local_frame, a, ov, 0, 2, mut x) }
+    f.leave_trails(cur.shot, cur.local_frame, a, ov, 1, 2 + x.layers_a, mut x)
     x
 }

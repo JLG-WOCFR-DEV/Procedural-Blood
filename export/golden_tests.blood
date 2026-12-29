@@ -12,6 +12,7 @@ test "the reference film covers everything the shaders can draw" {
             seen.push(" gen:${s.generator.label()} mode:${s.mode.label()} trans:${s.transition.kind.label()}")
             for x in s.fields { seen.push(" field:${x.kind.label()} target:${x.target.label()}") }
             if s.trail is .Some(_) { seen.push(" trail:own") }
+            if s.trail is .Some(_) && s.layers.len() == pblood.contract.MAX_LAYERS && s.layers.all({ l => l.trail is .Some(_) }) { seen.push(" trail:all") }
             for m in s.audio { if m.param == .Trail { seen.push(" trail:heard") } }
             for l in s.layers {
                 if l.trail is .Some(_) { seen.push(" trail:layer") }
@@ -29,7 +30,7 @@ test "the reference film covers everything the shaders can draw" {
         for k in [pblood.fields.Kind.Radial, .Linear, .Wave, .Noise] { assert seen.contains(" field:${k.label()} ") }
         for t in [pblood.fields.Target.Size, .Opacity, .Reveal] { assert seen.contains(" target:${t.label()} ") }
         for p in pblood.shots.LayerParam.all() { assert seen.contains(" moves:${p.label()} ") }
-        assert seen.contains(" trail:own ") && seen.contains(" trail:layer ") && seen.contains(" trail:heard ")
+        assert seen.contains(" trail:own ") && seen.contains(" trail:layer ") && seen.contains(" trail:heard ") && seen.contains(" trail:all ")
         assert seen.contains(" hears:specimen ") && seen.contains(" hears:light ")
         // a specimen that goes on: a simulation, then one aged by a speed ramp that carries a
         // simulated layer along; and shots that open on an older specimen

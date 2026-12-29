@@ -15,10 +15,11 @@ priv fn why(json: str) -> str {
 
 priv fn trails_at(f: Film, frame: u64) -> Vec<pblood.contract.TrailU> { compose(f, Assets {}, frame, 640, 360, Overrides {}).trails }
 
-test "a trail belongs to one generator that is not simulated" {
+test "any generator that is not simulated may leave a trail" {
     assert why("{ \"shots\": [{ \"trail\": {} }] }").is_empty()
     assert why("{ \"shots\": [{ \"generator\": \"physarum\", \"trail\": {} }] }").contains("has its own memory")
-    assert why("{ \"shots\": [{ \"trail\": {}, \"layers\": [{ \"trail\": {} }] }] }").contains("only one per shot")
+    assert why("{ \"shots\": [{ \"trail\": {}, \"layers\": [{ \"trail\": {} }, { \"trail\": {} }] }] }").is_empty()
+    assert why("{ \"shots\": [{ \"trail\": {}, \"layers\": [{ \"generator\": \"venation\", \"trail\": {} }] }] }").contains("has its own memory")
     assert why("{ \"shots\": [{ \"trail\": { \"seconds\": 0 } }] }").contains("0.05..10")
     assert why("{ \"shots\": [{ \"trail\": { \"grow\": -1 } }] }").contains("grow")
     let f = film("")?
@@ -65,8 +66,8 @@ test "a step has the same inputs wherever the replay starts" {
     let f = film("")?
     // the shot that goes on, across its opening
     let at = trails_at(f, 160)[0]
-    let whole = f.trail_steps(Assets {}, Overrides {}, 1, at, 60, 130, 320, 180)
-    let part = f.trail_steps(Assets {}, Overrides {}, 1, at, 101, 130, 320, 180)
+    let whole = f.trail_steps(Assets {}, Overrides {}, TrailOf { shot: 1, on: 0 }, at, 60, 130, 320, 180)
+    let part = f.trail_steps(Assets {}, Overrides {}, TrailOf { shot: 1, on: 0 }, at, 101, 130, 320, 180)
     assert whole.us.len() == 71 && part.us.len() == 30 && part.trails[0].step == 101
     for i in 0..30 {
         let a = whole.us[41 + i]
@@ -79,7 +80,7 @@ test "a step has the same inputs wherever the replay starts" {
     assert (whole.us[30].t - 2.0).abs() < 0.0001
     // a layer has its own instances and focal plane, on the grid of its shot
     let l = trails_at(f, 300)[0]
-    let s = f.trail_steps(Assets {}, Overrides {}, 2, l, 58, 60, 320, 180)
+    let s = f.trail_steps(Assets {}, Overrides {}, TrailOf { shot: 2, on: 2 }, l, 58, 60, 320, 180)
     assert s.us.len() == 3 && s.us[0].gen_kind == 0 && s.us[1].cell_first == s.us[0].cell_count && s.segs.len() == 0
     assert s.us[2].cell_first.to_u64() + s.us[2].cell_count.to_u64() == s.cells.len()
 }
@@ -129,13 +130,35 @@ test "a trail is driven only where there is one" {
 
 test "only the one who asks gets a trail that skips its beginning" {
     let f = film("")?
-    assert f.trail_window(0, Overrides {}) == 0
+    assert f.trail_window(TrailOf { shot: 0, on: 0 }, Overrides {}) == 0
     // twice its half second, at 60 images a second
-    assert f.trail_window(0, Overrides { trail_reach: 2.0 }) == 60
+    assert f.trail_window(TrailOf { shot: 0, on: 0 }, Overrides { trail_reach: 2.0 }) == 60
     let x = compose(f, Assets {}, 250, 640, 360, Overrides { trail_reach: 2.0 })
     assert !x.shortened() && x.trails[0].since == 0
     x.trails[1].since = 4
     assert x.shortened()
     // it is the same trail: what was run for one serves the other
     assert x.trails[0].key_lo == trails_at(f, 250)[0].key_lo
+}
+
+test "each generator of a shot has a trail of its own" {
+    let f = film(", \"layers\": [{ \"generator\": \"fern\", \"trail\": { \"seconds\": 1, \"amount\": 0.6 } }, { \"generator\": \"cells\", \"trail\": { \"seconds\": 2 } }]")?
+    let x = compose(f, Assets {}, 60, 640, 360, Overrides {})
+    let t = x.trails
+    assert t.len() == 3 && x.trail_of == [TrailOf { shot: 0, on: 0 }, TrailOf { shot: 0, on: 1 }, TrailOf { shot: 0, on: 2 }]
+    // its own place in the frame, settings and state
+    assert t[0].layer == 0 && t[1].layer == 2 && t[2].layer == 3
+    assert t[0].keep < t[1].keep && t[1].keep < t[2].keep && t[1].amount == 0.6 && t[2].amount == 1.0
+    assert t[0].key_lo != t[1].key_lo && t[1].key_lo != t[2].key_lo && t[0].key_lo != t[2].key_lo
+    // the others do not make one start over
+    assert t[0].key_lo == trails_at(film("")?, 60)[0].key_lo
+    // its own steps, and its own way back after a jump
+    for on in 0..3 {
+        let s = f.trail_steps(Assets {}, Overrides {}, x.trail_of[on], t[on], 60, 60, 320, 180)
+        assert s.us.len() == 1 && s.us[0].gen_kind == [3u32, 4, 0][on]
+        assert f.trail_window(x.trail_of[on], Overrides { trail_reach: 2.0 }) == [60u64, 120, 240][on]
+    }
+    // the viewer can bring a simulation in place of the shot's own: its layers keep theirs
+    let v = compose(f, Assets {}, 60, 640, 360, Overrides { generator: .Some(.Physarum) })
+    assert v.trails.len() == 2 && v.trails[0].layer == 2 && v.trail_of[0].on == 1
 }
