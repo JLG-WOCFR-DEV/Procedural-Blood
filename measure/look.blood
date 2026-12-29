@@ -12,6 +12,7 @@ const SIDE: u64 = 256
 /// Octaves of `Look.spectrum`: from 1-2 waves per picture height to 64-128.
 const OCTAVES: u64 = 7
 
+@derive(std.Json)
 pub struct Look {
     /// Mean density of the specimen, 0 (empty) to 1.
     pub cover: f32 = 0.0
@@ -90,6 +91,9 @@ pub fn Look.distance(x: Look, y: Look) -> f32 {
     sum += moved * moved / 0.09
     sum.sqrt()
 }
+
+/// The same shapes without colours.
+pub fn Look.shape(x: Look) -> Look { Look { cover: x.cover, size: x.size, angle: x.angle, alignment: x.alignment, spectrum: x.spectrum.clone() } }
 
 /// A picture of one number per point.
 pub struct Field { pub w: u64, pub h: u64, pub v: Vec<f32> }

@@ -294,6 +294,8 @@ classe pas les couleurs à la place des formes. Quatre méthodes : grille aléat
 
 1. **Filtre sans interface.** 200 triplets jugés par l'utilisateur (« A ressemble-t-il plus à B ou à C ? »). Si JEPA ne dépasse
    pas les descripteurs classiques d'au moins 5 points d'accord, l'essai s'arrête ici.
+   La page est prête (`pblood triplets`, sept générateurs, 504 variantes en fond noir) ; il reste à la remplir. Avec 200 réponses,
+   chaque pourcentage est connu à environ 6 points près : l'écart entre deux méthodes devra se lire sur les triplets où elles divergent.
 2. **Test d'usage.** 20 recherches par méthode restante, grille aléatoire + tags toujours comprise, ordre tiré au sort : retrouver
    un preset qui correspond à une image de référence, en trois minutes au plus.
 

@@ -1,0 +1,241 @@
+/// The 200 triplets: does a person find A closer to B or to C, and which measure agrees with them?
+///
+/// `make` draws a corpus of variations of every generator, under one light and one LUT so that
+/// shapes are judged and not colours, then picks triplets at random. The choice owes nothing to any
+/// measure, or it would favour that measure. Twenty triplets come back later with their sides
+/// swapped: how often the judge agrees with themselves is the most a measure can hope for.
+///
+/// `report` compares the answers with each method. The page is `trial/page.html`.
+namespace pblood.trial
+
+@derive(Show)
+pub struct Bad { pub msg: str }
+
+pub const FILM: str = "trial/plates.json"
+pub const PAGE: str = "trial/page.html"
+
+/// Variations per generator.
+pub const EACH: u64 = 72
+/// Triplets within one generator, for each, and triplets over three generators.
+const WITHIN: u64 = 22
+const ACROSS: u64 = 46
+/// Triplets asked twice.
+const AGAIN: u64 = 20
+/// Fewest questions between a triplet and its return.
+const GAP: u64 = 60
+
+@derive(std.Json)
+pub struct Item { pub id: str, pub generator: str, pub tags: Vec<str>, pub shot: std.json.Value, pub look: pblood.measure.Look }
+
+/// Is `a` closer to `b` (left) or to `c` (right)? `again` is the question it repeats.
+@derive(std.Json)
+pub struct Question { pub a: str, pub b: str, pub c: str, pub again: Option<u64> = .None }
+
+@derive(std.Json)
+pub struct Corpus { pub id: str, pub items: Vec<Item>, pub questions: Vec<Question> }
+
+/// `choice` is `b`, `c`, or `none` when neither is closer.
+@derive(std.Json)
+pub struct Answer { pub n: u64, pub choice: str, pub ms: f64 = 0.0 }
+
+@derive(std.Json)
+pub struct Answers { pub corpus: str, pub answers: Vec<Answer> }
+
+/// `n` different numbers below `below`.
+priv fn some(mut r: pblood.rng.Rng, n: u64, below: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    while out.len() < n {
+        let k = pick(mut r, below)
+        let seen = false
+        for o in out { if o == k { seen = true } }
+        if !seen { out.push(k) }
+    }
+    out
+}
+
+priv fn pick(mut r: pblood.rng.Rng, below: u64) -> u64 {
+    r.state = pblood.rng.pcg(r.state + 1)
+    std.num.min((pblood.rng.u01(r.state) * below.to_f32()).to_u64(), below - 1)
+}
+
+/// The questions, for `groups` of names, in the order they are asked.
+pub fn questions(groups: [Vec<str>], seed: u32) -> Vec<Question> {
+    let r = pblood.rng.Rng { state: pblood.rng.pcg(seed) }
+    let all: Vec<Question> = []
+    for g in groups {
+        for i in 0..WITHIN {
+            let k = some(mut r, 3, g.len())
+            all.push(Question { a: g[k[0]].clone(), b: g[k[1]].clone(), c: g[k[2]].clone() })
+        }
+    }
+    for i in 0..ACROSS {
+        let k = some(mut r, 3, groups.len())
+        let name = [pick(mut r, groups[k[0]].len()), pick(mut r, groups[k[1]].len()), pick(mut r, groups[k[2]].len())]
+        all.push(Question { a: groups[k[0]][name[0]].clone(), b: groups[k[1]][name[1]].clone(), c: groups[k[2]][name[2]].clone() })
+    }
+    for i in 1..all.len() {
+        let j = pick(mut r, i + 1)
+        let t = all[i].clone()
+        all[i] = all[j].clone()
+        all[j] = t
+    }
+    // each return comes GAP questions after its first time
+    let n = all.len()
+    let first = some(mut r, AGAIN, n - GAP)
+    first.sort()
+    let out: Vec<Question> = []
+    let back: u64 = 0
+    for i in 0..n {
+        out.push(all[i].clone())
+        if back < AGAIN && i == first[back] + GAP {
+            let k = at(out, first[back])
+            out.push(Question { a: out[k].a.clone(), b: out[k].c.clone(), c: out[k].b.clone(), again: .Some(k) })
+            back += 1
+        }
+    }
+    out
+}
+
+/// Place in `qs` of the `k`th question that is not a return.
+priv fn at(qs: [Question], k: u64) -> u64 {
+    let seen: u64 = 0
+    for i in 0..qs.len() {
+        if qs[i].again is .Some(_) { continue }
+        if seen == k { return i }
+        seen += 1
+    }
+    0
+}
+
+/// Renders the corpus into `dir` and draws its questions.
+pub fn make(e: pblood.engine.Engine, film: pblood.shots.Film, dir: str) -> Corpus needs { pblood.engine.Native, std.sys.Fs } fails { Bad, pblood.vary.Bad, image.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/img")?
+    let items: Vec<Item> = []
+    let groups: Vec<Vec<str>> = []
+    for i in 0..film.shots.len() {
+        let g = film.shots[i].generator.label()
+        let grid = pblood.vary.Grid.new(e, film, i)
+        grid.numbered = false
+        let names: Vec<str> = []
+        for k in 1..EACH + 1 {
+            grid.add(pblood.vary.at(film.shots[i], 1, 1.0, k)?)?
+            let t = grid.tiles.pop() ?? fail Bad { msg: "no picture" }
+            let id = "${g}_$k"
+            std.sys.Fs.write("$dir/img/$id.jpg", image.jpeg_encode(t.picture, 92)?)?
+            let shot = std.json.Value.parse(t.x.patch()) catch { _ => fail Bad { msg: "bad fields for $id" } }
+            items.push(Item { id: id.clone(), generator: g.clone(), tags: t.x.tags.clone(), shot, look: t.look.clone() })
+            names.push(id)
+        }
+        groups.push(names)
+    }
+    let qs = questions(groups, 1)
+    // what was shown and asked, but not the measures: better ones can be tried on the same answers
+    let h = std.hash.Blake3.new()
+    for x in items { h.update(std.bytes.of_str("${x.id} ${x.shot.encode()}\n")) }
+    h.update(std.bytes.of_str(std.json.encode(qs)))
+    Corpus { id: std.text.to_hex(h.finish().to_vec())[0..12].clone(), items, questions: qs }
+}
+
+/// The page with its questions. It gets no measure and no setting: only names of pictures.
+pub fn page(source: str, c: Corpus) -> str {
+    source.replace("/*DATA*/", "const CORPUS = ${std.json.encode(c.id)}, QUESTIONS = ${std.json.encode(c.questions)};")
+}
+
+/// Ways to say which of two pictures is closer to a third.
+priv const METHODS: [str; 10] = ["all measures", "tags", "cover", "size", "alignment", "spectrum", "lightness", "contrast", "chroma", "shapes only"]
+
+/// How far apart `x` and `y` are by `method`. Only the order of the results means something.
+priv fn apart(method: str, x: Item, y: Item) -> f32 {
+    if method == "all measures" { return x.look.distance(y.look) }
+    if method == "tags" {
+        let n: f32 = 0.0
+        for t in x.tags { if !has(y.tags, t) { n += 1.0 } }
+        for t in y.tags { if !has(x.tags, t) { n += 1.0 } }
+        return n
+    }
+    if method == "spectrum" {
+        let n: f32 = 0.0
+        for i in 0..std.num.min(x.look.spectrum.len(), y.look.spectrum.len()) { n += (x.look.spectrum[i] - y.look.spectrum[i]).abs() }
+        return n
+    }
+    if method == "shapes only" { return x.look.shape().distance(y.look.shape()) }
+    ((x.look.get(method) ?? 0.0) - (y.look.get(method) ?? 0.0)).abs()
+}
+
+priv fn has(xs: [str], t: str) -> bool {
+    for x in xs { if x == t { return true } }
+    false
+}
+
+/// Agreement with the judge: a tie counts for half.
+@derive(Copy)
+struct Score { hits: f32 = 0.0, n: f32 = 0.0 }
+
+priv fn Score.text(s: Score) -> str {
+    if s.n == 0.0 { return "-" }
+    let p = s.hits / s.n
+    // Wilson interval, 95 %
+    let z2: f32 = 3.8416
+    let mid = (p + z2 / (2.0 * s.n)) / (1.0 + z2 / s.n)
+    let half = 1.96 * (p * (1.0 - p) / s.n + z2 / (4.0 * s.n * s.n)).sqrt() / (1.0 + z2 / s.n)
+    "${percent(p)} % (${percent(mid - half)} to ${percent(mid + half)})"
+}
+
+priv fn percent(x: f32) -> i64 { (x * 100.0).round().to_i64() }
+
+priv fn pad(s: str, n: u64) -> str {
+    let out = s.clone()
+    while out.len() < n { out.push(" ") }
+    out
+}
+
+/// What the answers say of each method.
+pub fn report(c: Corpus, a: Answers) -> Vec<str> fails { Bad } {
+    if a.corpus != c.id { fail Bad { msg: "these answers are for corpus ${a.corpus}, not ${c.id}" } }
+    let choice: Vec<str> = Vec.filled(c.questions.len(), "")
+    for x in a.answers {
+        if x.n >= c.questions.len() || (x.choice != "b" && x.choice != "c" && x.choice != "none") { fail Bad { msg: "answer ${x.n} (${x.choice}) makes no sense" } }
+        choice[x.n] = x.choice.clone()
+    }
+    let same: Vec<Score> = []
+    let across: Vec<Score> = []
+    let total: Vec<Score> = []
+    for m in METHODS { same.push(Score {}); across.push(Score {}); total.push(Score {}) }
+    let own = Score {}
+    let none: u64 = 0
+    let asked: u64 = 0
+    for i in 0..c.questions.len() {
+        let q = c.questions[i]
+        if choice[i].is_empty() { continue }
+        if q.again is .Some(k) {
+            // the sides were swapped
+            if choice[k].is_empty() || choice[i] == "none" || choice[k] == "none" { continue }
+            own.n += 1.0
+            if choice[i] != choice[k] { own.hits += 1.0 }
+            continue
+        }
+        asked += 1
+        if choice[i] == "none" { none += 1; continue }
+        let x = item(c, q.a)?
+        let b = item(c, q.b)?
+        let d = item(c, q.c)?
+        for m in 0..METHODS.len() {
+            let left = apart(METHODS[m], x, b)
+            let right = apart(METHODS[m], x, d)
+            let hit: f32 = if left == right { 0.5 } else if (left < right) == (choice[i] == "b") { 1.0 } else { 0.0 }
+            total[m].hits += hit
+            total[m].n += 1.0
+            if x.generator == b.generator { same[m].hits += hit; same[m].n += 1.0 } else { across[m].hits += hit; across[m].n += 1.0 }
+        }
+    }
+    let out: Vec<str> = ["$asked triplets answered, $none without a preference; chance is 50 %"]
+    out.push("you with yourself, on ${own.n.to_u64()} asked twice: ${own.text()}")
+    out.push("${pad("agreement with you", 20)}${pad("all", 24)}${pad("same generator", 24)}three generators")
+    for m in 0..METHODS.len() { out.push("${pad(METHODS[m], 20)}${pad(total[m].text(), 24)}${pad(same[m].text(), 24)}${across[m].text()}") }
+    out
+}
+
+priv fn item(c: Corpus, id: str) -> Item fails { Bad } {
+    for x in c.items { if x.id == id { return x.clone() } }
+    fail Bad { msg: "no picture $id" }
+}

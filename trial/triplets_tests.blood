@@ -1,0 +1,65 @@
+namespace pblood.trial
+
+fn groups() -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for g in ["p", "q", "r", "s", "t", "u", "v"] {
+        let names: Vec<str> = []
+        for k in 1..EACH + 1 { names.push("${g}_$k") }
+        out.push(names)
+    }
+    out
+}
+
+test "200 different questions and 20 returns with their sides swapped" {
+    let qs = questions(groups(), 1)
+    let again: u64 = 0
+    let across: u64 = 0
+    for i in 0..qs.len() {
+        let q = qs[i]
+        assert q.a != q.b && q.a != q.c && q.b != q.c
+        if q.again is .Some(k) {
+            again += 1
+            assert k + GAP <= i && qs[k].again is .None
+            assert q.a == qs[k].a && q.b == qs[k].c && q.c == qs[k].b
+        } else if q.a[0..1] != q.b[0..1] {
+            across += 1
+            assert q.a[0..1] != q.c[0..1] && q.b[0..1] != q.c[0..1]
+        } else { assert q.a[0..1] == q.c[0..1] }
+    }
+    assert qs.len() == 220 && again == 20 && across == 46
+    assert std.json.encode(questions(groups(), 1)) == std.json.encode(qs)
+}
+
+fn thing(id: str, cover: f32, tags: Vec<str>) -> Item {
+    Item { id: id.clone(), generator: "cells", tags: tags.clone(), shot: std.json.Value.parse("{}") ?? std.json.Value.Null, look: pblood.measure.Look { cover, size: 0.1 } }
+}
+
+fn small() -> Corpus {
+    Corpus { id: "x", items: [thing("a", 0.5, ["dense"]), thing("b", 0.45, ["sparse"]), thing("c", 0.1, ["dense"])],
+        questions: [Question { a: "a", b: "b", c: "c" }, Question { a: "a", b: "c", c: "b" }, Question { a: "a", b: "c", c: "b", again: .Some(0) }] }
+}
+
+fn line(r: [str], name: str) -> str {
+    for l in r { if l.starts_with(name) { return l.clone() } }
+    ""
+}
+
+test "the report counts agreement, ties and constancy" {
+    // the judge follows the cover: b both times, whichever side it is on
+    let r = report(small(), Answers { corpus: "x", answers: [Answer { n: 0, choice: "b" }, Answer { n: 1, choice: "c" }, Answer { n: 2, choice: "c" }] })?
+    assert r[0].starts_with("2 triplets answered, 0 without") && r[1].contains("on 1 asked twice: 100 %")
+    assert line(r, "cover ").contains("100 %") && line(r, "tags ").contains(" 0 %") && line(r, "lightness ").contains(" 50 %")
+}
+
+test "answers without a preference are left out, answers to another corpus refused" {
+    let r = report(small(), Answers { corpus: "x", answers: [Answer { n: 0, choice: "none" }] })?
+    assert r[0].starts_with("1 triplets answered, 1 without")
+    let other = try report(small(), Answers { corpus: "y", answers: [] })
+    let silly = try report(small(), Answers { corpus: "x", answers: [Answer { n: 9, choice: "b" }] })
+    assert other.is_err() && silly.is_err()
+}
+
+test "the page gets names of pictures and no measure" {
+    let p = page("<script>/*DATA*/</script>", small())
+    assert p.contains("CORPUS = \"x\"") && p.contains("\"a\":\"a\"") && !p.contains("cover") && !p.contains("dense")
+}

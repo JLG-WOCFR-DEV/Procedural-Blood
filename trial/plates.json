@@ -1,0 +1,12 @@
+{
+  "name": "plates", "fps": 30, "seed": 1,
+  "shots": [
+    {"generator": "cells", "mode": "darkfield", "seconds": 1, "seed": 11, "start": 1, "zoom_from": 1, "zoom_to": 1, "focus_from": 0.5, "focus_to": 0.5},
+    {"generator": "laminar", "mode": "darkfield", "seconds": 1, "seed": 11, "start": 5, "zoom_from": 1, "zoom_to": 1, "focus_from": 0.5, "focus_to": 0.5},
+    {"generator": "voronoi", "mode": "darkfield", "seconds": 1, "seed": 11, "start": 1, "zoom_from": 1, "zoom_to": 1, "focus_from": 0.5, "focus_to": 0.5},
+    {"generator": "vogel", "mode": "darkfield", "seconds": 1, "seed": 11, "start": 1, "zoom_from": 1, "zoom_to": 1, "focus_from": 0.5, "focus_to": 0.5},
+    {"generator": "fern", "mode": "darkfield", "seconds": 1, "seed": 11, "start": 1.5, "zoom_from": 1, "zoom_to": 1, "focus_from": 0.5, "focus_to": 0.5},
+    {"generator": "venation", "mode": "darkfield", "seconds": 1, "seed": 11, "start": 6, "zoom_from": 1, "zoom_to": 1, "focus_from": 0.5, "focus_to": 0.5},
+    {"generator": "physarum", "mode": "darkfield", "seconds": 1, "seed": 11, "start": 6, "zoom_from": 1, "zoom_to": 1, "focus_from": 0.5, "focus_to": 0.5}
+  ]
+}
