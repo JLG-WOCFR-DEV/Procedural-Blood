@@ -286,6 +286,8 @@ le studio en M6.
     identiques à la lecture, bit à bit. Le film de référence d'avant donne les mêmes 66 images.
   - Retirer une couche, ou en faire une simulation dans l'éditeur, retire les traînées faites de son image. L'image d'une simulation ne peut pas
     être reprise : il faudrait rejouer ses pas avec ceux de la traînée.
+- [x] **Film de démonstration des traînées** : `films/wake_01.json`, 21,5 s avec le son, quatre plans. Une traînée qui repart en arrière, le sillage
+  d'une fougère montré avant la fougère, un sillage qui s'ouvre sur les basses, puis trois traînées à la fois. Aucun changement du moteur.
 - [ ] **Limites restantes du feedback et des couches.** La durée d'une traînée (`seconds`) est fixe dans un plan. Un générateur
   peut reprendre l'image d'un autre, mais pas celle d'une simulation. Hors du studio, un saut
   lointain rejoue tout ce qui précède ; dans le studio, une traînée de 10 s ne gagne rien avant 20 s de plan.
