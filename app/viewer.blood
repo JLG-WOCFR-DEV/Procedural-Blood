@@ -109,6 +109,11 @@ pub struct State {
     pub quit: bool = false
     /// The picture shows a trail that skipped its beginning: the whole one is on its way.
     pub rough: bool = false
+    /// The simulations are being run ahead, from `ahead_at` on, so that jumps start from close by.
+    pub ahead: bool = false
+    pub ahead_at: u64 = 0
+    /// States are still missing.
+    pub readying: bool = false
     pub timings: pblood.engine.Timings = pblood.engine.Timings {}
     pub fps_ema: f32 = 0.0
     pub last_present: u64 = 0
@@ -155,6 +160,12 @@ const SETTLE_NS: u64 = 180_000_000
 /// After a jump, a trail is first shown from what is over a hundredth of it: the rest comes while
 /// nothing else happens.
 const TRAIL_REACH: f32 = 2.0
+
+/// Rest after the last picture before the simulations are run ahead.
+const AHEAD_NS: u64 = 300_000_000
+
+/// Steps to run at once, after `n` that took `ns`: the window must not feel them.
+fn pace(n: u64, ns: u64) -> u64 { if ns > 30_000_000 { std.num.max(n / 2, 1) } else if ns < 12_000_000 { std.num.min(n * 2, 30) } else { n } }
 
 /// A studio on `film`, whose text is `text`.
 pub fn open_state(film: pblood.shots.Film, text: str) -> State {
@@ -457,7 +468,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     line(mut v, "sub", "${s.width}x${s.height}  Metal ($prec)", dim)
                     line(mut v, "shot", "shot ${s.shot + 1}/${s.shots}  ${s.gen_label}  ${s.mode_label}", mono)
                     line(mut v, "view", "view $dbg_label  focus ${pblood.stats.f2(s.focus)} ${if s.focus_ov < 0.0 { "(film)" } else { "(preview)" }}", mono)
-                    line(mut v, "play", if s.playing { "playing  ${pblood.stats.f2(s.fps_ema)} fps" } else if s.rough { "paused  finishing the trail" } else { "paused" }, mono)
+                    line(mut v, "play", if s.playing { "playing  ${pblood.stats.f2(s.fps_ema)} fps" } else if s.rough { "paused  finishing the trail" } else if s.readying { "paused  getting ready for jumps" } else { "paused" }, mono)
                     line(mut v, "g0", "sim+gen   ${pblood.stats.f2(s.timings.sim + s.timings.gen)}   B+blend ${pblood.stats.f2(s.timings.blend)}", mono)
                     line(mut v, "g1", "optics    ${pblood.stats.f2(s.timings.optics)}", mono)
                     line(mut v, "g2", "dof/mb    ${pblood.stats.f2(s.timings.dof)}", mono)
@@ -736,6 +747,9 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
     let st_film = stamp_of(o.film)
     let st_assets = asset_stamps(film)
     let last_poll: u64 = 0
+    let sims = pblood.shots.Simulations {}
+    let sims_of: u64 = 0
+    let at_once: u64 = 8
 
     let r = if o.headless { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
     defer r.close()
@@ -753,6 +767,7 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
             if s.playing { sh.at("tick", s.next_due, Msg.Tick) }
             else if s.pending { sh.at("settle", s.settle_at, Msg.Tick) }
             else if s.dirty || s.rough || (o.quit_after > 0 && s.rendered >= o.quit_after) { sh.frame() }
+            else if s.ahead { sh.at("ahead", s.ahead_at, Msg.Tick) }
             else { sh.at("watch", last_poll + 250_000_000, Msg.Tick) }
         } },
         { _w, s, mut v => { draw(s, mut v) } },
@@ -804,6 +819,8 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
                     s.fps_ema = if s.fps_ema == 0.0 { inst } else { s.fps_ema * 0.9 + inst * 0.1 }
                 }
                 s.last_present = now
+                s.ahead = true
+                s.ahead_at = now + AHEAD_NS
                 s.rss = pblood.engine.Native.rss()
                 s.gpu_mem = pblood.engine.Native.gpu_allocated(e.handle)
                 r.invalidate(ui.app.MAIN)
@@ -813,6 +830,17 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
                 .Some(done) => { s.dirty = done },
                 .None => { s.rough = false; s.status = e.last_error(); r.invalidate(ui.app.MAIN) },
             }
+        } else if s.ahead && !s.playing && !s.pending && now >= s.ahead_at {
+            // since the last picture, the film or the shot at hand may have changed
+            if sims_of != s.rendered { sims_of = s.rendered; sims = film.simulations(ready.assets, film.cursor(s.frame).shot) }
+            let t0 = std.perf.now_ns()
+            match e.look_ahead(sims, at_once) {
+                .Some(done) => { s.ahead = !done; at_once = pace(at_once, std.perf.now_ns() - t0) },
+                .None => { s.ahead = false; s.status = e.last_error() },
+            }
+            // a new time each time: an alarm rings once
+            s.ahead_at = r.now_ns() + 1_000_000
+            if s.readying != s.ahead { s.readying = s.ahead; r.invalidate(ui.app.MAIN) }
         }
         if at_step < steps.len() && now >= step_due && s.rendered > 0 {
             step_due = now + 30_000_000
@@ -857,7 +885,7 @@ priv fn State.report(s: State) -> str {
         for k in shown_knobs(s) { if k.target == want { t = "${k.label}=${dec(k.value.to_f64())} ${k.mark}" } }
         t
     } else { "-" }
-    "studio: ${if s.sound_len > 0.0 { "sound at most ${dec(s.sound_off)} ms off, ${s.sound_cues} starts, " } else { "" }}frame ${s.frame}/${s.total - 1} shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered}${if s.rough { " rough" } else { "" }} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
+    "studio: ${if s.sound_len > 0.0 { "sound at most ${dec(s.sound_off)} ms off, ${s.sound_cues} starts, " } else { "" }}frame ${s.frame}/${s.total - 1} shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered}${if s.rough { " rough" } else if s.readying { " ahead" } else { "" }} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
 }
 
 /// The window closed on unsaved edits: keep them in a file of their own.

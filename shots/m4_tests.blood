@@ -287,3 +287,24 @@ test "a membrane opens where the film says" {
     assert encode_film(decode_film(encode_film(f))?) == encode_film(f)
     assert refused(film.replace("1.0", "1.5"))
 }
+
+test "the simulations of a film, with the frames of each it shows" {
+    let f = decode_film("{ \"fps\": 60, \"shots\": [
+      { \"generator\": \"laminar\", \"seconds\": 2, \"seed\": 5 },
+      { \"generator\": \"cells\", \"seconds\": 2 },
+      { \"generator\": \"cells\", \"seconds\": 2, \"start\": 3, \"transition\": { \"kind\": \"dissolve\", \"seconds\": 1 }, \"layers\": [{ \"generator\": \"venation\" }, { \"generator\": \"fern\" }] },
+      { \"generator\": \"laminar\", \"seconds\": 2, \"seed\": 5, \"transition\": { \"kind\": \"dissolve\", \"seconds\": 1 } } ] }")?
+    let a = Assets { skeletons: f.skeletons() }
+    let p = f.simulations(a, 0)
+    assert p.us.len() == 3 && p.lo == [0, 180, 0] && p.hi == [119, 359, 119]
+    // the veins it grows along come with it, as when it is drawn
+    let v = p.us[1]
+    assert v.seg_first == 0 && v.seg_count > 0 && p.segs.len() == v.seg_count.to_u64()
+    let x = compose(f, a, 330, 640, 360, Overrides {})
+    assert x.layers[0].gen_kind == v.gen_kind && x.layers[0].seg_count == v.seg_count && x.layers[0].seed == v.seed && x.layers[0].density == v.density
+    assert x.segs[x.layers[0].seg_first.to_u64()].ax == p.segs[0].ax
+    // the shot at hand comes first
+    let q = f.simulations(a, 2)
+    assert q.lo == [180, 0, 0] && q.us[1].seed == p.us[2].seed
+    assert specimen_01().simulations(Assets {}, 0).us.len() == 0
+}

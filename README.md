@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 171 tests
+blood test                                   # 173 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -301,6 +301,9 @@ scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
 - **Keyframes**: a look knob is a constant until you press ◇, which sets a key at the playhead. From then on, turning it sets a key.
 - **Timeline**: shots, transitions, soundtrack and keyframes. Press or drag to scrub.
 - **Sound**: playing the film plays its soundtrack, kept within 45 ms of the picture's clock. An edit that changes the score is heard at once.
+- **Jumps in simulations**: while the film rests, the studio runs its simulations (`laminar`, `venation`, `physarum`) ahead and keeps up to
+  16 of their states, spread over the film, so that a jump replays few steps. The stats tab says "getting ready for jumps" meanwhile.
+  They take 17 MB each (21 for `physarum`), given back when the film has no simulation left. The picture is the same with or without them.
 - **Histogram** of the picture on screen, with the share of pixels in the first and last bins.
 - **Nothing is lost**: every edit can be undone, a file changed by another program is never overwritten without a second Cmd+S, and
   edits still unsaved when the window closes are kept in `out/unsaved_<name>.json`.

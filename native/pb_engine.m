@@ -27,6 +27,9 @@
 //   <= local_frame and deterministically replays the rest: about a third of the shot at worst. A
 //   replay longer than PB_REPLAY_CHUNK steps is committed in pieces ahead of the frame, so it never
 //   holds the GPU in one long command buffer.
+//   The studio adds up to PB_MARKS states spread evenly over the film (`pb_engine_sim_ahead`), so that a
+//   jump anywhere starts from close by. A slot of its own, the walker, runs the simulations towards
+//   them between frames; frames that pass by leave them too.
 
 // Trails (free feedback): a generator's last picture, faded and moved, under the new one. The state
 // is stepped once per film frame like a simulation, but every step draws the generator again, on a
@@ -95,6 +98,9 @@ enum {
     PB_SIM_HEIGHT = 1080,
     PB_CKPT_SLOTS = 8,
     PB_CKPT_STRIDE = 30,
+    PB_MARKS = 16,
+    PB_PLAN_MAX = 64, // simulations of a film that can have marks
+    PB_WALKER = PB_SIM_SLOTS, // the slot after those of the frames
     PB_TRAIL_SLOTS = 2,
     PB_TRAIL_HEIGHT = 720,
     PB_TRAIL_CKPTS = 6,
@@ -147,6 +153,12 @@ typedef struct {
     bool valid;
 } PbSimMeta;
 
+// A simulation of the film, and the frames of it that the film shows. `u` is its place in the list.
+typedef struct {
+    uint64_t key;
+    uint32_t lo, hi, u;
+} PbPlan;
+
 // Where a generator finds its instances, and the size it draws at.
 typedef struct {
     __unsafe_unretained id<MTLBuffer> cells, segs;
@@ -180,14 +192,21 @@ typedef struct {
     id<MTLCommandBuffer> pending_cb[PB_READBACK_SLOTS];
     // Lazy-allocated Class B simulation state + deterministic checkpoint cache
     uint32_t sim_w, sim_h;
-    id<MTLTexture> sim_a[PB_SIM_SLOTS], sim_b[PB_SIM_SLOTS];
-    PbSimMeta sim[PB_SIM_SLOTS];
+    id<MTLTexture> sim_a[PB_SIM_SLOTS + 1], sim_b[PB_SIM_SLOTS + 1];
+    PbSimMeta sim[PB_SIM_SLOTS + 1];
     id<MTLTexture> ckpt_tex[PB_CKPT_SLOTS];
     PbCkptMeta ckpt_meta[PB_CKPT_SLOTS];
     // Physarum only: agents of each live simulation and checkpoint, and the deposit grid
-    id<MTLBuffer> agents[PB_SIM_SLOTS], ckpt_agents[PB_CKPT_SLOTS], deposit;
+    id<MTLBuffer> agents[PB_SIM_SLOTS + 1], ckpt_agents[PB_CKPT_SLOTS], deposit;
     uint64_t sim_lru_clock, sim_frame; // counts encoded frames
     int sim_slots; // live simulations allowed: two, or what the frame needs
+    // Marks: every `mark_stride` frames of the simulations in `plan`. Empty but in the studio.
+    id<MTLTexture> mark_tex[PB_MARKS];
+    id<MTLBuffer> mark_agents[PB_MARKS];
+    PbCkptMeta mark_meta[PB_MARKS];
+    PbPlan plan[PB_PLAN_MAX];
+    int plan_n;
+    uint32_t mark_stride;
     // Trails, allocated by the first one. After a step, `trail_b` holds what the picture lacks of it.
     id<MTLTexture> trail_g[4], trail_a[PB_TRAIL_SLOTS], trail_b[PB_TRAIL_SLOTS], trail_ckpt[PB_TRAIL_CKPTS];
     PbSimMeta trail[PB_TRAIL_SLOTS];
@@ -496,7 +515,8 @@ static void release_trails(PbEngine *e) {
 static void invalidate_sim_cache(PbEngine *e) {
     for (int i = 0; i < PB_TRAIL_SLOTS; i++) e->trail[i].valid = false;
     for (int i = 0; i < PB_TRAIL_CKPTS; i++) e->trail_meta[i].valid = false;
-    for (int i = 0; i < PB_SIM_SLOTS; i++) e->sim[i].valid = false;
+    for (int i = 0; i <= PB_WALKER; i++) e->sim[i].valid = false;
+    for (int i = 0; i < PB_MARKS; i++) e->mark_meta[i].valid = false;
     for (int i = 0; i < PB_CKPT_SLOTS; i++) e->ckpt_meta[i].valid = false;
 }
 
@@ -623,6 +643,45 @@ static void save_ckpt(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, u
     dispatch2d(enc, e->p.sim_copy, e->sim_w, e->sim_h);
     if (agents) copy_buffer(e, enc, e->agents[slot], e->ckpt_agents[victim]);
     e->ckpt_meta[victim] = mine;
+}
+
+// Marks `p` needs, `stride` frames apart: one at or before the first frame shown, then all to the last.
+static uint32_t marks_of(const PbPlan *p, uint32_t stride) { return p->hi / stride - p->lo / stride + (p->lo >= stride); }
+
+static bool mark_wanted(const PbEngine *e, uint64_t key, uint32_t frame) {
+    if (!frame || !e->mark_stride || frame % e->mark_stride) return false;
+    for (int i = 0; i < e->plan_n; i++) {
+        const PbPlan *p = &e->plan[i];
+        if (p->key == key) return frame <= p->hi && frame + e->mark_stride > p->lo;
+    }
+    return false;
+}
+
+// The last of `n` kept states of `key` at or before `frame`, -1 if none.
+static int kept_before(const PbCkptMeta *kept, int n, uint64_t key, uint32_t frame) {
+    int best = -1;
+    for (int i = 0; i < n; i++) {
+        if (kept[i].valid && kept[i].key == key && kept[i].frame <= frame && (best < 0 || kept[i].frame > kept[best].frame)) best = i;
+    }
+    return best;
+}
+
+// Keeps the state of (`key`, `frame`) if the plan wants it. Without memory for it, does nothing.
+static void save_mark(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, uint64_t key, uint32_t frame, bool agents) {
+    if (!mark_wanted(e, key, frame)) return;
+    int at = kept_before(e->mark_meta, PB_MARKS, key, frame), place = -1;
+    if (at >= 0 && e->mark_meta[at].frame == frame) return;
+    for (int i = 0; i < PB_MARKS && place < 0; i++) if (!e->mark_meta[i].valid) place = i;
+    if (place < 0) return;
+    if (!e->mark_tex[place]) e->mark_tex[place] = make_tex(e->device, MTLPixelFormatRGBA16Float, e->sim_w, e->sim_h, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, MTLStorageModePrivate);
+    if (agents && !e->mark_agents[place]) e->mark_agents[place] = [e->device newBufferWithLength:PB_AGENTS * 16u options:MTLResourceStorageModePrivate];
+    if (!e->mark_tex[place] || (agents && !e->mark_agents[place])) return;
+    [enc setComputePipelineState:e->p.sim_copy];
+    [enc setTexture:e->sim_a[slot] atIndex:0];
+    [enc setTexture:e->mark_tex[place] atIndex:1];
+    dispatch2d(enc, e->p.sim_copy, e->sim_w, e->sim_h);
+    if (agents) copy_buffer(e, enc, e->agents[slot], e->mark_agents[place]);
+    e->mark_meta[place] = (PbCkptMeta){ .key = key, .frame = frame, .valid = true };
 }
 
 uint64_t pb_engine_create(uint64_t w, uint64_t h, const uint8_t *header, size_t header_len,
@@ -873,6 +932,38 @@ static void commit_replay(PbEngine *e, id<MTLCommandBuffer> __strong *cb, uint32
     *cb = [e->queue commandBuffer];
 }
 
+// Puts a kept state into `slot`.
+static void restore_sim(id<MTLCommandBuffer> cb, PbEngine *e, int slot, id<MTLTexture> tex, id<MTLBuffer> agents) {
+    blit_tex(cb, tex, e->sim_a[slot]);
+    if (!agents) return;
+    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+    [b copyFromBuffer:agents sourceOffset:0 toBuffer:e->agents[slot] destinationOffset:0 size:PB_AGENTS * 16u];
+    [b endEncoding];
+}
+
+// Film frame `s` of the simulation `su` describes, whose vein segments start at `su->seg_first`.
+static void step_sim(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, FrameU *su, uint32_t s, id<MTLBuffer> segs) {
+    uint32_t fps = su->fps ? su->fps : 60;
+    su->sim_width = (float)e->sim_w;
+    su->sim_height = (float)e->sim_h;
+    su->t = (float)s / (float)fps;
+    su->dt = 1.0f / (float)fps;
+    su->frame = s;
+    su->local_frame = s;
+    if (su->gen_kind == PB_GEN_PHYSARUM) { step_physarum(e, enc, slot, su); return; }
+    uint32_t is_init = s == 0u;
+    id<MTLComputePipelineState> ps = su->gen_kind == PB_GEN_LAMINAR ? e->p.sim_laminar_step : e->p.sim_venation_step;
+    [enc setComputePipelineState:ps];
+    [enc setBytes:su length:sizeof *su atIndex:0];
+    [enc setBuffer:segs offset:su->seg_first * sizeof(SegInst) atIndex:1];
+    [enc setBytes:&is_init length:4 atIndex:2];
+    [enc setTexture:e->sim_a[slot] atIndex:0];
+    [enc setTexture:e->sim_b[slot] atIndex:1];
+    if (su->gen_kind == PB_GEN_VENATION) dispatch_tiled16(enc, e->sim_w, e->sim_h);
+    else dispatch2d(enc, ps, e->sim_w, e->sim_h);
+    swap_sim(e, slot);
+}
+
 // Advances a deterministic Class B simulation and returns the texture holding the bit-exact state
 // of `u->local_frame`, replaying from the nearest checkpoint or live state before it. A long replay
 // commits `*cb`, with whatever it already holds, and leaves a new one there: the queue keeps the
@@ -884,7 +975,7 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> __strong
     bool agents = u->gen_kind == PB_GEN_PHYSARUM;
     if (!ensure_sim_targets(e, slot) || (agents && !ensure_agents(e, slot))) return nil;
     PbSimMeta *m = &e->sim[slot];
-    uint32_t target = u->local_frame, fps = u->fps ? u->fps : 60;
+    uint32_t target = u->local_frame;
     bool live = m->valid && m->key == key;
     m->tick = ++e->sim_lru_clock;
     m->used = e->sim_frame;
@@ -901,26 +992,18 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> __strong
         c->reach = MAX(c->reach, target);
     }
 
-    // A checkpoint closer to `target` wins (and is required when scrubbing backward)
-    int best = -1;
-    for (int i = 0; i < PB_CKPT_SLOTS; i++) {
-        PbCkptMeta *c = &e->ckpt_meta[i];
-        if (c->valid && c->key == key && c->frame <= target && (best < 0 || c->frame > e->ckpt_meta[best].frame)) best = i;
-    }
-    if (best >= 0 && (!resume || e->ckpt_meta[best].frame > m->frame)) {
-        blit_tex(*cb, e->ckpt_tex[best], e->sim_a[slot]);
-        if (agents) {
-            id<MTLBlitCommandEncoder> b = [*cb blitCommandEncoder];
-            [b copyFromBuffer:e->ckpt_agents[best] sourceOffset:0 toBuffer:e->agents[slot] destinationOffset:0 size:PB_AGENTS * 16u];
-            [b endEncoding];
+    // A kept state closer to `target` wins (and is required when scrubbing backward)
+    int best = kept_before(e->ckpt_meta, PB_CKPT_SLOTS, key, target), mark = kept_before(e->mark_meta, PB_MARKS, key, target);
+    bool marked = mark >= 0 && (best < 0 || e->mark_meta[mark].frame > e->ckpt_meta[best].frame);
+    if (marked || best >= 0) {
+        uint32_t at = marked ? e->mark_meta[mark].frame : e->ckpt_meta[best].frame;
+        if (!resume || at > m->frame) {
+            restore_sim(*cb, e, slot, marked ? e->mark_tex[mark] : e->ckpt_tex[best], !agents ? nil : marked ? e->mark_agents[mark] : e->ckpt_agents[best]);
+            start = at + 1;
         }
-        start = e->ckpt_meta[best].frame + 1;
     }
 
-    id<MTLComputePipelineState> ps = u->gen_kind == PB_GEN_LAMINAR ? e->p.sim_laminar_step : e->p.sim_venation_step;
     FrameU su = *u;
-    su.sim_width = (float)e->sim_w;
-    su.sim_height = (float)e->sim_h;
     if (start <= target) e->steps[cslot] += target - start + 1u;
     // One serial encoder per command buffer: each dispatch sees the previous one's writes
     id<MTLComputeCommandEncoder> enc = nil;
@@ -933,26 +1016,9 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> __strong
         }
         // the SIM pass samples one encoder per command buffer: the first
         if (!enc) enc = e->pass_mask[cslot] & (1u << PB_PASS_SIM) ? [*cb computeCommandEncoder] : begin_pass(e, *cb, PB_PASS_SIM, cslot);
-        su.t = (float)s / (float)fps;
-        su.dt = 1.0f / (float)fps;
-        su.frame = s;
-        su.local_frame = s;
-        if (agents) {
-            step_physarum(e, enc, slot, &su);
-            if (s % PB_CKPT_STRIDE == 0u) save_ckpt(e, enc, slot, key, s, target, true);
-            continue;
-        }
-        uint32_t is_init = s == 0u;
-        [enc setComputePipelineState:ps];
-        [enc setBytes:&su length:sizeof su atIndex:0];
-        [enc setBuffer:e->segs[cslot] offset:u->seg_first * sizeof(SegInst) atIndex:1];
-        [enc setBytes:&is_init length:4 atIndex:2];
-        [enc setTexture:e->sim_a[slot] atIndex:0];
-        [enc setTexture:e->sim_b[slot] atIndex:1];
-        if (u->gen_kind == PB_GEN_VENATION) dispatch_tiled16(enc, e->sim_w, e->sim_h);
-        else dispatch2d(enc, ps, e->sim_w, e->sim_h);
-        swap_sim(e, slot);
-        if (s % PB_CKPT_STRIDE == 0u) save_ckpt(e, enc, slot, key, s, target, false);
+        step_sim(e, enc, slot, &su, s, e->segs[cslot]);
+        if (s % PB_CKPT_STRIDE == 0u) save_ckpt(e, enc, slot, key, s, target, agents);
+        save_mark(e, enc, slot, key, s, agents);
     }
     [enc endEncoding];
     m->key = key;
@@ -1434,6 +1500,99 @@ uint64_t pb_engine_trail_steps(uint64_t h, const FrameU *us, size_t n, const Tra
         [e->trail_cbs addObject:cb];
         e->trail_steps += (uint32_t)n;
         return 1;
+    }
+}
+
+// Closest distance between marks at which PB_MARKS are enough for the whole plan.
+static uint32_t mark_stride_for(const PbPlan *plan, int n) {
+    for (uint32_t k = 1;; k++) {
+        uint32_t stride = k * PB_CKPT_STRIDE, marks = 0;
+        for (int i = 0; i < n; i++) marks += marks_of(&plan[i], stride);
+        if (marks <= PB_MARKS || k == 1000u) return stride;
+    }
+}
+
+// Gets ready for a jump: runs up to `most` steps of the simulations `us`, of which the film shows the
+// frames `lo` to `hi`, towards the first mark still missing, and waits for them. The first ones of the
+// list come first; a simulation may be there several times. 1 once every mark is there, 2 when some
+// are missing, 0 on failure. An empty list gives the memory back.
+uint64_t pb_engine_sim_ahead(uint64_t h, const FrameU *us, size_t n, const uint32_t *lo, size_t lo_n, const uint32_t *hi, size_t hi_n,
+                             const SegInst *segs, size_t seg_n, uint64_t most) {
+    PbEngine *e = engine_of(h);
+    if (!e || lo_n != n || hi_n != n || !most) return 0;
+    e->plan_n = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!is_simulated(us[i].gen_kind) || hi[i] < lo[i] || (size_t)us[i].seg_first + us[i].seg_count > seg_n) return 0;
+        uint64_t key = sim_key_of(&us[i]);
+        int k = 0;
+        while (k < e->plan_n && e->plan[k].key != key) k++;
+        if (k == e->plan_n) {
+            if (k == PB_PLAN_MAX) continue;
+            e->plan[e->plan_n++] = (PbPlan){ .key = key, .lo = lo[i], .hi = hi[i], .u = (uint32_t)i };
+        }
+        e->plan[k].lo = MIN(e->plan[k].lo, lo[i]);
+        e->plan[k].hi = MAX(e->plan[k].hi, hi[i]);
+    }
+    e->mark_stride = mark_stride_for(e->plan, e->plan_n);
+    for (int i = 0; i < PB_MARKS; i++) {
+        PbCkptMeta *c = &e->mark_meta[i];
+        c->valid = c->valid && mark_wanted(e, c->key, c->frame);
+        if (!e->plan_n) { e->mark_tex[i] = nil; e->mark_agents[i] = nil; }
+    }
+    const PbPlan *p = NULL;
+    uint32_t target = 0;
+    for (int i = 0; i < e->plan_n && !p; i++) {
+        for (uint32_t f = MAX(e->plan[i].lo / e->mark_stride, 1u) * e->mark_stride; f <= e->plan[i].hi && !p; f += e->mark_stride) {
+            int at = kept_before(e->mark_meta, PB_MARKS, e->plan[i].key, f);
+            if (at < 0 || e->mark_meta[at].frame != f) { p = &e->plan[i]; target = f; }
+        }
+    }
+    if (!p) {
+        e->sim[PB_WALKER].valid = false;
+        e->sim_a[PB_WALKER] = e->sim_b[PB_WALKER] = nil;
+        e->agents[PB_WALKER] = nil;
+        return 1;
+    }
+    @autoreleasepool {
+        FrameU su = us[p->u];
+        bool agents = su.gen_kind == PB_GEN_PHYSARUM;
+        if (!ensure_sim_targets(e, PB_WALKER) || (agents && !ensure_agents(e, PB_WALKER))) {
+            snprintf(e->last_error, sizeof e->last_error, "out of GPU memory for a simulation");
+            return 0;
+        }
+        id<MTLCommandBuffer> cb = [e->queue commandBuffer];
+        // from the closest state there is: where it stopped, a mark, or a checkpoint a frame left
+        PbSimMeta *m = &e->sim[PB_WALKER];
+        uint32_t start = m->valid && m->key == p->key && m->frame < target ? m->frame + 1u : 0u;
+        int best = kept_before(e->ckpt_meta, PB_CKPT_SLOTS, p->key, target), mark = kept_before(e->mark_meta, PB_MARKS, p->key, target);
+        bool marked = mark >= 0 && (best < 0 || e->mark_meta[mark].frame >= e->ckpt_meta[best].frame);
+        if (marked || best >= 0) {
+            uint32_t at = marked ? e->mark_meta[mark].frame : e->ckpt_meta[best].frame;
+            if (at + 1u > start) {
+                restore_sim(cb, e, PB_WALKER, marked ? e->mark_tex[mark] : e->ckpt_tex[best], !agents ? nil : marked ? e->mark_agents[mark] : e->ckpt_agents[best]);
+                start = at + 1u;
+            }
+        }
+        id<MTLBuffer> veins = seg_n ? [e->device newBufferWithBytes:segs length:seg_n * sizeof *segs options:MTLResourceStorageModeShared] : e->segs[0];
+        uint32_t last = (uint32_t)MIN((uint64_t)target, (uint64_t)start + most - 1u);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        for (uint32_t s = start; s <= last; s++) step_sim(e, enc, PB_WALKER, &su, s, veins);
+        if (last == target) {
+            save_mark(e, enc, PB_WALKER, p->key, target, agents);
+            // no memory for this one: do without the rest
+            int at = kept_before(e->mark_meta, PB_MARKS, p->key, target);
+            if (at < 0 || e->mark_meta[at].frame != target) most = 0;
+        }
+        [enc endEncoding];
+        [cb commit];
+        *m = (PbSimMeta){ .key = p->key, .frame = last, .valid = true };
+        [cb waitUntilCompleted];
+        if (cb.status != MTLCommandBufferStatusCompleted) {
+            snprintf(e->last_error, sizeof e->last_error, "GPU command buffer failed: %s", cb.error.localizedDescription.UTF8String ?: "unknown error");
+            invalidate_sim_cache(e);
+            return 0;
+        }
+        return most ? 2 : 1;
     }
 }
 

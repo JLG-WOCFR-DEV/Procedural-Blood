@@ -214,7 +214,22 @@ le studio en M6.
     compté dans la passe `sim`. Mémoire inchangée : toujours huit checkpoints.
   - Images identiques à celles d'avant : `pblood golden`, et trois films d'essai (2 520 images), eux-mêmes identiques à rebours.
     `render --verify` affiche désormais le nombre de pas rejoués.
-  - Reste : un saut au hasard dans un plan de 24 s peut encore rejouer environ 500 pas. Temps à mesurer au calme.
+- [x] **Sauts dans les simulations, dans le studio.** Pendant les pauses, un état de travail séparé fait avancer les simulations du film par
+  petits lots et en garde 16 états au plus, répartis sur tout le film, en plus des huit checkpoints. La lecture en garde aussi au passage.
+  - **24 sauts au hasard**, contre un moteur neuf sans ces états. Pas rejoués par saut ; les temps, relevés machine chargée, sont des ordres de grandeur :
+
+    | Film | Pas, moyenne | Pas, pire saut | Temps moyen | Préparation |
+    |---|---|---|---|---|
+    | `laminar`, 26 s | 145 → **57** | 522 → **108** | 417 → 184 ms | 5 s |
+    | `venation`, 26 s | 145 → **57** | 522 → **108** | 582 → 225 ms | 6 s |
+    | `physarum`, 26 s | 145 → **57** | 522 → **108** | 605 → 265 ms | 10 s |
+    | quatre plans, quatre simulations | 307 → **97** | 1 162 → **260** | 1 545 → 449 ms | 21 s |
+
+  - Images identiques bit à bit à celles du moteur sans ces états. Mémoire : 17 Mo par état, 21 pour `physarum`, soit 330 Mio au plus.
+  - La taille des lots suit le temps qu'ils prennent, pour que la fenêtre reste réactive. Dans le studio, la préparation du film `laminar`
+    prend ainsi 10 s, contre 5 s d'une traite.
+  - Reste : un saut fait avant la fin de la préparation part de l'état le plus proche déjà gardé ; changer un réglage d'une simulation refait
+    sa préparation ; plus le film est long, plus les états sont espacés. L'export et le MCP n'en ont pas besoin et n'en gardent pas.
 - [x] **Feedback libre : une traînée par plan.** Un générateur non simulé, celui du plan ou une couche, reprend sa propre image de
   l'instant d'avant, affaiblie et déplacée (`trail` : `seconds`, `amount`, `drift_x`, `drift_y`, `grow`, `spin`). Dans le graphe, c'est
   le nœud `feedback` déjà présent, qui porte ces réglages. Même chose dans l'éditeur (bouton `trail`) et le MCP.
@@ -379,7 +394,8 @@ En cas de No-Go, les résultats sont notés ici et le satellite est supprimé ; 
 
 1. **Blood décide, Metal exécute.** Les structures GPU sont générées depuis Blood pour le shader *et* pour le moteur ; un
    en-tête périmé est refusé au démarrage.
-2. **`t = frame / fps`.** `compose` est pure. Les simulations se rejouent depuis un checkpoint (huit au plus, serrés près de la tête de lecture).
+2. **`t = frame / fps`.** `compose` est pure. Les simulations se rejouent depuis un checkpoint (huit au plus, serrés près de la tête de lecture ; le studio
+   en garde 16 de plus, répartis sur le film).
 3. **On n'anime pas ce qui définit une simulation.** `density`, `scale` et `wobble` sont refusés sur `laminar`,
    `venation` et `physarum`, car chaque image rejouerait tout depuis zéro.
 4. **`--strict` par défaut** pour tout export.

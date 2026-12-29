@@ -16,6 +16,7 @@ pub extern service Native {
     fn trail_height(h: u64) -> u64 = "pb_engine_trail_height"
     fn trail_from(h: u64, key: u64, target: u64, window: u64) -> u64 = "pb_engine_trail_from"
     fn trail_steps(h: u64, us: [pblood.contract.FrameU], trails: [pblood.contract.TrailU], target: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], fields: [pblood.contract.FieldInst]) -> u64 = "pb_engine_trail_steps"
+    fn sim_ahead(h: u64, us: [pblood.contract.FrameU], lo: [u32], hi: [u32], segs: [pblood.contract.SegInst], most: u64) -> u64 = "pb_engine_sim_ahead"
     fn trail_wait(h: u64) -> u64 = "pb_engine_trail_wait"
     fn render_async(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], trails: [pblood.contract.TrailU], slot: u64) -> u64 = "pb_engine_render_async"
     fn readback_rgb48_wait(h: u64, slot: u64, mut dst: [u8]) -> u64 = "pb_engine_readback_rgb48_wait"
@@ -179,6 +180,12 @@ pub fn Engine.settle(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets,
     let done = e.advance(film, a, whole, mut x, SETTLE_STEPS) ?? return .None
     if Native.trail_wait(e.handle) == 0 { return .None }
     .Some(done)
+}
+
+/// Runs up to `most` steps towards states of the simulations `p` spread over the whole film, so that a
+/// jump starts from a close one. True once they are all there; none when the engine failed.
+pub fn Engine.look_ahead(e: Engine, p: pblood.shots.Simulations, most: u64) -> Option<bool> needs { Native } {
+    match Native.sim_ahead(e.handle, p.us, p.lo, p.hi, p.segs, most) { 0 => .None, 1 => .Some(true), _ => .Some(false) }
 }
 
 /// Composes frame `frame` of `film`, renders it and waits for it.

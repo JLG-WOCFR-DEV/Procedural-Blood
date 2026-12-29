@@ -177,3 +177,8 @@ test "an event script is read or refused with its line" {
         assert bad.is_err()
     }
 }
+
+test "work between pictures stays short" {
+    assert pace(8, 80_000_000) == 4 && pace(1, 80_000_000) == 1
+    assert pace(8, 20_000_000) == 8 && pace(8, 5_000_000) == 16 && pace(30, 5_000_000) == 30
+}

@@ -239,6 +239,46 @@ priv fn Film.extras(f: Film, shot: u64, t: f64, u: pblood.contract.FrameU, a: As
     for i in 0..f.shots[shot].layers.len() { let l = f.extra(shot, i, t, u, a, mut x.cells, mut x.segs, mut x.fields); x.layers.push(l) }
 }
 
+/// The simulations of a film, one per shot and generator, and the frames of each that are shown.
+pub struct Simulations {
+    pub us: Vec<pblood.contract.FrameU> = []
+    pub lo: Vec<u32> = []
+    pub hi: Vec<u32> = []
+    pub segs: Vec<pblood.contract.SegInst> = []
+}
+
+/// Those of shot `from` first, then of the shots after it, then of those before.
+pub fn Film.simulations(f: Film, a: Assets, from: u64) -> Simulations {
+    let out = Simulations {}
+    let n = f.shots.len()
+    for k in 0..n {
+        let i = (from + k) % n
+        let simulated = f.shots[i].generator.simulated()
+        for l in f.shots[i].layers { if l.generator.simulated() { simulated = true } }
+        if !simulated { continue }
+        let b = f.layer(i, 0, 0, 0, 1920, 1080, a, Overrides {}, true)
+        // it plays on under the transition that ends it
+        let tail = if i + 1 < n && f.shots[i + 1].transition.kind != .Cut { f.clock().frames_for(f.shots[i + 1].transition.seconds) } else { 0 }
+        let last = b.u.local_frame + (f.clock().frames_for(f.shots[i].seconds) + tail).to_u32() - 1
+        let us: Vec<pblood.contract.FrameU> = []
+        let cells: Vec<pblood.contract.CellInst> = []
+        let segs = b.segs.clone()
+        let fields: Vec<pblood.contract.FieldInst> = []
+        us.push(b.u)
+        for j in 0..f.shots[i].layers.len() { let l = f.extra(i, j, 0.0, b.u, a, mut cells, mut segs, mut fields); us.push(l) }
+        for u in us {
+            if !pblood.contract.Generator.from_id(u.gen_kind).simulated() { continue }
+            let v = u
+            v.seg_first = out.segs.len().to_u32()
+            for q in u.seg_first..u.seg_first + u.seg_count { out.segs.push(segs[q.to_u64()]) }
+            out.us.push(v)
+            out.lo.push(b.u.local_frame)
+            out.hi.push(last)
+        }
+    }
+    out
+}
+
 /// Extra layer `i` of `shot`, seen through the camera and optics of `u`. It lies `plane` under the
 /// shot's specimen: its own focal plane is that much closer to it.
 fn Film.extra(f: Film, shot: u64, i: u64, t: f64, u: pblood.contract.FrameU, a: Assets, mut cells: Vec<pblood.contract.CellInst>, mut segs: Vec<pblood.contract.SegInst>, mut fields: Vec<pblood.contract.FieldInst>) -> pblood.contract.FrameU {
