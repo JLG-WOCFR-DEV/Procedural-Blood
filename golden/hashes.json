@@ -1,0 +1,226 @@
+{
+  "inputs": "fe5984ccaae579dc846420ed7029ed9a16d9c0efd4ff9653e4fda78e6b957e54",
+  "systems": [
+    {
+      "system": "macOS 27.0.1 (26A434), Apple M4",
+      "frames": [
+        {
+          "frame": 45,
+          "label": "1 cells",
+          "scene": "24ddf461a1d3cd06d9e6cf7700cd687283f95af20a0ef8824a287532016607e2",
+          "picture": "24caed15ea5e4d1cfb06cca047bdda82af8c3574b3e2ea5077f21356edd3c7ec"
+        },
+        {
+          "frame": 89,
+          "label": "1 cells, end",
+          "scene": "f37a9324ecc70b08eb6c80abd2243131076d69adc466e2f5b4fd9ba60f1bfdad",
+          "picture": "13106aa03d7b9de24e0793ae7519d2a85f2d6584002c5d38c10300d3f7ba4b25"
+        },
+        {
+          "frame": 102,
+          "label": "2 -> transfer 20 %",
+          "scene": "fb3ee8b1afd42ea2ff565bf62595bcbc62413f63ca012535b516f80fe6ef4069",
+          "picture": "4751324bf4119803ff11b21484dee1e381cfc7dbb870e7ea66c9f4d9981f56f0"
+        },
+        {
+          "frame": 120,
+          "label": "2 -> transfer 50 %",
+          "scene": "653440d7c250ee07f9e8b3af05fdc778815b0fb825aef30b8a4b97d65b87195b",
+          "picture": "fb46c873ebab02bc296c03978ce79e7fb15f613f8c6b741d53f8526c3c4fb1ff"
+        },
+        {
+          "frame": 138,
+          "label": "2 -> transfer 80 %",
+          "scene": "afdf2ce72ea6c4e0dc729a1dee8f2d70bd8184416372b5ee61bb21899874a1e9",
+          "picture": "5fc2be3f078a78181da454ac6f84318d748f810770dade8c6fd353b2b8285bf6"
+        },
+        {
+          "frame": 180,
+          "label": "2 vogel",
+          "scene": "1c1c3217ce77e61191b7730bf6e0fdda3cf359fa78b07104fce084a370713a2f",
+          "picture": "45dee0f3d722dddc394211c18871174408af8b3630f45fcb491534099f4949c0"
+        },
+        {
+          "frame": 209,
+          "label": "2 vogel, end",
+          "scene": "17f0057ea0411db0f530005b9cb224825f866a326d963ba79f659174d6efebf7",
+          "picture": "8eaeb2e131dbcd1a6b308eb31a3d4fcbfe4c7de13db8de14e7e3c0a2c5d60029"
+        },
+        {
+          "frame": 222,
+          "label": "3 -> noise 20 %",
+          "scene": "7b20413ec32005776d331bacd9f5409d17ad2fe9ce3b5a353f387ef22e722e39",
+          "picture": "1ce4c60fe2568a503db4c01649fd8a8b6b155f7c171d51b10aa329d808efc846"
+        },
+        {
+          "frame": 240,
+          "label": "3 -> noise 50 %",
+          "scene": "8ae736f35706903aa6cca0abfe5b404669fb9ffc9abd4a95e0517bcd583ad5d1",
+          "picture": "fb83df90046b35e7d2214329960380fc99b33052e819a86a4c857e5affde9b0e"
+        },
+        {
+          "frame": 258,
+          "label": "3 -> noise 80 %",
+          "scene": "1535f997d3ded978607e92a5bb8b5f0cb692c9bf23264d86be519a27763df80a",
+          "picture": "ec648b90b4f7f5e0f47895cfe50231ac70f0aeaac904b2effcbcdfddc0ed37e7"
+        },
+        {
+          "frame": 420,
+          "label": "3 laminar",
+          "scene": "1cc6cdf6360e79db3dbd0660e34978ac8653595bdb0f9b3a4f869c8ddba69f91",
+          "picture": "55448cbb1ca67684fdef2514b5cfeac28deb64596bcfa9e18a6195c6d2814c91"
+        },
+        {
+          "frame": 569,
+          "label": "3 laminar, end",
+          "scene": "e06ff06ffdd57dee763d4f4fc04178ad695a3b5b8f03af4148e405e649962515",
+          "picture": "d84c412692e4d59e8a7de5fe7bcc6140ef3c62d368576ffe945768df5ff28ffe"
+        },
+        {
+          "frame": 579,
+          "label": "4 -> focus_whip 20 %",
+          "scene": "cc6902570b572035c642c1e5f2addbc4805b25190313c319ded921aa7a8758c6",
+          "picture": "ac4df413845cfe8a7ae89fad0182f33fd944e37645f9d0dc4a28589c746067eb"
+        },
+        {
+          "frame": 594,
+          "label": "4 -> focus_whip 50 %",
+          "scene": "c7cb7797e5469ad4bbe08bed1ce7bea78384918b24192d248cde7e5807eac032",
+          "picture": "bcf70532881480e597f58c8223fbcf80f82e749494ea86a6978c5c0ac4e3d0ef"
+        },
+        {
+          "frame": 608,
+          "label": "4 -> focus_whip 80 %",
+          "scene": "ed8d733b92c729000368143c4785a6c3edf69b9199fd8e7923ba83ddcc4acd0e",
+          "picture": "0ca9739dd48e6e2332bed3518d86cfe1c196c5a6ddbe8252e1092322ef287eb8"
+        },
+        {
+          "frame": 654,
+          "label": "4 voronoi",
+          "scene": "600df3a97e1df108708f021830d46494ea944395e86a2d8a64c1ed8dbe127811",
+          "picture": "26916f4dd1d56e494ef14543c674711539f99041d0417afb7e3e9a22fd46f787"
+        },
+        {
+          "frame": 689,
+          "label": "4 voronoi, end",
+          "scene": "bdba1f50653f16581f4b3448ac28845debd21072ba8aa1b4bbe5b3757fd215c1",
+          "picture": "bb6ed3362657450f4c4b43f6f017e6e408d257f4a9f223d0352f7c5d6f6299c5"
+        },
+        {
+          "frame": 699,
+          "label": "5 -> dissolve 20 %",
+          "scene": "cc29d61db1d04df2bc28a0b554e520236c5b7ca05c2b797fb200a83f9d53506f",
+          "picture": "4e788bc0b5dbad591f8679a117ceb975ddf3db30e3678033f6d34585fd60abc7"
+        },
+        {
+          "frame": 714,
+          "label": "5 -> dissolve 50 %",
+          "scene": "6eddebd0c5de9c5b555ca0ee0aa31b41322ec094bc1cf8768cf3fe5f95117fac",
+          "picture": "d6082b68d349d36dc882cc55a00391c7b49d058182a02005e318f117dbbdb791"
+        },
+        {
+          "frame": 728,
+          "label": "5 -> dissolve 80 %",
+          "scene": "d2c12b1e3ffad9a7e49c598e9712a591d3ee6f455535bc2fba4d8b15865ba825",
+          "picture": "7e5d868db27a5ea12f21b815c7d5cf84e102bee8de231b5923761e4733cd1741"
+        },
+        {
+          "frame": 774,
+          "label": "5 fern",
+          "scene": "6e357a65ea4b1222e9cf0959ff6b1b4b895fb09e095eb3976983c1e0c50dfb3c",
+          "picture": "eb7e8bab10534dd54b920b0226887e563cfa354e89cf3e0fa91d054ac7cc973f"
+        },
+        {
+          "frame": 809,
+          "label": "5 fern, end",
+          "scene": "095f5912f91fe53d257985e2ebc3ee1c1e4a6828fbfc72c545344a804b164719",
+          "picture": "0cadf12bd58eb10cae680a63a92e4b107fdb553418b9ab26199de420c0a67db4"
+        },
+        {
+          "frame": 822,
+          "label": "6 -> depth 20 %",
+          "scene": "ebb48ebc2c561a59a284c38e143560a6ccfac33a32bbe59066780a234ec8264c",
+          "picture": "3d230e9d925ae436619a7f574951806a4378ecd232870804c81483bc0c8726aa"
+        },
+        {
+          "frame": 840,
+          "label": "6 -> depth 50 %",
+          "scene": "b9f42e21a2afa8e28d0d22ef4e66eff06c859f5ca9b8c93c48bd2f6f060eb4c8",
+          "picture": "c7ce2a578e64f1c2944238fa839247b6ed08917d6ca79ecd467752e9b7348ea1"
+        },
+        {
+          "frame": 858,
+          "label": "6 -> depth 80 %",
+          "scene": "4f838ad238c0d177989288b415452bd46ee56d7ad79dcf276383c5dd31b1482f",
+          "picture": "6ec3837af88b2b543cad84e3ab4ccdafa96de4983707c34016de35afa1856596"
+        },
+        {
+          "frame": 990,
+          "label": "6 venation",
+          "scene": "bdd739eeba07f0144e26b4b71a43acc1cf645c2255ea3a30dcf46abadb71f70a",
+          "picture": "19030174d79b6f50a30c10e3ff862c3268651f642fd1918dca26256996b664c4"
+        },
+        {
+          "frame": 1109,
+          "label": "6 venation, end",
+          "scene": "9e1caac8ff4290878f25189a5f51a9e09ffbb33fcbd19e74fd4e0818f059916a",
+          "picture": "099c948bcffb7f3a9ad4c925ac2eec62f3fa1040d342d28df1318817666537c5"
+        },
+        {
+          "frame": 1290,
+          "label": "7 physarum",
+          "scene": "c755921ca5a30f7ec217a2f2e1a11d4d57ace16e69e0dd69deaed5e0882d2117",
+          "picture": "81c9dd12573da5fb961f91d43fba2a08a24a220185e890748e7832e36cb7ee0e"
+        },
+        {
+          "frame": 1469,
+          "label": "7 physarum, end",
+          "scene": "81540df7a793fb46569a9da541d577c5c485f916c4d153b3a57a251bc24121a5",
+          "picture": "a4538bdc79b8c29c2422c2f4a0dc6dc2849809258bc8f6c19cc2893850b55861"
+        },
+        {
+          "frame": 1479,
+          "label": "8 -> dissolve 20 %",
+          "scene": "bf0ea4251190744a8c940f36ad125f7ac7ff3ac8d0c03cfd3c589c9fa072e94b",
+          "picture": "1c8e201ca17e20e565c58290e86feb9f5afe3ac8bb54951da492135aff03c7a1"
+        },
+        {
+          "frame": 1494,
+          "label": "8 -> dissolve 50 %",
+          "scene": "60771ef46184c76c4f8820a32aeb52756b4b24461c5bb57d3a0f1207867676d2",
+          "picture": "fb7c92ca3d756f9635038ce89bfc68aa27b5fe7ff1f1b85a59906c72f627c4b0"
+        },
+        {
+          "frame": 1508,
+          "label": "8 -> dissolve 80 %",
+          "scene": "0562785987cc0595be57d33e330d204d4b9e10c0c323c400bbb11091b38da1c9",
+          "picture": "a94e1827854239025ae8a7eb76769809e7f183cbe290a2f518d18dea34920ac7"
+        },
+        {
+          "frame": 1554,
+          "label": "8 cells",
+          "scene": "c3edbcfa97cf96054b2d1f87b77030f7187d9823eda5d8a59f6f32098e020ce7",
+          "picture": "b2ba08644b8a3baae330545a013e64d415c78f5e78b4dc65d35262b25fba6c45"
+        },
+        {
+          "frame": 1589,
+          "label": "8 cells, end",
+          "scene": "3731f03edf2f808837390fcdac1b20ced7ac842f6ad40dd5ba0ab49fec470f53",
+          "picture": "42de6a39c160cd10a01c51499d9135c4dd6d547a726104ca570588e2b844c9d8"
+        },
+        {
+          "frame": 1635,
+          "label": "9 fern",
+          "scene": "1fd55be10b0d159b96aa581ea70a47fc5bc643f7d0dc16eb68f3952e6e03ceca",
+          "picture": "f3f35e589378a0feefe758613009eda4267ef72e10e34204f0e3138027104c3d"
+        },
+        {
+          "frame": 1679,
+          "label": "9 fern, end",
+          "scene": "79c606b3a22e760f6615b302d9b9c16fae119fef00adb61befc5b75d384b09c6",
+          "picture": "e364896e8540eb2fda4b1281fa016445adc7e5af4f16f7f23305e84eb35f6149"
+        }
+      ]
+    }
+  ]
+}

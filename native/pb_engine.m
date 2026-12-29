@@ -5,12 +5,12 @@
 //
 // Supports all 7 organic generators:
 //   0: gen_cells    (Class A, 16x16 tiled translucent cells + hero mitosis)
-//   1: gen_laminar  (Class B, curl-noise advection + ping-pong HDR feedback + LRU checkpoints)
+//   1: gen_laminar  (Class B, curl-noise advection + ping-pong HDR feedback + checkpoints)
 //   2: gen_voronoi  (Class A, 3D volumetric trabecular Voronoi F2-F1 + GGX grazing light)
 //   3: gen_vogel    (Class A, O(1) Fibonacci-lattice Vogel phyllotaxis -> double-spiral vortex)
 //   4: gen_fern     (Class A, 16x16 tiled clothoid/L-system fern crozier + backlit trichomes)
-//   5: gen_venation (Class B, Space Colonization vascular skeleton + advected trail + LRU checkpoints)
-//   6: gen_physarum (Class B, 2^18 agents + integer-atomic deposits + LRU checkpoints)
+//   5: gen_venation (Class B, Space Colonization vascular skeleton + advected trail + checkpoints)
+//   6: gen_physarum (Class B, 2^18 agents + integer-atomic deposits + checkpoints)
 //
 // Transitions: shot B renders into a second G-buffer, `gbuffer_blend` merges it into the first in
 // place, and the optical chain then runs once on the result. The second G-buffer exists only while
@@ -22,9 +22,11 @@
 // Class B deterministic scrubbing:
 //   Maintains lazy-allocated ping-pong pairs (1080 lines whatever the output size; two, so that both sides of a
 //   transition can be simulations, more only for a frame whose layers need them) and
-//   an 8-slot LRU checkpoint cache saved every PB_CKPT_STRIDE (30) frames. Any random or reverse
-//   frame request restores the nearest checkpoint <= local_frame and deterministically replays
-//   the remaining <= 29 steps inside the same single MTLCommandBuffer.
+//   8 checkpoints, taken every PB_CKPT_STRIDE (30) frames and thinned out with the distance to the
+//   playhead (`ckpt_worth`). Any random or reverse frame request restores the nearest checkpoint
+//   <= local_frame and deterministically replays the rest: about a third of the shot at worst. A
+//   replay longer than PB_REPLAY_CHUNK steps is committed in pieces ahead of the frame, so it never
+//   holds the GPU in one long command buffer.
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -36,6 +38,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <mach/mach.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include "generated/contract.h"
@@ -84,7 +87,8 @@ enum {
     PB_B_IDLE_FRAMES = 120,
     PB_SIM_HEIGHT = 1080,
     PB_CKPT_SLOTS = 8,
-    PB_CKPT_STRIDE = 30
+    PB_CKPT_STRIDE = 30,
+    PB_REPLAY_CHUNK = 30 // most simulation steps in one command buffer
 };
 
 typedef struct {
@@ -103,7 +107,8 @@ typedef struct {
 typedef struct {
     uint64_t key;
     uint32_t frame;
-    uint64_t lru_tick;
+    uint32_t head, reach; // last and furthest frames asked of this simulation
+    uint64_t asked;       // engine frame that asked for `head`
     bool valid;
 } PbCkptMeta;
 
@@ -153,7 +158,7 @@ typedef struct {
     id<MTLBuffer> parts[PB_READBACK_SLOTS];
     id<MTLBuffer> readback[PB_READBACK_SLOTS];
     id<MTLCommandBuffer> pending_cb[PB_READBACK_SLOTS];
-    // Lazy-allocated Class B simulation state + deterministic LRU checkpoint cache
+    // Lazy-allocated Class B simulation state + deterministic checkpoint cache
     uint32_t sim_w, sim_h;
     id<MTLTexture> sim_a[PB_SIM_SLOTS], sim_b[PB_SIM_SLOTS];
     PbSimMeta sim[PB_SIM_SLOTS];
@@ -168,6 +173,8 @@ typedef struct {
     uint32_t last_disp;
     double pass_ms[PB_PASS_COUNT];
     uint32_t pass_mask[PB_READBACK_SLOTS]; // passes that ran in the frame using this counter slot
+    NSMutableArray<id<MTLCommandBuffer>> *replays[PB_READBACK_SLOTS]; // committed ahead of the frame using this slot
+    uint32_t steps[PB_READBACK_SLOTS], last_steps; // simulation steps of a frame
     double total_gpu_ms;
     double cpu_encode_ms;
     char last_error[512];
@@ -496,29 +503,57 @@ static void step_physarum(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slo
     }
 }
 
-static void save_ckpt(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, uint64_t key, uint32_t frame, bool agents) {
+// Extra simulation steps the frames served by `c` would cost without it, less for those far from
+// where its simulation is being read: checkpoints end up close together near the playhead and
+// sparser with distance, from the first frame on. Frames past the playhead are reached by stepping
+// more often than by a jump, so they count less. So do simulations left for more recent ones: the
+// studio starts a new one at every turn of a knob.
+static double ckpt_worth(const PbCkptMeta *c, const PbCkptMeta *all, int n) {
+    double before = -1.0, after = (double)c->reach + 1.0, f = (double)c->frame;
+    for (int i = 0; i < n; i++) {
+        if (!all[i].valid || all[i].key != c->key) continue;
+        double g = (double)all[i].frame;
+        if (g < f) before = MAX(before, g);
+        if (g > f) after = MIN(after, g);
+    }
+    int newer = 0;
+    for (int i = 0; i < n; i++) {
+        bool counts = all[i].valid && all[i].asked > c->asked;
+        for (int j = 0; counts && j < i; j++) counts = !(all[j].valid && all[j].key == all[i].key);
+        newer += counts;
+    }
+    double worth = (after - f) * (f - before) / pow(fabs(f - (double)c->head) + PB_CKPT_STRIDE, 1.5) * pow(0.25, newer);
+    return c->frame > c->head ? worth * 0.2 : worth;
+}
+
+// Offers the state of (`key`, `frame`) to the cache on the way to frame `head`. When the cache is
+// full, the least useful checkpoint of all, possibly this one, is dropped.
+static void save_ckpt(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, uint64_t key, uint32_t frame, uint32_t head, bool agents) {
+    PbCkptMeta all[PB_CKPT_SLOTS + 1];
+    memcpy(all, e->ckpt_meta, sizeof e->ckpt_meta);
+    PbCkptMeta *mine = &all[PB_CKPT_SLOTS];
+    *mine = (PbCkptMeta){ .key = key, .frame = frame, .head = head, .reach = head, .asked = e->sim_frame, .valid = true };
     int victim = -1;
-    uint64_t best_tick = UINT64_MAX;
     for (int i = 0; i < PB_CKPT_SLOTS; i++) {
-        if (e->ckpt_meta[i].valid && e->ckpt_meta[i].key == key && e->ckpt_meta[i].frame == frame) {
-            e->ckpt_meta[i].lru_tick = ++e->sim_lru_clock;
-            return;
+        if (!all[i].valid) { if (victim < 0) victim = i; continue; }
+        if (all[i].key != key) continue;
+        if (all[i].frame == frame) return;
+        mine->reach = MAX(mine->reach, all[i].reach);
+    }
+    if (victim < 0) {
+        double least = INFINITY;
+        for (int i = 0; i <= PB_CKPT_SLOTS; i++) {
+            double w = ckpt_worth(&all[i], all, PB_CKPT_SLOTS + 1);
+            if (w < least) { least = w; victim = i; }
         }
+        if (victim == PB_CKPT_SLOTS) return;
     }
-    for (int i = 0; i < PB_CKPT_SLOTS; i++) {
-        if (!e->ckpt_meta[i].valid) { victim = i; break; }
-        if (e->ckpt_meta[i].lru_tick < best_tick) { best_tick = e->ckpt_meta[i].lru_tick; victim = i; }
-    }
-    if (victim < 0) victim = 0;
     [enc setComputePipelineState:e->p.sim_copy];
     [enc setTexture:e->sim_a[slot] atIndex:0];
     [enc setTexture:e->ckpt_tex[victim] atIndex:1];
     dispatch2d(enc, e->p.sim_copy, e->sim_w, e->sim_h);
     if (agents) copy_buffer(e, enc, e->agents[slot], e->ckpt_agents[victim]);
-    e->ckpt_meta[victim].key = key;
-    e->ckpt_meta[victim].frame = frame;
-    e->ckpt_meta[victim].lru_tick = ++e->sim_lru_clock;
-    e->ckpt_meta[victim].valid = true;
+    e->ckpt_meta[victim] = *mine;
 }
 
 uint64_t pb_engine_create(uint64_t w, uint64_t h, const uint8_t *header, size_t header_len,
@@ -720,10 +755,15 @@ static id<MTLComputeCommandEncoder> begin_pass(PbEngine *e, id<MTLCommandBuffer>
     return [cb computeCommandEncoderWithDescriptor:pd];
 }
 
+static double gpu_ms(id<MTLCommandBuffer> cb) { return MAX(0.0, (cb.GPUEndTime - cb.GPUStartTime) * 1000.0); }
+
 static void update_timings(PbEngine *e, id<MTLCommandBuffer> cb, uint32_t cslot) {
-    double total = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
-    e->total_gpu_ms = total > 0.0 ? total : 0.0;
+    double replay = 0.0;
+    for (id<MTLCommandBuffer> r in e->replays[cslot]) replay += gpu_ms(r);
+    e->total_gpu_ms = gpu_ms(cb) + replay;
+    e->last_steps = e->steps[cslot];
     for (int i = 0; i < PB_PASS_COUNT; i++) e->pass_ms[i] = 0.0;
+    e->pass_ms[PB_PASS_SIM] = replay;
     if (!e->counters) return;
     NSUInteger base = (NSUInteger)cslot * PB_PASS_COUNT * 2;
     NSData *raw = [e->counters resolveCounterRange:NSMakeRange(base, PB_PASS_COUNT * 2)];
@@ -733,7 +773,7 @@ static void update_timings(PbEngine *e, id<MTLCommandBuffer> cb, uint32_t cslot)
     for (int i = 0; i < PB_PASS_COUNT; i++) {
         uint64_t a = ts[i * 2].timestamp, b = ts[i * 2 + 1].timestamp;
         if (!(e->pass_mask[cslot] & (1u << i)) || a == MTLCounterErrorValue || b == MTLCounterErrorValue || b < a) continue;
-        e->pass_ms[i] = (double)(b - a) / 1e6;
+        e->pass_ms[i] += (double)(b - a) / 1e6;
     }
 }
 
@@ -756,10 +796,19 @@ static int sim_slot_for(PbEngine *e, uint64_t key, uint32_t target) {
     return best >= 0 ? best : lru;
 }
 
+// Hands the replay encoded so far to the GPU. It is timed as a whole, so its SIM samples are void.
+static void commit_replay(PbEngine *e, id<MTLCommandBuffer> __strong *cb, uint32_t cslot) {
+    [*cb commit];
+    [e->replays[cslot] addObject:*cb];
+    e->pass_mask[cslot] &= ~(1u << PB_PASS_SIM);
+    *cb = [e->queue commandBuffer];
+}
+
 // Advances a deterministic Class B simulation and returns the texture holding the bit-exact state
-// of `u->local_frame`, replaying at most PB_CKPT_STRIDE - 1 steps from the nearest checkpoint.
-// Only a `timed` replay is reported as the SIM pass (one per frame: the first).
-static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> cb, const FrameU *u, uint32_t cslot, bool timed) {
+// of `u->local_frame`, replaying from the nearest checkpoint or live state before it. A long replay
+// commits `*cb`, with whatever it already holds, and leaves a new one there: the queue keeps the
+// order, which matters since the simulations of a frame share the checkpoints.
+static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> __strong *cb, const FrameU *u, uint32_t cslot) {
     uint64_t key = sim_key_of(u);
     int slot = sim_slot_for(e, key, u->local_frame);
     if (slot < 0) return nil;
@@ -775,6 +824,14 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> cb, cons
     bool resume = live && m->frame < target;
     uint32_t start = resume ? m->frame + 1 : 0;
 
+    for (int i = 0; i < PB_CKPT_SLOTS; i++) {
+        PbCkptMeta *c = &e->ckpt_meta[i];
+        if (!c->valid || c->key != key) continue;
+        c->head = target;
+        c->asked = e->sim_frame;
+        c->reach = MAX(c->reach, target);
+    }
+
     // A checkpoint closer to `target` wins (and is required when scrubbing backward)
     int best = -1;
     for (int i = 0; i < PB_CKPT_SLOTS; i++) {
@@ -782,13 +839,12 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> cb, cons
         if (c->valid && c->key == key && c->frame <= target && (best < 0 || c->frame > e->ckpt_meta[best].frame)) best = i;
     }
     if (best >= 0 && (!resume || e->ckpt_meta[best].frame > m->frame)) {
-        blit_tex(cb, e->ckpt_tex[best], e->sim_a[slot]);
+        blit_tex(*cb, e->ckpt_tex[best], e->sim_a[slot]);
         if (agents) {
-            id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+            id<MTLBlitCommandEncoder> b = [*cb blitCommandEncoder];
             [b copyFromBuffer:e->ckpt_agents[best] sourceOffset:0 toBuffer:e->agents[slot] destinationOffset:0 size:PB_AGENTS * 16u];
             [b endEncoding];
         }
-        e->ckpt_meta[best].lru_tick = ++e->sim_lru_clock;
         start = e->ckpt_meta[best].frame + 1;
     }
 
@@ -796,17 +852,25 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> cb, cons
     FrameU su = *u;
     su.sim_width = (float)e->sim_w;
     su.sim_height = (float)e->sim_h;
-    // One serial encoder for the whole replay: each dispatch sees the previous one's writes
+    if (start <= target) e->steps[cslot] += target - start + 1u;
+    // One serial encoder per command buffer: each dispatch sees the previous one's writes
     id<MTLComputeCommandEncoder> enc = nil;
-    if (start <= target) enc = timed ? begin_pass(e, cb, PB_PASS_SIM, cslot) : [cb computeCommandEncoder];
     for (uint32_t s = start; s <= target; s++) {
+        // counted from the end: the frame's own command buffer always gets the last piece
+        if (enc && (target - s + 1u) % PB_REPLAY_CHUNK == 0u) {
+            [enc endEncoding];
+            enc = nil;
+            commit_replay(e, cb, cslot);
+        }
+        // the SIM pass samples one encoder per command buffer: the first
+        if (!enc) enc = e->pass_mask[cslot] & (1u << PB_PASS_SIM) ? [*cb computeCommandEncoder] : begin_pass(e, *cb, PB_PASS_SIM, cslot);
         su.t = (float)s / (float)fps;
         su.dt = 1.0f / (float)fps;
         su.frame = s;
         su.local_frame = s;
         if (agents) {
             step_physarum(e, enc, slot, &su);
-            if (s % PB_CKPT_STRIDE == 0u) save_ckpt(e, enc, slot, key, s, true);
+            if (s % PB_CKPT_STRIDE == 0u) save_ckpt(e, enc, slot, key, s, target, true);
             continue;
         }
         uint32_t is_init = s == 0u;
@@ -819,7 +883,7 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> cb, cons
         if (u->gen_kind == PB_GEN_VENATION) dispatch_tiled16(enc, e->sim_w, e->sim_h);
         else dispatch2d(enc, ps, e->sim_w, e->sim_h);
         swap_sim(e, slot);
-        if (s % PB_CKPT_STRIDE == 0u) save_ckpt(e, enc, slot, key, s, false);
+        if (s % PB_CKPT_STRIDE == 0u) save_ckpt(e, enc, slot, key, s, target, false);
     }
     [enc endEncoding];
     m->key = key;
@@ -856,13 +920,17 @@ static bool frame_ok(const PbFrame *f) {
     return f->u.part_count == f->part_n && f->u.overlay_count == f->overlay_n;
 }
 
-// True when `cb` completed. Otherwise records why, and forgets every simulation state and
-// checkpoint: they may have been written by the failed work.
-static bool finished_ok(PbEngine *e, id<MTLCommandBuffer> cb) {
-    if (cb.status == MTLCommandBufferStatusCompleted) return true;
-    snprintf(e->last_error, sizeof e->last_error, "GPU command buffer failed: %s", cb.error.localizedDescription.UTF8String ?: "unknown error");
-    for (int i = 0; i < PB_SIM_SLOTS; i++) e->sim[i].valid = false;
-    for (int i = 0; i < PB_CKPT_SLOTS; i++) e->ckpt_meta[i].valid = false;
+// True when `cb` and the replays committed ahead of it completed. Otherwise records why, and
+// forgets every simulation state and checkpoint: they may have been written by the failed work.
+static bool finished_ok(PbEngine *e, id<MTLCommandBuffer> cb, uint32_t cslot) {
+    id<MTLCommandBuffer> bad = cb.status == MTLCommandBufferStatusCompleted ? nil : cb;
+    for (id<MTLCommandBuffer> r in e->replays[cslot]) {
+        [r waitUntilCompleted];
+        if (r.status != MTLCommandBufferStatusCompleted) { bad = r; break; }
+    }
+    if (!bad) return true;
+    snprintf(e->last_error, sizeof e->last_error, "GPU command buffer failed: %s", bad.error.localizedDescription.UTF8String ?: "unknown error");
+    invalidate_sim_cache(e);
     return false;
 }
 
@@ -913,6 +981,8 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     uint32_t ew = (uint32_t)e->hal_8a.width, eh = (uint32_t)e->hal_8a.height;
 
     e->pass_mask[cslot] = 0;
+    e->steps[cslot] = 0;
+    e->replays[cslot] = [NSMutableArray array];
     id<MTLCommandBuffer> cb = [e->queue commandBuffer];
 
     // Simulations first, each in its own slot: generators then share a single encoder
@@ -932,8 +1002,10 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     e->sim_frame++;
     for (size_t i = 0; i < gen_n; i++) {
         if (!steps[i]) continue;
-        bool first = (e->pass_mask[cslot] & (1u << PB_PASS_SIM)) == 0;
-        if (!(sims[i] = advance_class_b(e, cb, gens[i], cslot, first))) return nil;
+        if (!(sims[i] = advance_class_b(e, &cb, gens[i], cslot))) {
+            invalidate_sim_cache(e); // the states it describes may be in the abandoned command buffer
+            return nil;
+        }
         gens[i]->sim_width = (float)e->sim_w;
         gens[i]->sim_height = (float)e->sim_h;
     }
@@ -1134,7 +1206,7 @@ uint64_t pb_engine_render(uint64_t h, const FrameU *u, const FrameU *ub, const F
         [cb commit];
         e->cpu_encode_ms = now_ms() - t0;
         [cb waitUntilCompleted];
-        if (!finished_ok(e, cb)) return 0;
+        if (!finished_ok(e, cb, 0)) return 0;
         update_timings(e, cb, 0);
         e->last_disp = e->ring;
         e->frames++;
@@ -1179,7 +1251,7 @@ uint64_t pb_engine_readback_rgb48_wait(uint64_t h, uint64_t slot, uint8_t *dst, 
         id<MTLCommandBuffer> cb = e->pending_cb[slot];
         [cb waitUntilCompleted];
         e->pending_cb[slot] = nil;
-        if (!finished_ok(e, cb)) return 0;
+        if (!finished_ok(e, cb, (uint32_t)slot)) return 0;
         update_timings(e, cb, (uint32_t)slot);
         const uint16_t *src = (const uint16_t *)e->readback[slot].contents;
         uint16_t *out = (uint16_t *)dst;
@@ -1201,13 +1273,29 @@ uint64_t pb_engine_last_error(uint64_t h, uint8_t *dst, size_t cap) {
     return n;
 }
 
+// "macOS 27.0.1 (26A434), Apple M4": everything outside this repository that can change a pixel.
+uint64_t pb_engine_system(uint64_t h, uint8_t *dst, size_t cap) {
+    PbEngine *e = engine_of(h);
+    if (!e) return 0;
+    char version[64] = "?", build[64] = "?", s[256];
+    size_t n = sizeof version;
+    sysctlbyname("kern.osproductversion", version, &n, NULL, 0);
+    n = sizeof build;
+    sysctlbyname("kern.osversion", build, &n, NULL, 0);
+    snprintf(s, sizeof s, "macOS %s (%s), %s", version, build, e->device.name.UTF8String);
+    n = MIN(strlen(s), cap);
+    memcpy(dst, s, n);
+    return n;
+}
+
 uint64_t pb_engine_stats(uint64_t h, float *out, size_t n) {
     PbEngine *e = engine_of(h);
-    if (!e || n < PB_PASS_COUNT + 2) return 0;
+    if (!e || n < PB_PASS_COUNT + 3) return 0;
     for (int i = 0; i < PB_PASS_COUNT; i++) out[i] = (float)e->pass_ms[i];
     out[PB_PASS_COUNT] = (float)e->total_gpu_ms;
     out[PB_PASS_COUNT + 1] = (float)e->cpu_encode_ms;
-    return PB_PASS_COUNT + 2;
+    out[PB_PASS_COUNT + 2] = (float)e->last_steps;
+    return PB_PASS_COUNT + 3;
 }
 
 uint64_t pb_engine_present(uint64_t h, uint64_t host, uint64_t slot) {
@@ -1235,7 +1323,7 @@ uint64_t pb_engine_histogram(uint64_t h, uint32_t *out, size_t count) {
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
-        if (!finished_ok(e, cb)) return 0;
+        if (!finished_ok(e, cb, 0)) return 0;
         memcpy(out, e->bins.contents, bytes);
         return 1;
     }
@@ -1255,7 +1343,7 @@ static const void *fetch(PbEngine *e, id<MTLTexture> t, NSUInteger bpp) {
     [b endEncoding];
     [cb commit];
     [cb waitUntilCompleted];
-    return finished_ok(e, cb) ? e->readback[0].contents : NULL;
+    return finished_ok(e, cb, 0) ? e->readback[0].contents : NULL;
 }
 
 uint64_t pb_engine_readback_rgb16(uint64_t h, uint16_t *dst, size_t count) {

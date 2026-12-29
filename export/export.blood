@@ -69,6 +69,9 @@ pub struct Report {
     pub wall_ms: f32 = 0.0
     pub bytes: u64 = 0
     pub mismatches: u64 = 0
+    /// Most and total simulation steps the reverse pass of `--verify` replayed for a frame.
+    pub longest_replay: f32 = 0.0
+    pub replayed: f32 = 0.0
     /// Frames kept from a previous run.
     pub kept: u64 = 0
     /// FFV1 with `--verify`: the file, decoded again, is the rendered frames bit for bit.
@@ -193,6 +196,13 @@ priv fn recast(src: [u16], from: u64, to: u64) -> Vec<u16> {
     out
 }
 
+/// Accounts for the frame just rendered backwards.
+priv fn note_replay(e: pblood.engine.Engine, mut rep: Report) needs { pblood.engine.Native } {
+    let n = e.timings().steps
+    rep.longest_replay = std.num.max(rep.longest_replay, n)
+    rep.replayed += n
+}
+
 priv fn hex(b: Vec<u8>) -> str { std.text.to_hex(std.hash.blake3(b).to_vec()) }
 
 /// `journal.txt` holds one line per finished file: job, content hash, path. A file is reused only
@@ -263,6 +273,7 @@ pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Ass
             m.tick()
             let scratch = Report {}
             let files = render_files(e, film, a, f, o, mut scratch)?
+            note_replay(e, mut rep)
             let same = true
             for i in 0..files.len() { if hex(files[i].bytes) != hashes[f - o.first][i] { same = false } }
             if !same { rep.mismatches += 1 }
@@ -430,6 +441,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
             let inp = pblood.shots.compose(film, a, f, e.width, e.height, pblood.shots.Overrides {})
             if !e.render_async(inp, 0) { fail ExportError { msg: "verify, frame $f: ${e.last_error()}" } }
             if e.readback_rgb48_wait(0, mut raw.items.slice_mut(0, frame_bytes)) != frame_bytes { fail ExportError { msg: "verify, frame $f: ${e.last_error()}" } }
+            note_replay(e, mut rep)
             let hx = hex(raw)
             if hx != hashes[f - o.first] { rep.mismatches += 1 }
         }

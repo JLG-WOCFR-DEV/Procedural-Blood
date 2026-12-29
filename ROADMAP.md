@@ -14,6 +14,7 @@ partie, le manque est écrit. `[ ]` : à faire. Une cible n'est jamais présent�
 | M4 | Transitions G-buffer, champs, pistes, audio, titres, film `launch_01` | fait |
 | **M5** | **Budgets GPU, Physarum à agents, serveur MCP, archivage, master 4K60** | **fait, trois réserves (voir § 4)** |
 | M6 | Lever les réserves de M5, studio interactif, puis graphe nodal | **en cours** : budgets 4K, studio et graphe typé faits (voir § 5) |
+| M7 | Satellite JEPA **optionnel** : carte visuelle des presets, critique temporel | **à l'étude**, après M6, soumis à un Go/No-Go (voir § 6) |
 
 ---
 
@@ -186,6 +187,33 @@ le studio en M6.
     Une couche coûte donc son générateur, plus environ 7,5 ms de fusion. Depuis, la fusion saute les pixels où la couche est vide : la
     passe baisse de 10 à 40 % selon la charge de la machine, en mesures alternées. Chiffres absolus à reprendre au calme. Mémoire GPU : 480 → 623 Mio
     avec des couches, 826 Mio avec le physarum.
+- [x] **Empreintes de référence** (`pblood golden`). `--verify` compare un rendu à lui-même ; ceci le compare au passé, donc
+  détecte aussi un changement venu du shader, du moteur, de macOS ou du GPU.
+  - 36 images d'un film dédié (sept générateurs, quatre modes, cinq transitions, trois fusions, quatre champs) en 1080p `--strict`,
+    rendues dans les deux sens. Un test refuse un film de référence qui ne couvrirait plus tout.
+  - Deux empreintes par image : la scène (G-buffer) et l'image finale, pour savoir d'où vient l'écart. Elles sont rangées par
+    version de macOS et par GPU ; une seule est enregistrée à ce jour (macOS 27.0.1, M4).
+  - Contrôlé par trois erreurs volontaires, toutes trouvées : grain modifié de 0,04 %, dérive du Voronoi modifiée de 0,01 %,
+    un pas sauté à la reprise d'un checkpoint.
+  - Non couvert : la 4K, `--fast`, la sortie EXR linéaire et l'encodage vidéo.
+- [x] **Checkpoints des simulations.** Le cache gardait les huit derniers, soit 4 s de film : au-delà, un retour en arrière
+  rejouait presque tout, dans un seul command buffer, et deux simulations ensemble se chassaient l'une l'autre. Il garde maintenant les
+  plus utiles : serrés près de la tête de lecture, espacés plus loin, et cédés d'abord par les simulations délaissées.
+  - Lecture à rebours, en pas rejoués. « Après » est mesuré dans le moteur, sauf la dernière ligne ; « avant » et la dernière ligne
+    viennent d'un modèle de la règle, qui retrouve les valeurs mesurées à 0,3 % près.
+
+    | Plan | Pire image, avant → après | Total, avant → après |
+    |---|---|---|
+    | une simulation, 24 s | 1 200 → **329** | 24 306 → 22 799 |
+    | deux simulations, 6 s | 480 → **179** | 23 737 → 11 076 |
+    | trois plans simulés de 4 s | 239 → **180** | 10 775 → 10 844 |
+    | deux simulations, 24 s | 2 640 → **1 139** | 1 709 617 → 61 543 |
+
+  - Une relecture de plus de 30 pas part en plusieurs command buffers, pour ne plus bloquer le GPU d'un seul tenant. Son temps est
+    compté dans la passe `sim`. Mémoire inchangée : toujours huit checkpoints.
+  - Images identiques à celles d'avant : `pblood golden`, et trois films d'essai (2 520 images), eux-mêmes identiques à rebours.
+    `render --verify` affiche désormais le nombre de pas rejoués.
+  - Reste : un saut au hasard dans un plan de 24 s peut encore rejouer environ 500 pas. Temps à mesurer au calme.
 - [ ] **Limites du graphe.** Un `feedback` libre (réinjecter n'importe quelle couche) est refusé : il lui faudrait ses propres
   checkpoints, sinon une image dépendrait de l'ordre de lecture. D'une couche, on anime `amount`, `soft` et `plane`,
   mais ni la lumière ni le spécimen, et rien n'y est piloté par le son. Les noms de nœuds ne sont pas conservés dans le film.
@@ -203,17 +231,99 @@ le studio en M6.
 
 ---
 
-## 6. Principes qui ne changent pas
+## 6. M7 (à l'étude) : satellite JEPA, optionnel
+
+C'est la « phase 5 » de la proposition d'origine. Ses phases 0 à 4 sont couvertes par les jalons M1 à M5, déjà livrés : la piste
+passe donc **après M6**. Priorité basse : si le Go/No-Go échoue, M7 est abandonné et rien d'autre ne change.
+
+**Règle.** Un modèle neuronal n'entre que s'il bat une approche classique, mesures à l'appui. Le projet qui inspire cette piste,
+[keepsakes](https://github.com/gokayfem/keepsakes), publie lui-même un résultat négatif : 0,388 % d'erreur d'image moyenne avec JEPA
+contre 0,364 % pour la physique seule, qui fait mieux dans les six cas.
+
+### Frontière avec le cœur
+
+| Cœur (`pblood`, Blood + Metal) | Satellite (`satellite/jepa/`, Python) |
+|---|---|
+| Rend les images et valide les films | Lit des images, des vidéos et du JSON déjà écrits par `pblood` |
+| Ne connaît ni modèle, ni embedding, ni Python | Propose des presets ou des remarques, en JSON |
+| Compile, se teste et exporte sans le satellite | N'écrit jamais dans `films/` : tout changement passe par `pblood mcp`, qui valide |
+
+- **Le satellite a sa propre CLI et son propre serveur MCP.** `pblood mcp` fait partie du binaire natif : lui faire appeler le
+  satellite y créerait la dépendance qu'on veut éviter. L'agent se connecte aux deux serveurs.
+- Rien dans `package.blood`, aucun poids de modèle dans le dépôt, réseau utilisé seulement pour l'installation.
+- Le satellite ne tourne ni pendant un export ni pendant `pblood suite` : il partage le GPU et la mémoire.
+- Core ML n'est envisagé qu'après un Go, si le prototype Python est trop lent.
+- Supprimer `satellite/` doit laisser tous les tests et toutes les images identiques.
+
+### Modèles
+
+| Modèle | Paramètres | Licence | Décision |
+|---|---|---|---|
+| I-JEPA ViT-H/14 | 631 M | CC BY-NC 4.0, dépôt archivé | essai interne seulement : **pas d'usage commercial** |
+| V-JEPA 2.1 ViT-B/16 | 80 M | MIT pour l'essentiel du dépôt | **candidat principal** ; licence des poids et usage sur image fixe à confirmer |
+| DINOv2 ViT-S/14 | 22 M | Apache 2.0 | témoin neuronal : s'il fait aussi bien, il est préféré à JEPA |
+
+Aucun de ces modèles ne comprend le texte. « Plus organique » demande des exemples choisis par l'utilisateur ; « moins dense » est
+déjà le paramètre `density` et n'a pas besoin de modèle.
+
+### Conditions d'entrée
+
+- [ ] Réserves de M5 levées, et `pblood mcp` essayé par un véritable agent (§ 5).
+- [ ] **Grille de variations** : N variantes d'un plan, à graines et réglages tirés dans des bornes, chacune avec ses tags et son
+  JSON. Le dépôt n'a encore ni presets de plan ni variations. C'est l'approche classique à battre, et elle est utile même sans M7.
+- [ ] **Descripteurs classiques** : densité moyenne, taille des formes, orientation, spectre et couleur, tirés du G-buffer et de
+  l'image finale.
+
+### Essai A : carte visuelle des presets
+
+Environ 500 variantes, réparties sur les six générateurs et rendues avec la même optique et la même LUT, pour que le modèle ne
+classe pas les couleurs à la place des formes. Quatre méthodes : grille aléatoire + tags, descripteurs classiques, DINOv2, JEPA.
+
+1. **Filtre sans interface.** 200 triplets jugés par l'utilisateur (« A ressemble-t-il plus à B ou à C ? »). Si JEPA ne dépasse
+   pas les descripteurs classiques d'au moins 5 points d'accord, l'essai s'arrête ici.
+2. **Test d'usage.** 20 recherches par méthode restante, grille aléatoire + tags toujours comprise, ordre tiré au sort : retrouver
+   un preset qui correspond à une image de référence, en trois minutes au plus.
+
+| Critère (cibles, rien n'est mesuré) | Go | No-Go |
+|---|---|---|
+| Temps médian pour trouver | au moins 25 % de moins que **la meilleure** méthode classique, intervalle à 95 % sans zéro | sinon |
+| Recherches réussies | au moins autant que cette méthode | moins |
+| Face à DINOv2 | nettement meilleur | égal ou moins bon : DINOv2 est retenu s'il passe les autres critères |
+| Réponse à une requête, index prêt | ≤ 100 ms | au-delà |
+
+### Essai B : critique temporel
+
+Indépendant de A. Le moteur écrit déjà les vitesses de chaque image (`g3`) : les adversaires classiques sont l'écart entre une image
+et la précédente recalée par `g3`, le scintillement de luminance et les à-coups de vitesse. `verify` reste seul juge du déterminisme.
+
+Corpus : des plans sains, coupes et transitions voulues comprises, et les mêmes avec des défauts injectés (image répétée, saut,
+scintillement, changement de graine, simulation relancée). Les seuils sont réglés sur une moitié, le résultat est lu sur l'autre.
+
+| Critère (cibles, rien n'est mesuré) | Go | No-Go |
+|---|---|---|
+| Défauts détectés, à 5 % de fausses alertes | au moins 10 points de plus que les mesures classiques | sinon |
+| Accord avec l'utilisateur sur 50 paires de plans | meilleur que les mesures classiques | sinon |
+| Coût | moins que la durée du rendu 1080p du plan | au-delà |
+
+Même après un Go, le critique **conseille sans jamais bloquer un export** : un agent qui chercherait à maximiser sa note
+pourrait finir par produire des plans lisses et ternes.
+
+En cas de No-Go, les résultats sont notés ici et le satellite est supprimé ; la grille et les mesures classiques restent.
+
+---
+
+## 7. Principes qui ne changent pas
 
 1. **Blood décide, Metal exécute.** Les structures GPU sont générées depuis Blood pour le shader *et* pour le moteur ; un
    en-tête périmé est refusé au démarrage.
-2. **`t = frame / fps`.** `compose` est pure. Les simulations se rejouent depuis un checkpoint, tous les 30 pas.
+2. **`t = frame / fps`.** `compose` est pure. Les simulations se rejouent depuis un checkpoint (huit au plus, serrés près de la tête de lecture).
 3. **On n'anime pas ce qui définit une simulation.** `density`, `scale` et `wobble` sont refusés sur `laminar`,
    `venation` et `physarum`, car chaque image rejouerait tout depuis zéro.
 4. **`--strict` par défaut** pour tout export.
-5. **Validation locale**, sans CI distante : `blood check`, `blood test`, `blood lint`, puis `render --verify`.
+5. **Validation locale**, sans CI distante : `blood check`, `blood test`, `blood lint`, `pblood golden`, puis `render --verify`.
+6. **Aucune dépendance neuronale dans le cœur.** Un modèle vit dans un satellite que l'on peut supprimer sans rien changer (§ 6).
 
-## 7. Historique des mesures publiées
+## 8. Historique des mesures publiées
 
 | Jalon | 1080p `--strict` | 4K | Export de 720 images 1080p |
 |---|---|---|---|

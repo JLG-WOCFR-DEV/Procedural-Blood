@@ -1,0 +1,60 @@
+namespace pblood.golden
+
+priv fn system(name: str, scene: str, picture: str) -> System {
+    System { system: name.clone(), frames: [Frame { frame: 7, label: "1 cells", scene: scene.clone(), picture: picture.clone() }] }
+}
+
+test "the reference film covers everything the shaders can draw" {
+    provide { std.sys.SystemFs } {
+        let f = pblood.shots.load_film_file(FILM)?
+        let seen = ""
+        for s in f.shots {
+            seen.push(" gen:${s.generator.label()} mode:${s.mode.label()} trans:${s.transition.kind.label()}")
+            for x in s.fields { seen.push(" field:${x.kind.label()} target:${x.target.label()}") }
+            for l in s.layers {
+                seen.push(" merge:${l.merge.label()}")
+                for x in l.fields { seen.push(" field:${x.kind.label()} target:${x.target.label()}") }
+            }
+        }
+        seen.push(" ")
+        for g in [pblood.contract.Generator.Cells, .Laminar, .Voronoi, .Vogel, .Fern, .Venation, .Physarum] { assert seen.contains(" gen:${g.label()} ") }
+        for m in [pblood.contract.Mode.Brightfield, .PhaseContrast, .DarkField, .Dic] { assert seen.contains(" mode:${m.label()} ") }
+        for t in [pblood.contract.TransitionKind.Dissolve, .DepthMask, .NoiseDissolve, .FocusWhip, .Transfer] { assert seen.contains(" trans:${t.label()} ") }
+        for k in [pblood.contract.MergeKind.Stack, .Depth, .Noise] { assert seen.contains(" merge:${k.label()} ") }
+        for k in [pblood.fields.Kind.Radial, .Linear, .Wave, .Noise] { assert seen.contains(" field:${k.label()} ") }
+        for t in [pblood.fields.Target.Size, .Opacity, .Reveal] { assert seen.contains(" target:${t.label()} ") }
+        let last: Option<u64> = .None
+        for m in marks(f) {
+            assert m.frame < f.total_frames() && (last is .None || m.frame > (last ?? 0))
+            last = .Some(m.frame)
+        }
+    }
+}
+
+test "a check says what moved, and on which system" {
+    let r = Record {}
+    assert !r.check("in", system("A", "s", "p")).ok
+    r.bless("in", system("A", "s", "p"))
+    let back = parse(r.to_json())?
+    assert back.check("in", system("A", "s", "p")).ok
+    assert !back.check("other", system("A", "s", "p")).ok
+    let scene = back.check("in", system("A", "x", "y"))
+    assert !scene.ok && scene.lines[0].contains("the scene moved")
+    let picture = back.check("in", system("A", "s", "y"))
+    assert !picture.ok && picture.lines[0].contains("the picture moved")
+    let update = back.check("in", system("B", "s", "p"))
+    assert update.ok && update.lines[0].contains("not recorded yet")
+    assert !back.check("in", system("B", "s", "y")).ok
+}
+
+test "blessing keeps other systems until this one's pictures move" {
+    let r = Record {}
+    r.bless("in", system("A", "s", "p"))
+    r.bless("in", system("B", "s", "q"))
+    r.bless("in", system("B", "s", "q"))
+    assert r.systems.len() == 2
+    r.bless("in", system("B", "s", "new"))
+    assert r.systems.len() == 1 && r.systems[0].system == "B"
+    r.bless("other", system("A", "s", "p"))
+    assert r.systems.len() == 1 && r.inputs == "other"
+}

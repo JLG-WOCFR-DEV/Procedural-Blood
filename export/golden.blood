@@ -1,0 +1,147 @@
+/// Reference hashes: what `golden/reference.json` looked like on each machine that recorded it.
+///
+/// `--verify` compares a process with itself. This compares the build with the past: a hash that
+/// moves means the shaders, the engine, macOS or the GPU now draw something else. Each frame has two
+/// hashes, so a difference also says where it comes from: `scene` is the G-buffer, before the optics;
+/// `picture` is the exported RGB48.
+///
+/// Every frame is rendered twice, forwards then backwards, so a simulation is reached both by
+/// stepping and by restoring checkpoints. The shots that simulate outlast the checkpoint cache.
+namespace pblood.golden
+
+pub const FILM: str = "golden/reference.json"
+pub const HASHES: str = "golden/hashes.json"
+pub const WIDTH: u64 = 1920
+pub const HEIGHT: u64 = 1080
+
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct Frame { pub frame: u64, pub label: str, pub scene: str, pub picture: str }
+
+/// The frames as drawn by one macOS build on one GPU.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct System { pub system: str, pub frames: Vec<Frame> }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct Record {
+    /// Hash of the film and of the LUT files it names: hashes of other inputs mean nothing.
+    pub inputs: str = ""
+    pub systems: Vec<System> = []
+}
+
+pub struct Mark { pub frame: u64, pub label: str }
+
+/// Three frames per transition (both sides hidden in turn, for the kinds that skip a shot), then
+/// the middle and the end of each shot.
+pub fn marks(f: pblood.shots.Film) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    let start: u64 = 0
+    for i in 0..f.shots.len() {
+        let n = f.clock().frames_for(f.shots[i].seconds)
+        let tr = f.shots[i].transition
+        let t = if tr.kind == .Cut { 0 } else { f.clock().frames_for(tr.seconds) }
+        if t > 0 { for p in [2u64, 5, 8] { out.push(Mark { frame: start + t * p / 10, label: "${i + 1} -> ${tr.kind.label()} ${p * 10} %" }) } }
+        let name = "${i + 1} ${f.shots[i].generator.label()}"
+        out.push(Mark { frame: start + t + (n - t) / 2, label: name.clone() })
+        out.push(Mark { frame: start + n - 1, label: "$name, end" })
+        start += n
+    }
+    out
+}
+
+priv fn hex(b: [u8]) -> str { std.text.to_hex(std.hash.blake3(b).to_vec()) }
+
+pub fn inputs(f: pblood.shots.Film, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = std.hash.Blake3.new()
+    h.update(std.bytes.of_str(text))
+    for p in f.luts() { if !p.is_empty() { h.update(std.sys.Fs.read(p)?) } }
+    std.text.to_hex(h.finish().to_vec())
+}
+
+priv fn shoot(e: pblood.engine.Engine, f: pblood.shots.Film, a: pblood.shots.Assets, m: Mark, mut raw: Vec<u8>) -> Frame needs { pblood.engine.Native } fails { pblood.export.ExportError } {
+    let bytes = raw.len()
+    if !e.render_async(pblood.shots.compose(f, a, m.frame, e.width, e.height, pblood.shots.Overrides {}), 0)
+        || e.readback_rgb48_wait(0, mut raw.items.slice_mut(0, bytes)) != bytes { fail pblood.export.ExportError { msg: "frame ${m.frame}: ${e.last_error()}" } }
+    let picture = hex(raw)
+    let scene: Vec<u8> = Vec.with_capacity(e.width * e.height * 28)
+    for p in 0..4 {
+        let half = e.readback_half(p)
+        if half.len() == 0 { fail pblood.export.ExportError { msg: "frame ${m.frame}: cannot read plane $p back: ${e.last_error()}" } }
+        for x in half { scene.push_u16_le(x) }
+    }
+    Frame { frame: m.frame, label: m.label.clone(), scene: hex(scene), picture }
+}
+
+/// Renders every mark, both ways. Fails if the two ways differ: there is nothing to compare then.
+pub fn render(e: pblood.engine.Engine, f: pblood.shots.Film, a: pblood.shots.Assets) -> Vec<Frame> needs { pblood.engine.Native } fails { pblood.export.ExportError } {
+    let raw: Vec<u8> = Vec.filled(e.width * e.height * 6, 0)
+    let ms = marks(f)
+    let out: Vec<Frame> = []
+    for m in ms { out.push(shoot(e, f, a, m, mut raw)?) }
+    let i = ms.len()
+    while i > 0 {
+        i -= 1
+        if shoot(e, f, a, ms[i], mut raw)? != out[i] { fail pblood.export.ExportError { msg: "frame ${ms[i].frame} (${ms[i].label}) is not deterministic: it differs when the film is rendered backwards" } }
+    }
+    out
+}
+
+pub fn parse(text: str) -> Record fails { pblood.export.ExportError } {
+    std.json.decode<Record>(text) catch { e => fail pblood.export.ExportError { msg: "bad $HASHES: $e" } }
+}
+
+pub fn Record.to_json(r: Record) -> str {
+    let raw = std.json.encode(r)
+    std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
+}
+
+priv fn Record.find(r: Record, system: str) -> Option<u64> {
+    for i in 0..r.systems.len() { if r.systems[i].system == system { return .Some(i) } }
+    .None
+}
+
+/// One line per frame that moved.
+priv fn differences(was: [Frame], now: [Frame]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..now.len() {
+        let n = now[i]
+        if i >= was.len() || was[i].frame != n.frame { out.push("frame ${n.frame} (${n.label}): not recorded"); continue }
+        if was[i].scene != n.scene { out.push("frame ${n.frame} (${n.label}): the scene moved (generators, simulations, layers or transition)") }
+        else if was[i].picture != n.picture { out.push("frame ${n.frame} (${n.label}): same scene, the picture moved (optics, grade, graphics or grain)") }
+    }
+    out
+}
+
+/// What a check found. `ok` decides the exit code.
+pub struct Verdict { pub ok: bool, pub lines: Vec<str> }
+
+pub fn Record.check(r: Record, inputs: str, now: System) -> Verdict {
+    if r.systems.len() == 0 { return Verdict { ok: false, lines: ["nothing recorded yet: run pblood golden --bless"] } }
+    if r.inputs != inputs { return Verdict { ok: false, lines: ["the reference film or one of its LUTs changed since the hashes were recorded: undo it, or run pblood golden --bless"] } }
+    let n = now.frames.len()
+    if r.find(now.system) is .Some(i) {
+        let lines = differences(r.systems[i].frames, now.frames)
+        if lines.len() == 0 { return Verdict { ok: true, lines: ["$n frames identical to the reference of ${now.system}"] } }
+        let k = lines.len()
+        lines.push("$k of $n frames differ from the reference of ${now.system}. If the change is wanted: pblood golden --bless")
+        return Verdict { ok: false, lines }
+    }
+    let last = r.systems[r.systems.len() - 1]
+    let lines = differences(last.frames, now.frames)
+    if lines.len() == 0 { return Verdict { ok: true, lines: ["$n frames identical to the reference of ${last.system}; ${now.system} is not recorded yet: pblood golden --bless"] } }
+    let k = lines.len()
+    lines.push("$k of $n frames differ from the reference of ${last.system}, and ${now.system} is not recorded. To tell the system from the code, run this on the commit that recorded the hashes")
+    Verdict { ok: false, lines }
+}
+
+/// Records `now`. References of other systems are kept only while they still describe this code:
+/// new inputs, or a system whose own pictures moved, make them obsolete.
+pub fn Record.bless(mut r: Record, inputs: str, move now: System) {
+    let known = r.find(now.system)
+    let same = if known is .Some(i) { differences(r.systems[i].frames, now.frames).len() == 0 && r.systems[i].frames.len() == now.frames.len() } else { true }
+    if r.inputs == inputs && same {
+        if known is .None { r.systems.push(now) }
+        return
+    }
+    r.inputs = inputs.clone()
+    r.systems = [now]
+}
