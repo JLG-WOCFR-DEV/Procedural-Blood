@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 175 tests
+blood test                                   # 180 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -144,6 +144,7 @@ and a little moved.
 | `amount` | how much of it shows, 0 to 1 (1) |
 | `drift_x`, `drift_y` | its own motion, in specimen units per second (0) |
 | `grow`, `spin` | growth (0.2: a fifth larger) and rotation in radians, per second, around the centre of the picture (0) |
+| `of` | whose picture it is made of: `shot`, `layer0` or `layer1` (that of the generator that has the trail) |
 
 What does not move leaves nothing, and stays exactly as sharp as without a trail. The shot and each of its layers may have one, on `cells`,
 `voronoi`, `vogel` and `fern`: the simulated ones have their own memory. The trail lies in the specimen, so the camera moves over it, and it
@@ -161,6 +162,18 @@ a drift that swings from side to side draws a wave.
 The sound adds to `amount` and the sum stays between 0 and 1, so a full trail can only fade: start low for one that comes with the beat, or
 give a negative `amount` to the audio. At 0 the trail goes on unseen, and nothing is replayed when it comes back. Changing the motion starts the
 trail over, and the studio waits for the hand to rest.
+
+With `of`, a trail is made of another specimen of the shot, and lies with the one that has it: in its plane, under its `stain`, `relief` and
+`glow`, merged as it is, moving by its own settings. Here the trail of the cells is made of the fern, then (below) without `of`, of the cells:
+
+```json
+{ "generator": "fern", "mode": "darkfield", "start": 3, "layers": [
+  { "generator": "cells", "glow": 0.5, "stain": 0.3, "trail": { "seconds": 2, "spin": 0.5, "grow": 0.15, "of": "shot" } }] }
+```
+
+![a trail made of the fern, then of the cells that have it](docs/trail_of.jpg)
+
+A simulation cannot be taken that way: its picture is not kept.
 
 The trail is drawn on a grid of 720 lines whatever the output size, one step per frame, with checkpoints as for the simulations: a frame
 reached by a jump or backwards is bit for bit the one the film plays. A jump far into a long shot replays the steps before it.
@@ -196,7 +209,7 @@ format to keep in sync: only the settings the author wrote appear, and the round
 | `field`, `track`, `soundtrack` | | `Field`, `Signal`, `Sound` |
 | `audio` | `sound: Sound` | `Signal` |
 | `generator` | `time: Time!`, `fields: Field*`, `signals: Signal*`, `state: State` | `Layer` (a G-buffer) |
-| `feedback` | `layer: Layer!` | `State` |
+| `feedback` | `layer: Layer!`, `signals: Signal*` | `State` |
 | `merge` | `under: Layer!`, `over: Layer!`, `signals: Signal*` | `Layer` |
 | `optics` | `layer: Layer!`, `signals: Signal*` | `Shot` |
 | `overlay`, `transition` | `shot: Shot!` / `from: Shot!`, `to: Shot!` | `Shot` |
@@ -205,7 +218,7 @@ format to keep in sync: only the settings the author wrote appear, and the round
 A graph is refused, naming the node and the port, when a wire has the wrong type, a required input is empty, a node does not reach the output,
 or a cycle does not go through a `feedback` node. Feedback stands for what a generator remembers from one frame to the next: `laminar`,
 `venation` and `physarum` need one looping on themselves; on any other generator the same loop is its trail, and the node holds its
-settings and takes what drives `trail`. A generator only takes back its own picture, not that of another. `pblood graph` alone prints every kind with its settings.
+settings and takes what drives `trail`. Wired to another generator of the shot (not a simulated one), it makes the trail of that picture. `pblood graph` alone prints every kind with its settings.
 
 The names you give to nodes are kept in the film, beside what they name: `"name"` in a track, an audio band, a field or a transition,
 `"names": { "gen": "moss" }` in a shot (`clock`, `gen`, `memory`, `optics`, `overlay`), a layer (`gen`, `memory`, `merge`) or the film (`output`, `sound`).
@@ -344,7 +357,8 @@ The `graph` tab (or N) shows [the film's graph](#the-film-as-a-typed-graph), one
 ![graph editor](docs/graph.jpg)
 
 - **Wires**: drag from the plug on the right of a card to a socket, or anywhere on a card that takes that type. While a wire is held, the
-  sockets that accept it light up. Drag a socket to lift its wire; drop it in the void to unplug it.
+  sockets that accept it light up. Drag a socket to lift its wire; drop it in the void to unplug it. Another generator dragged to `feedback.layer`
+  makes the trail of its picture.
 - **Pieces**: `layer`, `field`, `trail`, `track`, `audio`, `overlay`, `transition` and `shot` arrive wired to the selected node or to its shot. A new
   shot goes on from the one before it, with the same specimen and framing. A second row adds nodes you wire yourself.
 - **Settings** of the selected node are in the panel: its name, knobs, choices, texts, and keyframes for a `track`.

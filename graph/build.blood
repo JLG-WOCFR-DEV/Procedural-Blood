@@ -259,16 +259,19 @@ pub fn Graph.add_shot(mut g: Graph, k: u64) -> str fails { Bad } {
     // its simulation goes on, or its trail
     if g.nodes[p.base].one("state") is .Some(m) {
         let j = g.at(m)?
-        let params = g.nodes[j].params.clone()
-        // where its signals leave it on the last frame
-        for id in g.nodes[j].into("signals") {
-            let p = pblood.shots.Param.parse(g.nodes[g.at(id)?].word("param", "")) ?? continue
-            let key = p.trail_setting() ?? continue
-            params = params.filter({ x => x.key != key })
-            params.push(Param { key, json: decimal(p.get(now)) })
+        // the layers stay behind, and a trail made of one with them
+        if g.nodes[j].one("layer") == .Some(g.nodes[p.base].id.clone()) {
+            let params = g.nodes[j].params.clone()
+            // where its signals leave it on the last frame
+            for id in g.nodes[j].into("signals") {
+                let p = pblood.shots.Param.parse(g.nodes[g.at(id)?].word("param", "")) ?? continue
+                let key = p.trail_setting() ?? continue
+                params = params.filter({ x => x.key != key })
+                params.push(Param { key, json: decimal(p.get(now)) })
+            }
+            n.wires.push(Wire { port: "state", from: ["$gen.memory"] })
+            g.nodes.push(Node { id: "$gen.memory", kind: .Feedback, params, wires: [Wire { port: "layer", from: [gen.clone()] }] })
         }
-        n.wires.push(Wire { port: "state", from: ["$gen.memory"] })
-        g.nodes.push(Node { id: "$gen.memory", kind: .Feedback, params, wires: [Wire { port: "layer", from: [gen.clone()] }] })
     }
     g.nodes.push(n)
     let o = Node { id: eye.clone(), kind: .Optics, wires: [Wire { port: "layer", from: [gen] }] }
@@ -332,6 +335,15 @@ priv fn Graph.prune_except(mut g: Graph, loose: Option<[str]>) {
     g.nodes = kept
 }
 
+/// Takes away the trails other generators make of the picture of `id`.
+priv fn Graph.forget_picture(mut g: Graph, id: str) {
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].kind != .Feedback || g.nodes[i].one("layer") != .Some(id.clone()) { continue }
+        let m = g.nodes[i].id.clone()
+        for j in 0..g.nodes.len() { if g.nodes[j].id != id && g.nodes[j].one("state") == .Some(m.clone()) { g.nodes[j].plug("state", []) } }
+    }
+}
+
 /// Takes a node out and joins what it stood between. A merge goes with its upper layer, optics with
 /// their whole shot, a soundtrack with everything that listens to it.
 pub fn Graph.take_out(mut g: Graph, id: str) fails { Bad } {
@@ -346,7 +358,7 @@ pub fn Graph.take_out(mut g: Graph, id: str) fails { Bad } {
         .Feedback => {
             let j = g.at(g.nodes[i].one("layer") ?? "")?
             if g.nodes[j].simulated() { fail Bad { msg: "a simulation needs its memory: change its generator, or remove it" } }
-            g.nodes[j].plug("state", [])
+            for h in 0..g.nodes.len() { if g.nodes[h].one("state") == .Some(id.clone()) { g.nodes[h].plug("state", []) } }
         },
         .Optics => {
             let k = g.shots_of()[i] ?? return
@@ -356,8 +368,13 @@ pub fn Graph.take_out(mut g: Graph, id: str) fails { Bad } {
         },
         .Overlay => { let from = g.nodes[i].one("shot") ?? ""; g.reroute(id, from, []) },
         .Transition => { let to = g.nodes[i].one("to") ?? ""; g.reroute(id, to, []) },
-        .Merge => { let under = g.nodes[i].one("under") ?? ""; g.reroute(id, under, []) },
+        .Merge => {
+            let under = g.nodes[i].one("under") ?? ""
+            g.forget_picture(g.nodes[i].one("over") ?? "")
+            g.reroute(id, under, [])
+        },
         .Generator => {
+            g.forget_picture(id)
             if g.merge_over(id) is .Some(m) {
                 let name = g.nodes[m].id.clone()
                 let under = g.nodes[m].one("under") ?? ""
@@ -397,12 +414,20 @@ pub fn Graph.add_trail(mut g: Graph, id: str) -> str fails { Bad } {
 /// Gives a simulation the feedback loop it needs, or takes it back from a generator that `was` one.
 /// The trail of a generator that stays a pure one is left alone.
 pub fn Graph.fit_memory(mut g: Graph, id: str, was: bool) fails { Bad } {
+    if g.nodes[g.at(id)?].kind != .Generator { return }
+    if g.nodes[g.at(id)?].simulated() {
+        // nor does its picture to the trails others made of it
+        let used = g.used()
+        let loose: Vec<str> = []
+        for j in 0..g.nodes.len() { if !used[j] { loose.push(g.nodes[j].id.clone()) } }
+        g.forget_picture(id)
+        g.prune_except(.Some(loose))
+    }
     let i = g.at(id)?
-    if g.nodes[i].kind != .Generator { return }
     let has = g.nodes[i].one("state")
     if g.nodes[i].simulated() {
         // what a trail was set to means nothing to a simulation
-        if has is .Some(m) { let j = g.at(m)?; g.nodes[j].params = []; g.nodes[j].plug("signals", []); return }
+        if has is .Some(m) { let j = g.at(m)?; g.nodes[j].params = []; g.nodes[j].plug("signals", []); g.nodes[j].plug("layer", [id.clone()]); return }
         let m = g.fresh(if automatic(id) { "$id.memory" } else { "${g.prefix(i)}new_memory" })
         g.nodes.push(Node { id: m.clone(), kind: .Feedback, wires: [Wire { port: "layer", from: [id.clone()] }] })
         g.nodes[i].plug("state", [m])

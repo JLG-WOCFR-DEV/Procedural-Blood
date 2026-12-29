@@ -42,7 +42,9 @@ priv fn Film.first_frame(f: Film, shot: u64) -> u64 {
 
 /// Everything a trail of `shot` depends on, and nothing else: turning a knob of the optics or of a
 /// title keeps it.
-priv fn Film.trail_key(f: Film, shot: u64, on: u64, t: Trail, a: Assets, ov: Overrides) -> u64 {
+priv fn Film.trail_key(f: Film, of: TrailOf, t: Trail, a: Assets, ov: Overrides) -> u64 {
+    let TrailOf { shot, on } = of
+    let from = t.of ?? on
     let s = f.shots[shot].clone()
     let age = f.age(shot)
     s.start = 0.0
@@ -56,25 +58,31 @@ priv fn Film.trail_key(f: Film, shot: u64, on: u64, t: Trail, a: Assets, ov: Ove
     s.mode = ov.mode ?? s.mode
     s.generator = ov.generator ?? s.generator
     s.trail = .None
-    // the trail of a layer moves by its own settings
-    s.tracks = s.tracks.filter({ x => x.param.moves_trail() && !(on > 0 && x.param.steers_trail()) })
-    s.audio = s.audio.filter({ x => x.param.moves_trail() && !(on > 0 && x.param.steers_trail()) })
+    // the camera of the shot, the specimen of `from`, and the plane and motion of `on`
+    s.tracks = s.tracks.filter({ x => x.param.moves_trail() && !(on > 0 && x.param.steers_trail()) && !(from > 0 && x.param.shapes_simulation()) })
+    s.audio = s.audio.filter({ x => x.param.moves_trail() && !(on > 0 && x.param.steers_trail()) && !(from > 0 && x.param.shapes_simulation()) })
     let hears = s.audio.len() > 0
-    if on > 0 {
-        let l = s.layers[on - 1].clone()
+    if from > 0 {
         s.density = 1.0
         s.scale = 1.0
         s.wobble = 1.0
         s.flow = 1.0
         s.fields = []
-        let bare = Layer { generator: l.generator, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, fields: l.fields.clone(), plane: l.plane }
-        for x in l.tracks { if x.param.moves_trail() { bare.tracks.push(x.clone()) } }
-        for x in l.audio { if x.param.moves_trail() { bare.audio.push(x) ; hears = true } }
-        s.layers = [bare]
-    } else { s.layers = [] }
+    }
+    let bare: Vec<Layer> = []
+    for k in 1..s.layers.len() + 1 {
+        if k != from && k != on { continue }
+        let l = s.layers[k - 1].clone()
+        let b = if k == from { Layer { generator: l.generator, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, fields: l.fields.clone() } } else { Layer {} }
+        if k == on { b.plane = l.plane }
+        for x in l.tracks { if x.param.moves_trail() && (if x.param.shapes_simulation() { k == from } else { k == on }) { b.tracks.push(x.clone()) } }
+        for x in l.audio { if x.param.moves_trail() && (if x.param.shapes_simulation() { k == from } else { k == on }) { b.audio.push(x); hears = true } }
+        bare.push(b)
+    }
+    s.layers = bare
     let h = std.hash.Blake3.new()
     h.update(std.bytes.of_str(encode_film(Film { name: "", fps: f.fps, seed: f.seed, shots: [s] })))
-    h.update(std.bytes.of_str("$on ${age.frames} ${age.extra} ${t.seconds} ${t.drift_x} ${t.drift_y} ${t.grow} ${t.spin} ${ov.focus ?? -1.0}"))
+    h.update(std.bytes.of_str("$on $from ${age.frames} ${age.extra} ${t.seconds} ${t.drift_x} ${t.drift_y} ${t.grow} ${t.spin} ${ov.focus ?? -1.0}"))
     if hears {
         let first = f.first_frame(shot)
         let tail = if shot + 1 < f.shots.len() { f.clock().frames_for(f.shots[shot + 1].transition.seconds) } else { 0 }
@@ -108,8 +116,8 @@ fn Film.leave_trails(f: Film, shot: u64, local: u64, a: Assets, ov: Overrides, o
 priv fn Film.leave_trail(f: Film, of: TrailOf, t: Trail, local: u64, a: Assets, ov: Overrides, own: u64, layers: u64, mut x: FrameInputs) {
     let TrailOf { shot, on } = of
     // the viewer can bring a simulation there
-    if on == 0 && (ov.generator ?? f.shots[shot].generator).simulated() { return }
-    let key = f.trail_key(shot, on, t, a, ov)
+    if (on == 0 || t.of == .Some(0)) && (ov.generator ?? f.shots[shot].generator).simulated() { return }
+    let key = f.trail_key(of, t, a, ov)
     let u = if on > 0 { x.layers[layers + on - 3] } else if own == 0 { x.u } else { x.ub }
     x.trail_of.push(of)
     x.trails.push(moved(u, f.fps, pblood.contract.TrailU {
@@ -142,6 +150,7 @@ pub fn Film.trail_steps(f: Film, a: Assets, ov: Overrides, of: TrailOf, at: pblo
     let out = TrailSteps {}
     let TrailOf { shot, on } = of
     let .Some(t) = f.shots[shot].trail_on(on) else { return out }
+    let from_gen = t.of ?? on
     let past = f.trail_past(shot, t)
     let first = f.first_frame(shot)
     let was: Option<pblood.contract.FrameU> = .None
@@ -153,13 +162,22 @@ pub fn Film.trail_steps(f: Film, a: Assets, ov: Overrides, of: TrailOf, at: pblo
         let u = b.u
         if s >= from {
             let fields: Vec<pblood.contract.FieldInst> = []
-            if on == 0 {
+            let secs = local.to_f64() / f.fps.to_f64()
+            if from_gen == 0 {
                 u.cell_first = out.cells.len().to_u32()
                 u.seg_first = out.segs.len().to_u32()
                 for x in b.cells { out.cells.push(x) }
                 for x in b.segs { out.segs.push(x) }
                 for x in f.shots[shot].fields { fields.push(x.inst()) }
-            } else { u = f.extra(shot, on - 1, local.to_f64() / f.fps.to_f64(), u, a, mut out.cells, mut out.segs, mut fields) }
+            } else { u = f.extra(shot, from_gen - 1, secs, u, a, mut out.cells, mut out.segs, mut fields) }
+            // another's picture lies where the generator that has the trail does, and moves as it says
+            if from_gen != on {
+                if on > 0 { f.lend(shot, on - 1, secs, b.u, a, mut u) }
+                else {
+                    u.focus = b.u.focus
+                    for p in [Param.TrailDriftX, .TrailDriftY, .TrailGrow, .TrailSpin] { p.set(mut u, p.get(b.u)) }
+                }
+            }
             out.fields = fields
         }
         // the grid sees a little more than the picture, blurred alike

@@ -41,7 +41,11 @@ priv fn Graph.add_generator(mut g: Graph, v: std.json.Value, base: str, id: str,
     if loops { n.wires.push(Wire { port: "state", from: ["$id.memory"] }) }
     g.nodes.push(n)
     if !loops { return }
-    let m = Node { id: "$id.memory", kind: .Feedback, params: if trail is .Some(t) { settings(t, .Feedback) } else { [] }, wires: [Wire { port: "layer", from: [id.clone()] }] }
+    // whose picture it keeps: `shot` is the generator of the shot, `layer0` that of its first layer
+    let of = if trail is .Some(t) { pblood.json.text(t, "of") ?? "" } else { "" }
+    let from = id.clone()
+    for k in 0..pblood.contract.MAX_LAYERS + 1 { if pblood.shots.generator_word(k) == of { from = if k == 0 { "$base.gen" } else { "$base.gen$k" } } }
+    let m = Node { id: "$id.memory", kind: .Feedback, params: if trail is .Some(t) { settings(t, .Feedback) } else { [] }, wires: [Wire { port: "layer", from: [from] }] }
     if by.trail.len() > 0 { m.wires.push(Wire { port: "signals", from: by.trail.clone() }) }
     g.nodes.push(m)
 }
@@ -150,7 +154,8 @@ pub fn Graph.source(g: Graph, n: Node, port: str) -> u64 fails { Bad } {
     g.find(id) ?? fail Bad { msg: "${n.id}.$port is wired to '$id', which does not exist" }
 }
 
-priv fn Graph.take_generator(g: Graph, i: u64, mut o: Obj) {
+/// Generator `i` of a shot made of `gens`: its own, then those of its layers.
+priv fn Graph.take_generator(g: Graph, i: u64, gens: [str], mut o: Obj) fails { Bad } {
     o.take(g.nodes[i])
     let fields: Vec<str> = []
     for f in g.nodes[i].into("fields") {
@@ -158,7 +163,18 @@ priv fn Graph.take_generator(g: Graph, i: u64, mut o: Obj) {
     }
     if fields.len() > 0 { o.set("fields", pblood.json.list(fields)) }
     if g.nodes[i].simulated() { return }
-    if g.find(g.nodes[i].one("state") ?? "") is .Some(j) { let x = Obj {}; x.take(g.nodes[j]); o.set("trail", x.json()) }
+    if g.find(g.nodes[i].one("state") ?? "") is .Some(j) {
+        let x = Obj {}
+        x.take(g.nodes[j])
+        let src = g.nodes[j].one("layer") ?? ""
+        if src != g.nodes[i].id {
+            let on: Option<u64> = .None
+            for k in 0..gens.len() { if gens[k] == src { on = .Some(k) } }
+            let k = on ?? fail Bad { msg: "${g.nodes[j].id}: the trail of ${g.nodes[i].id} is made of $src, which is not in the same shot" }
+            x.set("of", std.json.encode(pblood.shots.generator_word(k)))
+        }
+        o.set("trail", x.json())
+    }
 }
 
 /// The tracks and audio nodes that drive the generator `gen`, its trail and what shows it, `eye`.
@@ -217,7 +233,9 @@ priv fn Graph.shot(g: Graph, end: u64, before: str, mut last_clock: str) -> str 
         at = g.source(g.nodes[at], "under")?
     }
     let base = at
-    g.take_generator(base, mut o)
+    let gens: Vec<str> = [g.nodes[base].id.clone()]
+    for k in 0..merges.len() { gens.push(g.nodes[merges[merges.len() - 1 - k]].one("over") ?? "") }
+    g.take_generator(base, gens, mut o)?
     let clock = g.source(g.nodes[base], "time")?
     if g.nodes[clock].id == last_clock {
         // the same clock behind two shots in a row simply keeps running
@@ -236,7 +254,7 @@ priv fn Graph.shot(g: Graph, end: u64, before: str, mut last_clock: str) -> str 
         if g.nodes[over].kind != .Generator { fail Bad { msg: "${g.nodes[m].id}.over is ${g.nodes[over].id}, another merge: layers pile up one at a time, chain merges through 'under'" } }
         if g.source(g.nodes[over], "time")? != clock { fail Bad { msg: "${g.nodes[over].id} and ${g.nodes[base].id} are in the same shot: they must share ${g.nodes[clock].id}" } }
         let l = Obj {}
-        g.take_generator(over, mut l)
+        g.take_generator(over, gens, mut l)?
         l.take(g.nodes[m])
         l.name_parts([("gen", g.nodes[over].id.clone()), ("memory", g.nodes[over].one("state") ?? ""), ("merge", g.nodes[m].id.clone())])
         g.take_signals(over, m, mut l)?

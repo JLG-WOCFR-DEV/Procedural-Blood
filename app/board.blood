@@ -191,7 +191,11 @@ priv fn leaves_trail(g: pblood.graph.Graph, shot: Option<u64>) -> bool {
 priv fn costly(g: pblood.graph.Graph, i: u64, key: str) -> bool {
     match g.nodes[i].kind {
         .Clock | .Transition => true,
-        .Generator => g.nodes[i].one("state") is .Some(_),
+        .Generator => {
+            let kept = g.nodes[i].one("state") is .Some(_)
+            for n in g.nodes { if n.kind == .Feedback && n.one("layer") == .Some(g.nodes[i].id.clone()) { kept = true } }
+            kept
+        },
         .Feedback => key != "amount",
         .Track | .Audio => {
             let name = g.nodes[i].word("param", "")

@@ -146,3 +146,58 @@ test "wires join sockets of one type" {
     g.join("s0.gen", "s1.merge1", "over")?
     assert g.nodes[g.find("s1.merge1") ?? 0].one("over") == .Some("s0.gen")
 }
+
+test "a trail is made of the picture its feedback node is wired to" {
+    let film = "{ \"shots\": [{ \"generator\": \"vogel\", \"trail\": { \"grow\": 0.3 }, \"layers\": [{ \"generator\": \"fern\" }, { \"generator\": \"cells\", \"trail\": { \"of\": \"layer0\" } }] }] }"
+    let g = from_film(film)?
+    let m = g.at("s0.gen2.memory")?
+    assert g.nodes[m].one("layer") == .Some("s0.gen1") && g.nodes[m].params.len() == 0
+    assert made_of(film_of(g)?.shots[0].layers[1].trail) == .Some(1)
+    // another wire, another picture
+    let h = g.clone()
+    h.join("s0.gen", "s0.gen2.memory", "layer")?
+    assert h.to_film()?.contains("\"of\": \"shot\"")
+    // back to its own
+    h.join("s0.gen2", "s0.gen2.memory", "layer")?
+    assert !h.to_film()?.contains("\"of\"")
+    // two generators can share one: the film writes it for both
+    let both = g.clone()
+    both.join("s0.gen.memory", "s0.gen2", "state")?
+    both.prune()
+    let t = film_of(both)?.shots[0]
+    assert t.trail is .Some(_) && made_of(t.layers[1].trail) == .Some(0)
+}
+
+test "a trail goes with the picture it was made of" {
+    let film = "{ \"shots\": [{ \"generator\": \"vogel\", \"layers\": [{ \"generator\": \"fern\" }, { \"generator\": \"cells\", \"trail\": { \"of\": \"layer0\" }, \"tracks\": [{ \"param\": \"trail\", \"keys\": [{ \"t\": 0, \"v\": 1 }] }] }] }] }"
+    for id in ["s0.gen1", "s0.merge1"] {
+        let g = from_film(film)?
+        g.take_out(id)?
+        let s = film_of(g)?.shots[0]
+        assert s.layers.len() == 1 && s.layers[0].generator == .Cells && s.layers[0].trail is .None && s.layers[0].tracks.len() == 0
+    }
+    // the layers move down when the one under them goes, and the trail still knows its own
+    let low = from_film(film.replace("layer0", "shot"))?
+    low.take_out("s0.gen1")?
+    assert made_of(film_of(low)?.shots[0].layers[0].trail) == .Some(0)
+    // taking the trail out leaves the picture it was made of
+    let out = from_film(film)?
+    out.take_out("s0.gen2.memory")?
+    assert film_of(out)?.shots[0].layers.len() == 2 && film_of(out)?.shots[0].layers[1].trail is .None
+    // a simulation keeps no picture for others
+    let sim = from_film(film)?
+    let i = sim.at("s0.gen1")?
+    sim.nodes[i].put("generator", .Some("\"venation\""))
+    let said = ""
+    let _ = sim.to_film() catch { Bad { msg } => { said = msg; "" } }
+    assert said.contains("is a simulation")
+    sim.nodes[i].put("generator", .Some("\"venation\""))
+    sim.fit_memory("s0.gen1", false)?
+    assert film_of(sim)?.shots[0].layers[0].generator == .Venation && film_of(sim)?.shots[0].layers[1].trail is .None
+    // a new shot goes on without the layers, nor a trail made of one
+    let on = from_film(film.replace("\"vogel\"", "\"vogel\", \"trail\": { \"of\": \"layer1\" }"))?
+    let _ = on.add_shot(0)?
+    assert film_of(on)?.shots.len() == 2 && film_of(on)?.shots[1].trail is .None
+}
+
+priv fn made_of(t: Option<pblood.shots.Trail>) -> Option<u64> { if t is .Some(x) { x.of } else { .None } }

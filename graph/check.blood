@@ -132,7 +132,8 @@ priv fn Graph.check_cycles(g: Graph) fails { Bad } {
     fail Bad { msg: "the graph has a cycle that no feedback node closes" }
 }
 
-/// A simulation reads its own last frame; any other generator may, and leaves a trail.
+/// A simulation reads its own last frame. Any other generator may read its own, or that of another one
+/// that is not simulated, and has a trail made of it.
 priv fn Graph.check_loop(g: Graph, n: Node) fails { Bad } {
     if n.kind == .Generator {
         let name = n.word("generator", "cells")
@@ -144,9 +145,16 @@ priv fn Graph.check_loop(g: Graph, n: Node) fails { Bad } {
     if n.kind != .Feedback { return }
     let src = n.one("layer") ?? return
     let i = g.find(src) ?? return
-    if g.nodes[i].kind != .Generator || g.nodes[i].one("state") != .Some(n.id.clone()) {
-        fail Bad { msg: "${n.id}: a feedback node must join a generator to its own state; $src does not take it back" }
+    if g.nodes[i].kind != .Generator { fail Bad { msg: "${n.id}.layer: a feedback node keeps the picture of a generator, and $src is a ${g.nodes[i].kind.label()}" } }
+    let read = false
+    for h in g.nodes {
+        if h.kind != .Generator || h.one("state") != .Some(n.id.clone()) { continue }
+        read = true
+        if h.id == src { continue }
+        if h.simulated() { fail Bad { msg: "${h.id}.state: ${h.word("generator", "")} is a simulation, which only goes on from its own state: wire ${h.id} into ${n.id}, not $src" } }
+        if g.nodes[i].simulated() { fail Bad { msg: "${n.id}.layer: $src is a simulation, whose picture is not kept: ${h.id} can only take that of a generator that is not simulated" } }
     }
+    if !read { fail Bad { msg: "${n.id}: no generator takes back what this feedback node keeps: plug it into the state of $src, or of another generator of the shot" } }
     if g.nodes[i].simulated() && n.into("signals").len() > 0 {
         fail Bad { msg: "${n.id}.signals: only a trail follows them; the memory of ${g.nodes[i].word("generator", "")} has nothing to drive" }
     }

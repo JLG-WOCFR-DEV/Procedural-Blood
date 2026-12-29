@@ -190,3 +190,55 @@ test "the motion of a trail follows keyframes and the sound, step by step" {
     assert y.trails[1].key_lo != compose(l, Assets {}, 0, 640, 360, Overrides {}).trails[1].key_lo
     assert y.trails[0].key_lo == trails_at(film("")?, 0)[0].key_lo
 }
+
+/// Three generators: vogel turns, a layer of fern lies deeper and has a trail made of `of`, then cells.
+priv fn lent(of: str, more: str) -> Film fails { SpecError } {
+    decode_film("{ \"fps\": 60, \"shots\": [{ \"generator\": \"vogel\", \"seconds\": 2, \"seed\": 5, \"density\": 0.6$more, \"layers\": [
+      { \"generator\": \"fern\", \"plane\": 0.2, \"trail\": { \"spin\": 0.5, \"of\": \"$of\" }, \"tracks\": [{ \"param\": \"trail_drift_x\", \"keys\": [{ \"t\": 0, \"v\": 0.3 }] }] },
+      { \"generator\": \"cells\", \"seed\": 9, \"density\": 0.4 }] }] }")?
+}
+
+test "a trail can be made of the picture of another generator of the shot" {
+    let x = trails_at(lent("layer1", "")?, 60)
+    // it belongs to the fern, one state for one trail
+    assert x.len() == 1 && x[0].layer == 2
+    let at = TrailOf { shot: 0, on: 1 }
+    for (of, kind, seed) in [("", 4u32, 1u32), ("shot", 3, 5), ("layer1", 0, 9)] {
+        let f = lent(of, "")?
+        let u = compose(f, Assets {}, 60, 640, 360, Overrides {})
+        let s = f.trail_steps(Assets {}, Overrides {}, at, u.trails[0], 59, 60, 320, 180)
+        // the specimen of the one, as it is on that frame
+        let src = if of == "shot" { u.u } else if of == "layer1" { u.layers[1] } else { u.layers[0] }
+        assert s.us[1].gen_kind == kind && s.us[1].seed == f.seed * 7919 + seed && s.us[1].t == src.t && s.us[1].density == src.density
+        assert s.us[1].cell_count == src.cell_count && s.us[1].seg_count == src.seg_count
+        // in the plane of the other, moving as it says
+        assert s.us[1].focus == u.layers[0].focus
+        assert (s.trails[1].spin * 60.0 - 0.5).abs() < 0.001 && (s.trails[1].drift_x * 60.0 - 0.3).abs() < 0.001
+    }
+    // the shot's own generator can take one too, in its own plane
+    let own = lent("", ", \"trail\": { \"grow\": 0.5, \"of\": \"layer0\" }")?
+    let y = compose(own, Assets {}, 60, 640, 360, Overrides {})
+    let z = own.trail_steps(Assets {}, Overrides {}, TrailOf { shot: 0, on: 0 }, y.trails[0], 60, 60, 320, 180)
+    assert z.us[0].gen_kind == 4 && z.us[0].focus == y.u.focus && (z.trails[0].grow.pow(60.0) - 1.5).abs() < 0.001 && z.trails[0].drift_x == 0.0
+}
+
+test "a trail made of another's picture starts over when that one changes" {
+    let key = trails_at(lent("shot", "")?, 60)[0].key_lo
+    assert key != trails_at(lent("layer1", "")?, 60)[0].key_lo && key != trails_at(lent("", "")?, 60)[0].key_lo
+    let deeper = "\"tracks\": [{ \"param\": \"scale\", \"keys\": [{ \"t\": 0, \"v\": 0.5 }] }]"
+    // the scale of the shot's own specimen matters to a trail made of it, and to no other
+    assert trails_at(lent("shot", ", $deeper")?, 60)[0].key_lo != key
+    assert trails_at(lent("layer1", ", $deeper")?, 60)[0].key_lo == trails_at(lent("layer1", "")?, 60)[0].key_lo
+    assert trails_at(lent("shot", ", \"caption\": \"A\"")?, 60)[0].key_lo == key
+}
+
+test "a trail names a generator of its shot that keeps a picture" {
+    let f = lent("layer1", "")?
+    assert source_of(f.shots[0].layers[0].trail) == .Some(2) && encode_film(decode_film(encode_film(f))?) == encode_film(f)
+    // its own name is no news
+    assert source_of(lent("layer0", "")?.shots[0].layers[0].trail) is .None
+    let bad = "{ \"shots\": [{ \"trail\": { \"of\": \"NAME\" }, \"layers\": [{ \"generator\": \"venation\" }] }] }"
+    assert why(bad.replace("NAME", "layer1")).contains("does not have") && why(bad.replace("NAME", "layer0")).contains("is a simulation") && why(bad.replace("NAME", "shot")).is_empty()
+}
+
+priv fn source_of(t: Option<Trail>) -> Option<u64> { if t is .Some(x) { x.of } else { .None } }

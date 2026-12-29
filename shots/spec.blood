@@ -68,7 +68,7 @@ pub struct TitleSpec {
     pub align: str = "center"
 }
 
-@derive(std.Json, Copy) @std.Json(deny_unknown_fields)
+@derive(std.Json) @std.Json(deny_unknown_fields)
 pub struct TrailSpec {
     pub seconds: f32 = 1.0
     pub amount: f32 = 1.0
@@ -76,6 +76,8 @@ pub struct TrailSpec {
     pub drift_y: f32 = 0.0
     pub grow: f32 = 0.0
     pub spin: f32 = 0.0
+    /// `shot`, `layer0` or `layer1`: whose picture it is made of, empty for its own generator's.
+    @std.Json(omit_empty) pub of: str = ""
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -265,18 +267,30 @@ pub fn layer_words(merge: bool) -> str {
     s
 }
 
-priv fn parse_trail(x: Option<TrailSpec>, g: pblood.contract.Generator, i: u64) -> Option<Trail> fails { SpecError } {
+/// How a film calls generator `on` of a shot: `shot` for its own, then `layer0`, `layer1`.
+pub fn generator_word(on: u64) -> str { if on == 0 { "shot" } else { "layer${on - 1}" } }
+
+/// The trail of generator `on` of shot `i`, one of `gens`.
+priv fn parse_trail(x: Option<TrailSpec>, gens: [pblood.contract.Generator], on: u64, i: u64) -> Option<Trail> fails { SpecError } {
     let .Some(t) = x else { return .None }
+    let g = gens[on]
     if g.simulated() { fail SpecError { msg: "shot $i: ${g.label()} cannot have a trail, it is a simulation and has its own memory; cells, voronoi, vogel and fern can" } }
     if !(t.seconds >= 0.05 && t.seconds <= MAX_TRAIL) { fail SpecError { msg: "shot $i: a trail's seconds must be in 0.05..$MAX_TRAIL" } }
     if !(t.amount >= 0.0 && t.amount <= 1.0) { fail SpecError { msg: "shot $i: a trail's amount must be in 0..1" } }
     if !(t.grow >= MIN_GROW && t.grow <= MAX_GROW) { fail SpecError { msg: "shot $i: a trail's grow must be in $MIN_GROW..$MAX_GROW per second" } }
     for v in [t.drift_x, t.drift_y, t.spin] { if !(v >= -MAX_DRIFT && v <= MAX_DRIFT) { fail SpecError { msg: "shot $i: a trail's drift_x, drift_y and spin must be in -$MAX_DRIFT..$MAX_DRIFT per second" } } }
-    .Some(Trail { seconds: t.seconds, amount: t.amount, drift_x: t.drift_x, drift_y: t.drift_y, grow: t.grow, spin: t.spin })
+    let of: Option<u64> = .None
+    if !t.of.is_empty() {
+        for k in 0..gens.len() { if generator_word(k) == t.of { of = .Some(k) } }
+        let .Some(k) = of else { fail SpecError { msg: "shot $i: a trail is made of '${t.of}', which the shot does not have: shot is its own generator, layer0 its first layer" } }
+        if gens[k].simulated() { fail SpecError { msg: "shot $i: a trail cannot be made of ${t.of}: ${gens[k].label()} is a simulation, whose picture is not kept" } }
+        if k == on { of = .None }
+    }
+    .Some(Trail { seconds: t.seconds, amount: t.amount, drift_x: t.drift_x, drift_y: t.drift_y, grow: t.grow, spin: t.spin, of })
 }
 
 priv fn trail_spec(x: Option<Trail>) -> Option<TrailSpec> {
-    if x is .Some(t) { .Some(TrailSpec { seconds: t.seconds, amount: t.amount, drift_x: t.drift_x, drift_y: t.drift_y, grow: t.grow, spin: t.spin }) } else { .None }
+    if x is .Some(t) { .Some(TrailSpec { seconds: t.seconds, amount: t.amount, drift_x: t.drift_x, drift_y: t.drift_y, grow: t.grow, spin: t.spin, of: if t.of is .Some(k) { generator_word(k) } else { "" } }) } else { .None }
 }
 
 priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
@@ -313,8 +327,10 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     let fields = parse_fields(ss.fields, i)?
     if ss.layers.len() > pblood.contract.MAX_LAYERS { fail SpecError { msg: "shot $i: at most ${pblood.contract.MAX_LAYERS} layers over its own generator" } }
     let layers: Vec<Layer> = []
+    let gens: Vec<pblood.contract.Generator> = [gen]
+    for l in ss.layers { gens.push(pblood.contract.Generator.parse(l.generator) ?? fail SpecError { msg: "shot $i: unknown layer generator '${l.generator}'" }) }
     for l in ss.layers {
-        let g = pblood.contract.Generator.parse(l.generator) ?? fail SpecError { msg: "shot $i: unknown layer generator '${l.generator}'" }
+        let g = gens[layers.len() + 1]
         if !(l.amount >= 0.0 && l.amount <= 1.0) { fail SpecError { msg: "shot $i: a layer's amount must be in 0..1" } }
         if !(l.open_pull >= 0.0 && l.open_pull <= 1.0) { fail SpecError { msg: "shot $i: a layer's open_pull must be in 0..1" } }
         if !(l.stain >= 0.0 && l.stain <= MAX_LIGHT && l.glow >= 0.0 && l.glow <= MAX_LIGHT) { fail SpecError { msg: "shot $i: a layer's stain and glow must be in 0..$MAX_LIGHT" } }
@@ -334,10 +350,10 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         layers.push(Layer {
             generator: g, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, fields: parse_fields(l.fields, i)?,
             merge: pblood.contract.MergeKind.parse(l.merge) ?? fail SpecError { msg: "shot $i: unknown merge '${l.merge}' (stack|depth|noise)" },
-            amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves, audio: hears, trail: parse_trail(l.trail, g, i)?,
+            amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves, audio: hears, trail: parse_trail(l.trail, gens, layers.len() + 1, i)?,
         })
     }
-    let trail = parse_trail(ss.trail, gen, i)?
+    let trail = parse_trail(ss.trail, gens, 0, i)?
     let moved = ""
     for tr in tracks { if tr.param.trail_setting() is .Some(_) { moved = tr.param.label() } }
     for m in mods { if m.param.trail_setting() is .Some(_) { moved = m.param.label() } }

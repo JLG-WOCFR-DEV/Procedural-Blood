@@ -277,8 +277,15 @@ le studio en M6.
   - **Coût** : aucun pas ni aucune mémoire de plus. La clé d'une traînée qui écoute le son se calcule plus vite qu'avant : composer une
     image à trois traînées passe de 258 à 71 µs dans l'essai.
   - Contrairement à l'intensité, changer un de ces réglages refait la traînée.
-- [ ] **Limites restantes du feedback et des couches.** La durée d'une traînée (`seconds`) est fixe dans un plan, et un générateur ne
-  reprend que sa propre image, pas celle d'un autre. Hors du studio, un saut
+- [x] **Traînée faite de l'image d'un autre générateur.** `trail.of` (`shot`, `layer0`, `layer1`) ; dans le graphe et l'éditeur, le fil qui entre dans
+  le nœud `feedback`. La traînée reste avec le générateur qui la porte : son plan de netteté, sa lumière, sa fusion, ses réglages de mouvement.
+  - **Moteur Metal inchangé** : Blood lui donne les entrées de l'autre générateur à chaque pas. Même coût qu'une traînée ordinaire.
+  - **Vérifié** sur un film à six traînées dont quatre reprennent une autre image : 16 sauts, 200 images à rebours et trois finitions
+    identiques à la lecture, bit à bit. Le film de référence d'avant donne les mêmes 66 images.
+  - Retirer une couche, ou en faire une simulation dans l'éditeur, retire les traînées faites de son image. L'image d'une simulation ne peut pas
+    être reprise : il faudrait rejouer ses pas avec ceux de la traînée.
+- [ ] **Limites restantes du feedback et des couches.** La durée d'une traînée (`seconds`) est fixe dans un plan. Un générateur
+  peut reprendre l'image d'un autre, mais pas celle d'une simulation. Hors du studio, un saut
   lointain rejoue tout ce qui précède ; dans le studio, une traînée de 10 s ne gagne rien avant 20 s de plan.
   Le mode du microscope, l'exposition et l'étalonnage restent ceux du plan : l'optique ne passe qu'une fois, sur la scène fusionnée.
 - [x] **Noms de nœuds conservés.** Un nom donné dans l'éditeur, dans un graphe ou par un agent (`rename`) est écrit dans le film, à

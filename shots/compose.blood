@@ -288,6 +288,22 @@ pub fn Film.simulations(f: Film, a: Assets, from: u64) -> Simulations {
     out
 }
 
+/// What the layer does to its trail, on the frame of `u`.
+priv fn LayerNow.steer(n: LayerNow, mut u: pblood.contract.FrameU) {
+    u.trail = n.trail
+    u.trail_drift_x = n.trail_drift_x
+    u.trail_drift_y = n.trail_drift_y
+    u.trail_grow = n.trail_grow
+    u.trail_spin = n.trail_spin
+}
+
+/// `u`, the frame of another generator of `shot`, with the focal plane and the trail of its layer `i`.
+fn Film.lend(f: Film, shot: u64, i: u64, t: f64, own: pblood.contract.FrameU, a: Assets, mut u: pblood.contract.FrameU) {
+    let now = f.shots[shot].layers[i].at(t, a.sound, own.frame.to_u64())
+    u.focus = own.focus - now.plane
+    now.steer(mut u)
+}
+
 /// Extra layer `i` of `shot`, seen through the camera and optics of `u`. It lies `plane` under the
 /// shot's specimen: its own focal plane is that much closer to it.
 fn Film.extra(f: Film, shot: u64, i: u64, t: f64, u: pblood.contract.FrameU, a: Assets, mut cells: Vec<pblood.contract.CellInst>, mut segs: Vec<pblood.contract.SegInst>, mut fields: Vec<pblood.contract.FieldInst>) -> pblood.contract.FrameU {
@@ -314,11 +330,7 @@ fn Film.extra(f: Film, shot: u64, i: u64, t: f64, u: pblood.contract.FrameU, a: 
     l.absorb = now.stain
     l.phase_gain = now.relief
     l.dark_gain = now.glow
-    l.trail = now.trail
-    l.trail_drift_x = now.trail_drift_x
-    l.trail_drift_y = now.trail_drift_y
-    l.trail_grow = now.trail_grow
-    l.trail_spin = now.trail_spin
+    now.steer(mut l)
     l.trans_seed = l.seed ^ 0x51ab
     l.open_x = f.shots[shot].layers[i].open_x
     l.open_y = f.shots[shot].layers[i].open_y

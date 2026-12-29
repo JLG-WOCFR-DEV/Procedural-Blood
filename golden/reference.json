@@ -136,7 +136,7 @@
       "tracks": [{ "param": "trail_grow", "keys": [{ "t": 0.0, "v": 0.5 }, { "t": 1.4, "v": -0.3 }] }],
       "audio": [{ "param": "trail_spin", "band": "bass", "amount": 1.5 }],
       "layers": [
-        { "generator": "vogel", "seed": 89, "density": 0.5, "merge": "stack", "trail": { "seconds": 0.8, "spin": 0.6 } },
+        { "generator": "vogel", "seed": 89, "density": 0.5, "merge": "stack", "plane": 0.1, "trail": { "seconds": 0.8, "spin": 0.6, "of": "shot" } },
         { "generator": "cells", "seed": 97, "density": 0.4, "flow": 1.2, "merge": "depth", "trail": { "seconds": 0.8, "drift_x": 0.2 },
           "tracks": [
             { "param": "trail_drift_x", "keys": [{ "t": 0.0, "v": 0.3 }, { "t": 1.4, "v": -0.3, "ease": "linear" }] },

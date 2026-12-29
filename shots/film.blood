@@ -47,6 +47,9 @@ pub struct Trail {
     pub drift_y: f32 = 0.0
     pub grow: f32 = 0.0
     pub spin: f32 = 0.0
+    /// Whose picture it is made of, when not its own generator's: 0 for the shot's, then its layers. It is still
+    /// drawn with the generator that has it: in its plane and light, merged as it is.
+    pub of: Option<u64> = .None
 }
 
 /// A trail before anything drives it; none shows nothing.

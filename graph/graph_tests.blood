@@ -100,7 +100,10 @@ test "feedback joins a generator to itself, and simulations need it" {
     assert why(edited(["{\"op\":\"disconnect\",\"from\":\"s0.gen.memory\",\"to\":\"s0.gen\",\"port\":\"state\"}", "{\"op\":\"remove\",\"id\":\"s0.gen.memory\"}"])?).contains("physarum is a simulation")
     assert why(edited(["{\"op\":\"set\",\"id\":\"s0.gen.memory\",\"params\":{\"grow\":0.2}}"])?).contains("the memory of physarum has none")
     // the memory of one simulation cannot feed another
-    assert why(edited(["{\"op\":\"connect\",\"from\":\"s0.gen.memory\",\"to\":\"s1.gen1\",\"port\":\"state\"}"])?).contains("does not take it back")
+    assert why(edited(["{\"op\":\"connect\",\"from\":\"s0.gen.memory\",\"to\":\"s1.gen1\",\"port\":\"state\"}"])?).contains("only goes on from its own state")
+    let far = from_film("{ \"shots\": [{ \"generator\": \"vogel\", \"trail\": {} }, { \"generator\": \"fern\" }] }")?
+    far.join("s0.gen.memory", "s1.gen", "state")?
+    assert why(far).contains("made of s0.gen, which is not in the same shot")
 }
 
 test "nothing is dropped silently" {
