@@ -50,19 +50,13 @@ fn Watched.look(mut w: Watched, frame: u64, px: [u8]) {
 /// The strip, and under it one column of motion per slice of time. Shots start at the light lines;
 /// a jump is red.
 fn Watched.sheet(w: Watched, starts: [u64], bad: [u64]) -> image.Image {
-    let cw = PREVIEW_W / 2
-    let ch = PREVIEW_H / 2
-    let n = w.pictures.len()
-    let cols = std.num.min(STRIP_COLS, std.num.max(n, 1))
-    let sw = cols * (cw + GAP) + GAP
-    let top = ((n + cols - 1) / cols) * (ch + GAP) + GAP
+    let strip = pblood.sheet.Sheet.new(w.pictures.len(), STRIP_COLS, PREVIEW_W / 2, PREVIEW_H / 2)
+    for i in 0..w.pictures.len() { strip.place(i, image.Image { w: strip.cell_w.to_u32(), h: strip.cell_h.to_u32(), pixels: w.pictures[i].clone() }) }
+    let sw = strip.w
+    let top = strip.h
     let sh = top + CURVE_H + GAP
     let out: Vec<u8> = Vec.filled(sw * sh * 4, 255)
-    for i in 0..n {
-        let x0 = GAP + (i % cols) * (cw + GAP)
-        let y0 = GAP + (i / cols) * (ch + GAP)
-        for y in 0..ch { for x in 0..cw * 4 { out[((y0 + y) * sw + x0) * 4 + x] = w.pictures[i][y * cw * 4 + x] } }
-    }
+    for i in 0..strip.pixels.len() { out[i] = strip.pixels[i] }
     let wide = sw - 2 * GAP
     let len = w.moves.len()
     // cuts would flatten everything else

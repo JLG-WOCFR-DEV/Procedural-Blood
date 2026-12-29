@@ -40,7 +40,7 @@ priv fn words(xs: [str]) -> str {
 
 /// What every client shows its model. Some cut it after about 2,000 characters: the rest is in `guide`.
 priv fn instructions() -> str {
-    "Procedural-Blood renders films of procedural microscopy from a JSON description. Call guide first: it gives every name, unit and default. Then work in a loop: create_film, contact_sheet or render_frame to look, set_shot / add_transition / set_keyframes to correct, preview_film for the motion and the sound, verify, export_film. Shots are numbered from 0; times are seconds inside the shot. Every edit is validated before it is saved. To keep the same subject from one shot to the next (another light, another framing), repeat its generator, seed and settings with continues: true. A film is also a typed graph: inspect_graph, edit_graph."
+    "Procedural-Blood renders films of procedural microscopy from a JSON description. Call guide first: it gives every name, unit and default. Then work in a loop: create_film, contact_sheet or render_frame to look, set_shot / add_transition / set_keyframes to correct (vary_shot shows a shot with other seeds and settings), preview_film for the motion and the sound, verify, export_film. Shots are numbered from 0; times are seconds inside the shot. Every edit is validated before it is saved. To keep the same subject from one shot to the next (another light, another framing), repeat its generator, seed and settings with continues: true. A film is also a typed graph: inspect_graph, edit_graph."
 }
 
 /// Every name a film may use, from the engine's own tables.
@@ -154,6 +154,15 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             Arg { name: "to", kind: "integer", note: "Last frame, default the end" },
             Arg { name: "verify", kind: "boolean", note: "Count the verification too" },
         ])?).with_annotations(edit.clone()),
+        mcp.Tool.new("vary_shot", "Shows a shot with other seeds and settings (density, scale, wobble, flow) on one sheet, with tags and the fields that make each one. Changes nothing: apply the one you keep with set_shot. Quicker than guessing values one by one.", schema([
+            film_arg(), index_arg(),
+            Arg { name: "count", kind: "integer", note: "Number of variations, 1 to 36, default 16; number 0 is the shot as it is" },
+            Arg { name: "seed", kind: "integer", note: "Another seed gives other variations, default 1" },
+            Arg { name: "spread", kind: "number", note: "0 changes only the seed, 0.3 stays close to the shot, 1 (default) goes anywhere within the useful bounds" },
+            Arg { name: "tags", kind: "array", note: "Keep only the variations with all these tags, e.g. [\"dense\", \"fine\"]; a wrong tag is answered with the list" },
+            Arg { name: "sort", kind: "string", note: "Order by a measure of the picture, smallest first: cover, size, angle, alignment, lightness, contrast or chroma" },
+            Arg { name: "like", kind: "integer", note: "Order by resemblance to this number of the grid" },
+        ])?).with_annotations(look.clone()),
         mcp.Tool.new("verify", "Renders frames forwards then backwards at 640x360 and compares them bit for bit.", schema([
             film_arg(),
             Arg { name: "from", kind: "integer", note: "First frame, default 0" },
@@ -207,6 +216,9 @@ struct FrameArgs { film: str, frame: Option<u64> = .None, seconds: f64 = 0.0, wi
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 struct SheetArgs { film: str, count: u64 = 12, columns: u64 = 4, from: u64 = 0, to: Option<u64> = .None }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct VaryArgs { film: str, index: u64, count: u64 = 16, seed: u32 = 1, spread: f32 = 1.0, tags: Vec<str> = [], sort: str = "", like: Option<u64> = .None }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 struct VerifyArgs { film: str, from: u64 = 0, to: Option<u64> = .None, step: u64 = 10 }
@@ -368,8 +380,8 @@ priv fn graph_of(film: str) -> mcp.Tool.Result fails { Refused } {
     mcp.Tool.Result.text(g.encode())
 }
 
-/// The engine at `w` x `h`, reopened only when the size changes, with `film` uploaded.
-priv fn ready(mut s: State, film: pblood.shots.Film, w: u64, h: u64) -> (pblood.engine.Engine, pblood.assets.Prepared) needs { pblood.engine.Native, std.sys.Fs } fails { Refused } {
+/// The engine at `w` x `h`, reopened only when the size changes.
+priv fn opened(mut s: State, w: u64, h: u64) -> pblood.engine.Engine needs { pblood.engine.Native } fails { Refused } {
     if w < 16 || h < 16 || w > MAX_SIDE || h > MAX_SIDE || w % 2 == 1 || h % 2 == 1 { fail Refused { msg: "the size must be even, from 16 to $MAX_SIDE: got ${w}x$h" } }
     if s.engine is .Some(e) { if e.width != w || e.height != h { e.close(); s.engine = .None } }
     let e = if s.engine is .Some(e) { e } else {
@@ -379,6 +391,12 @@ priv fn ready(mut s: State, film: pblood.shots.Film, w: u64, h: u64) -> (pblood.
         }
     }
     s.engine = .Some(e)
+    e
+}
+
+/// The engine at `w` x `h` with `film` uploaded.
+priv fn ready(mut s: State, film: pblood.shots.Film, w: u64, h: u64) -> (pblood.engine.Engine, pblood.assets.Prepared) needs { pblood.engine.Native, std.sys.Fs } fails { Refused } {
+    let e = opened(mut s, w, h)?
     let p = pblood.assets.prepare(e, film) catch {
         pblood.engine.EngineError { msg } => fail Refused { msg },
         std.sys.IoError { path, kind } => fail Refused { msg: "cannot read $path ($kind)" },
@@ -395,11 +413,7 @@ priv fn picture(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shot
     if !e.render(pblood.shots.compose(film, a, frame, e.width, e.height, pblood.shots.Overrides { debug_view: view })) {
         fail Refused { msg: "frame $frame: ${e.last_error()}" }
     }
-    let px = e.readback()
-    let n = e.width * e.height
-    let out: Vec<u8> = Vec.filled(n * 4, 255)
-    for i in 0..n { for c in 0..3 { out[i * 4 + c] = ((px[i * 3 + c].to_u32() * 255 + 32767) / 65535).to_u8() } }
-    image.Image { w: e.width.to_u32(), h: e.height.to_u32(), pixels: out }
+    pblood.sheet.shown(e)
 }
 
 priv fn shown(img: image.Image, note: str) -> mcp.Tool.Result fails { Refused } {
@@ -442,25 +456,37 @@ priv fn contact_sheet(mut s: State, a: SheetArgs, mut p: Progress) -> mcp.Tool.R
     if a.count == 0 || a.count > 36 || a.columns == 0 || a.columns > 6 { fail Refused { msg: "count must be 1 to 36 and columns 1 to 6" } }
     let (e, r) = ready(mut s, f, PREVIEW_W, PREVIEW_H)?
     let count = std.num.min(a.count, last + 1 - a.from)
-    let cols = std.num.min(a.columns, count)
-    let cw = PREVIEW_W / 2
-    let ch = PREVIEW_H / 2
-    let gap: u64 = 4
-    let w = cols * (cw + gap) + gap
-    let h = ((count + cols - 1) / cols) * (ch + gap) + gap
-    let sheet: Vec<u8> = Vec.filled(w * h * 4, 255)
+    let sheet = pblood.sheet.Sheet.new(count, a.columns, PREVIEW_W / 2, PREVIEW_H / 2)
     let note = "Left to right, top to bottom:"
     for i in 0..count {
         // the middle of each of `count` equal parts of the span
         let frame = a.from + ((2 * i + 1) * (last + 1 - a.from)) / (2 * count)
-        let img = image.resize(picture(e, f, r.assets, frame, .Final)?, cw.to_u32(), ch.to_u32()) catch { _ => fail Refused { msg: "cannot resize" } }
-        let x0 = gap + (i % cols) * (cw + gap)
-        let y0 = gap + (i / cols) * (ch + gap)
-        for y in 0..ch { for x in 0..cw * 4 { sheet[((y0 + y) * w + x0) * 4 + x] = img.pixels[y * cw * 4 + x] } }
+        sheet.put(i, picture(e, f, r.assets, frame, .Final)?) catch { _ => fail Refused { msg: "cannot resize" } }
         note.push("\n${i + 1}. ${describe(f, frame)}")
         p.tell(i + 1, count)?
     }
-    shown(image.Image { w: w.to_u32(), h: h.to_u32(), pixels: sheet }, note)?
+    shown(sheet.image(), note)?
+}
+
+/// Variations of a shot on one sheet, and the `set_shot` fields of each.
+priv fn vary_shot(mut s: State, a: VaryArgs, mut p: Progress) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { Refused, mcp.stdio.Error } {
+    let f = load(a.film)?
+    if a.index >= f.shots.len() { fail Refused { msg: "no shot ${a.index}: the film has ${f.shots.len()}, numbered from 0" } }
+    if a.count == 0 || a.count > 36 { fail Refused { msg: "count must be 1 to 36" } }
+    let xs = pblood.vary.draw(f.shots[a.index], a.seed, a.spread, a.count, a.tags) catch { pblood.vary.Bad { msg } => fail Refused { msg } }
+    if !a.sort.is_empty() && a.like is .Some(_) { fail Refused { msg: "give either sort or like" } }
+    if !a.sort.is_empty() { pblood.vary.check_sort(a.sort) catch { pblood.vary.Bad { msg } => fail Refused { msg } } }
+    if a.like is .Some(k) { pblood.vary.check_like(xs, k) catch { pblood.vary.Bad { msg } => fail Refused { msg } } }
+    let grid = pblood.vary.Grid.new(opened(mut s, PREVIEW_W, PREVIEW_H)?, f, a.index)
+    for i in 0..xs.len() {
+        grid.add(xs[i]) catch { pblood.vary.Bad { msg } => fail Refused { msg } }
+        p.tell(i + 1, xs.len())?
+    }
+    if !a.sort.is_empty() { grid.sort(a.sort) catch { pblood.vary.Bad { msg } => fail Refused { msg } } }
+    if a.like is .Some(k) { grid.like(k) }
+    let note = "Each number is written on its picture. Give the fields of the one you keep to set_shot. Looks are measured on the picture: cover (share of specimen), size (spacing of the shapes, in picture heights), angle (degrees, where alignment is high), spectrum (share of detail per octave, coarse to fine), Oklab lightness, contrast, chroma and hue."
+    for t in grid.tiles { note.push("\n${t.line()}") }
+    shown(grid.image(4), note)?
 }
 
 priv fn verify(mut s: State, a: VerifyArgs, mut p: Progress) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { Refused, mcp.stdio.Error } {
@@ -661,6 +687,7 @@ priv fn call(mut s: State, c: mcp.Tool.Call, mut p: Progress) -> mcp.Tool.Result
     }
     if c.name == "render_frame" { return render_frame(mut s, args<FrameArgs>(c)?)? }
     if c.name == "contact_sheet" { return contact_sheet(mut s, args<SheetArgs>(c)?, mut p)? }
+    if c.name == "vary_shot" { return vary_shot(mut s, args<VaryArgs>(c)?, mut p)? }
     if c.name == "verify" { return verify(mut s, args<VerifyArgs>(c)?, mut p)? }
     if c.name == "preview_film" { return preview(mut s, args<PreviewArgs>(c)?, mut p)? }
     if c.name == "estimate_export" { return estimate(mut s, args<EstimateArgs>(c)?)? }

@@ -287,10 +287,13 @@ déjà le paramètre `density` et n'a pas besoin de modèle.
 ### Conditions d'entrée
 
 - [ ] Réserves de M5 levées, et `pblood mcp` essayé par un véritable agent (§ 5).
-- [ ] **Grille de variations** : N variantes d'un plan, à graines et réglages tirés dans des bornes, chacune avec ses tags et son
-  JSON. Le dépôt n'a encore ni presets de plan ni variations. C'est l'approche classique à battre, et elle est utile même sans M7.
-- [ ] **Descripteurs classiques** : densité moyenne, taille des formes, orientation, spectre et couleur, tirés du G-buffer et de
-  l'image finale.
+- [x] **Grille de variations** : N variantes d'un plan, à graines et réglages tirés dans des bornes, chacune avec ses tags et son
+  JSON (`pblood vary`, outil MCP `vary_shot`). C'est l'approche classique à battre, et elle est utile même sans M7. Les tags viennent
+  des réglages, pas de l'image ; chaque grille part d'un plan, il n'y a pas encore de bibliothèque de presets.
+- [x] **Descripteurs classiques** : densité moyenne, taille des formes, orientation, spectre et couleur, tirés du G-buffer et de
+  l'image finale (`pblood vary --sort`, `--like`). Entre 16 réglages d'un même générateur, l'image de mêmes réglages et d'une autre
+  graine sort première 62 fois sur 100 (hasard : 6), dans les trois premières 82 fois (hasard : 19) ; point faible, Laminar (19 et 28).
+  C'est la référence à battre. Elle ne dit rien encore de l'accord avec l'œil : c'est le rôle des 200 triplets ci-dessous.
 
 ### Essai A : carte visuelle des presets
 

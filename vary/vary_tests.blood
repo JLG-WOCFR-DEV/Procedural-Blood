@@ -1,0 +1,93 @@
+namespace pblood.vary
+
+fn shot(g: pblood.contract.Generator) -> pblood.shots.Shot { pblood.shots.Shot { generator: g, density: 0.825, seed: 7 } }
+
+test "number 0 is the shot, and its patch changes nothing" {
+    let film = "{\"name\":\"t\",\"shots\":[{\"generator\":\"cells\",\"seed\":7,\"density\":0.825,\"wobble\":0.333}]}"
+    let s = pblood.shots.decode_film(film)?.shots[0]
+    let x = at(s, 3, 1.0, 0)?
+    let same = pblood.shots.decode_film(pblood.agent.apply(film, 0, .Patch { json: x.patch() })?)?.shots[0]
+    assert same.seed == 7 && same.density == s.density && same.scale == s.scale && same.wobble == s.wobble && same.flow == s.flow
+}
+
+test "a larger grid begins with the smaller one" {
+    let a = draw(shot(.Cells), 5, 1.0, 8, [])?
+    let b = draw(shot(.Cells), 5, 1.0, 40, [])?
+    assert a.len() == 8 && b.len() == 40
+    for i in 0..8 { assert a[i].line() == b[i].line() }
+    assert draw(shot(.Cells), 6, 1.0, 8, [])?[3].line() != a[3].line()
+}
+
+test "values stay within bounds and fill them" {
+    for i in 0u32..7 {
+        let g = pblood.contract.Generator.from_id(i)
+        let bs = bounds(g)
+        let xs = draw(shot(g), 1, 1.0, 60, [])?
+        for k in 0..bs.len() {
+            let thirds: Vec<u64> = [0, 0, 0]
+            for x in xs {
+                if x.id == 0 { continue }
+                let v = x.values[k]
+                assert v.setting == bs[k].setting && v.v >= bs[k].lo && v.v <= bs[k].hi
+                thirds[std.num.min(((v.v - bs[k].lo) / (bs[k].hi - bs[k].lo) * 3.0).to_u64(), 2)] += 1
+            }
+            // 59 draws: about 20 in each third
+            for n in thirds { assert n >= 15 && n <= 25 }
+        }
+    }
+}
+
+test "the spread keeps variations near the shot" {
+    let s = shot(.Physarum)
+    let near = at(s, 1, 0.1, 9)?
+    let own = at(s, 1, 0.1, 0)?
+    for k in 0..4 { assert (near.values[k].v - own.values[k].v).abs() < 0.2 }
+    let seeds = at(s, 1, 0.0, 9)?
+    assert seeds.seed != s.seed && seeds.values[1].v == s.scale
+    let wide = try at(s, 1, 1.5, 9)
+    assert wide.is_err()
+}
+
+test "tags pick variations, and a wrong one is refused" {
+    let xs = draw(shot(.Cells), 1, 1.0, 10, ["dense", "fine"])?
+    assert xs.len() == 10
+    for x in xs { assert x.has("dense") && x.has("fine") && x.values[0].v > 0.76 && x.values[1].v > 1.36 }
+    // a Voronoi foam has no density
+    let none = try draw(shot(.Voronoi), 1, 1.0, 4, ["dense"])
+    assert none is .Err(Bad { msg }) && msg.contains("coarse")
+    let both = try draw(shot(.Cells), 1, 1.0, 4, ["dense", "sparse"])
+    assert both.is_err()
+}
+
+test "an animated setting is left to its keyframes" {
+    let s = shot(.Cells)
+    s.tracks = [pblood.shots.Track { param: .Scale, keys: [] }]
+    for v in at(s, 1, 1.0, 4)?.values { assert v.setting != .Scale }
+}
+
+test "a variation keeps the age, the light and the layers of its shot" {
+    let f = pblood.shots.decode_film("{\"name\":\"t\",\"audio\":\"synth\",\"shots\":[{\"generator\":\"cells\",\"seconds\":2,\"start\":1},{\"generator\":\"cells\",\"mode\":\"dic\",\"seconds\":3,\"continues\":true,\"caption\":\"X\",\"transition\":{\"kind\":\"dissolve\"},\"layers\":[{\"generator\":\"fern\"}]}]}")?
+    let one = alone(f, 1, at(f.shots[1], 1, 1.0, 2)?)
+    assert one.shots.len() == 1 && one.audio.is_empty() && one.shots[0].caption.is_empty()
+    assert one.lived(0, 90, false) == f.lived(1, 90, false) && one.shots[0].mode == .Dic && one.shots[0].layers.len() == 1
+    assert one.seams().len() == 0 && moment(one) == 90
+}
+
+test "variants.json gives the fields of each variation" {
+    let xs = draw(shot(.Fern), 1, 1.0, 3, [])?
+    let tiles: Vec<Tile> = []
+    for x in xs { tiles.push(Tile { x: x.clone(), look: pblood.measure.Look {}, picture: image.Image { w: 0, h: 0, pixels: [] } }) }
+    let v = std.json.Value.parse(to_json("films/a.json", 2, 1, 1.0, tiles))?
+    assert pblood.json.items(v, "variants").len() == 3
+    assert pblood.json.text(v, "film") == .Some("films/a.json")
+}
+
+test "a grid refuses an unknown measure and an absent number before it renders" {
+    check_sort("cover")?
+    let bad = try check_sort("beauty")
+    assert bad is .Err(Bad { msg }) && msg.contains("alignment")
+    let xs = draw(shot(.Cells), 1, 1.0, 4, [])?
+    check_like(xs, 3)?
+    let absent = try check_like(xs, 4)
+    assert absent.is_err()
+}
