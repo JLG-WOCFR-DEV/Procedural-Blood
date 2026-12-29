@@ -3,11 +3,12 @@
 ///   pblood [view] [--film PATH] [--lut PATH] [--size WxH] [--frame N] [--fast] [--debug 0..5]
 ///                 [--replay PATH] [--headless]    test the studio: play an event script, without a window
 ///   pblood render [--film PATH] [--lut PATH] [--from A] [--to B] [--size WxH]
-///                 [--format png16|exr|ffv1|prores|hevc|h264] [--preset proxy|review|master]
+///                 [--format png16|exr|ffv1|prores|hevc|h264|draft] [--preset proxy|review|master]
 ///                 [--out PATH] [--strict|--fast] [--verify]
 ///                 [--passes]                     exr: also write the G-buffer planes
-///                 [--progress]                   one `progress N/M` line per second on stderr
+///                 [--progress]                   one `progress N/M left SECONDS` line per second on stderr
 ///                 [--resume]                     png16, exr: keep the frames already finished
+///   pblood estimate                                with the options of render: how long it would take
 ///   pblood bench  [--film PATH] [--size WxH] [--frames N] [--from A] [--to B] [--strict|--fast]
 ///                 [--shader PATH]                try another shader source without rebuilding
 ///   pblood suite  [--film PATH] [--size WxH] [--out PATH] [--baseline PATH]
@@ -112,7 +113,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else if f == "--replay" { a.replay = v }
         else if f == "--look" { a.look = v }
         else if f == "--format" {
-            a.format = pblood.export.Format.parse(v) ?? fail Usage { msg: "unknown --format '$v' (expected png16|exr|ffv1|prores|hevc|h264)" }
+            a.format = pblood.export.Format.parse(v) ?? fail Usage { msg: "unknown --format '$v' (expected png16|exr|ffv1|prores|hevc|h264|draft)" }
         }
         else if f == "--preset" { apply_preset(v, mut a)? }
         else if f == "--debug" { a.debug_view = num(v, f)?.to_u32() }
@@ -152,41 +153,10 @@ priv fn cmd_header() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError
     for p in pblood.contract.Plane.all() { say("  g${p.slot()} ${p.label()} ${p.format()}") }
 }
 
-/// Writes `film`'s soundtrack next to its exports and returns the path, "" when it is silent.
-priv fn write_sound(sound: Option<audio.Buffer>, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, audio.Error } {
-    let .Some(b) = sound else { return "" }
-    let parent = std.path.parent(path) catch { std.NotFound { .. } => "." }
-    if parent != "." { std.sys.Fs.make_dir_all(parent)? }
-    std.sys.Fs.write(path, audio.encode_wav_i24(b)?)?
-    path.clone()
-}
-
-priv fn db(x: f32) -> str { if x < 0.00001 { "silent" } else { pblood.stats.f2(20.0 * x.log10()) } }
-
-/// Length, peak and level of a soundtrack, and the level under each shot: what one can say of a
-/// sound without hearing it.
-priv fn sound_line(film: pblood.shots.Film, sound: Option<audio.Buffer>) -> str {
-    let .Some(b) = sound else { return "no soundtrack" }
-    let peak: f32 = 0.0
-    for v in b.samples { peak = std.num.max(peak, v.abs()) }
-    let s = "sound: ${pblood.stats.f2((b.frames().to_f64() / b.sample_rate.to_f64()).to_f32())} s, peak ${db(peak)} dBFS, level by shot"
-    let starts = film.starts()
-    for i in 0..starts.len() {
-        let end = if i + 1 < starts.len() { starts[i + 1] } else { film.total_frames().to_f64() / film.fps.to_f64() }
-        let a = std.num.min((starts[i] * b.sample_rate.to_f64()).to_u64() * 2, b.samples.len())
-        let z = std.num.min((end * b.sample_rate.to_f64()).to_u64() * 2, b.samples.len())
-        let sum: f64 = 0.0
-        for k in a..z { sum += b.samples[k].to_f64() * b.samples[k].to_f64() }
-        s.push(" ${db((sum / std.num.max(z - a, 1).to_f64()).sqrt().to_f32())}")
-    }
-    s.push(" dBFS")
-    s
-}
-
 priv fn cmd_score(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { pblood.shots.SpecError, audio.Error, std.sys.IoError, std.Malformed } {
     let film = load_film(a)?
     let t0 = std.perf.now_ns()
-    let path = write_sound(pblood.assets.soundtrack(film)?, if a.out.is_empty() { "out/${film.name}.wav" } else { a.out.clone() })?
+    let path = pblood.export.write_sound(pblood.assets.soundtrack(film)?, if a.out.is_empty() { "out/${film.name}.wav" } else { a.out.clone() })?
     if path.is_empty() { say("${film.name} is silent"); return }
     say("wrote $path in ${pblood.stats.f2((std.perf.now_ns() - t0).to_f32() / 1000000.0)} ms")
 }
@@ -251,7 +221,7 @@ priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Pr
     } else {
         "out/${film.name}_${a.width}x${a.height}_${a.format.label()}${a.format.ext()}"
     }
-    let wav = if seq { "" } else { write_sound(ready.sound, "out/${film.name}.wav")? }
+    let wav = if seq { "" } else { pblood.export.write_sound(ready.sound, "out/${film.name}.wav")? }
     let o = pblood.export.Options {
         first: a.first, last, width: a.width, height: a.height,
         dir: out.clone(), format: a.format, verify: a.verify, audio: wav,
@@ -260,7 +230,7 @@ priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Pr
     let rep = if seq {
         pblood.export.run(e, film, ready.assets, o)?
     } else {
-        pblood.export.run_ffmpeg(e, film, ready.assets, o)?
+        pblood.export.run_ffmpeg(e, film, ready.assets, o) { _frame, _px => true }?
     }
     let enc_label = if seq { "file encode" } else { "pipe write " }
     print_report("render(${a.format.label()})", rep, e, enc_label)
@@ -269,7 +239,7 @@ priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Pr
         if a.resume { say("  resumed: ${rep.kept} frames kept, ${rep.frames - rep.kept} rendered") }
     } else {
         say("  wrote $out (${pblood.stats.mib(rep.bytes)} MiB)")
-        say("  ${sound_line(film, ready.sound)}")
+        say("  ${pblood.export.sound_line(film, ready.sound)}")
     }
     if a.verify {
         if rep.mismatches == 0 { say("  determinism: OK (reverse-order re-render is byte-identical)") }
@@ -278,6 +248,17 @@ priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Pr
         if rep.lossless is .Some(ok) { say(if ok { "  lossless: OK (the file decodes to the rendered frames, bit for bit)" } else { "  lossless: FAILED (the file decodes to something else)" }) }
         if rep.mismatches > 0 || rep.lossless == .Some(false) { fail pblood.export.ExportError { msg: "verification failed" } }
     }
+}
+
+priv fn cmd_estimate(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, image.Error, std.sys.IoError, std.Malformed } {
+    let film = load_film(a)?
+    let (e, ready) = open_for_film(a, mut film)?
+    defer e.close()
+    let last = std.num.min(a.last, film.total_frames() - 1)
+    let o = pblood.export.Options { first: a.first, last, width: a.width, height: a.height, dir: "out/${film.name}_estimate", format: a.format, verify: a.verify, passes: a.passes }
+    let t0 = std.perf.now_ns()
+    let x = pblood.export.estimate(e, film, ready.assets, o)?
+    say("${film.name}, ${last + 1 - a.first} frames ${a.width}x${a.height} ${a.format.label()}: ${x.line()} (measured in ${pblood.stats.f2((std.perf.now_ns() - t0).to_f32() / 1000000000.0)} s, with the machine as busy as it is now)")
 }
 
 /// Everything a sequence's bytes depend on besides the frame number: the film with the LUT and
@@ -362,6 +343,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             else if a.cmd == "film" { cmd_film(a)? }
             else if a.cmd == "graph" { cmd_graph(a)? }
             else if a.cmd == "render" { cmd_render(a)? }
+            else if a.cmd == "estimate" { cmd_estimate(a)? }
             else if a.cmd == "bench" { cmd_bench(a)? }
             else if a.cmd == "suite" { cmd_suite(a)? }
             else if a.cmd == "golden" { cmd_golden(a)? }

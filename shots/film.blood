@@ -11,6 +11,12 @@ pub struct Transition {
     pub ease: motion.Ease = .CubicInOut
     /// Width of the soft front of the depth and noise masks.
     pub soft: f32 = 0.16
+    /// The noise mask opens first around (`open_x`, `open_y`), from the
+    /// centre of the picture in picture heights; `open_pull` is how much
+    /// that point decides: 0 leaves the noise alone, 1 opens one ragged hole there.
+    pub open_x: f32 = 0.0
+    pub open_y: f32 = 0.0
+    pub open_pull: f32 = 0.0
 }
 
 /// A title, anchored at fractions of the frame. `align`: 0 left, 1 centre, 2 right.
@@ -40,6 +46,12 @@ pub struct Layer {
     pub soft: f32 = 0.16
     /// Distance under the shot's own specimen (negative: above it), in focus units.
     pub plane: f32 = 0.0
+    /// The noise mask opens first around (`open_x`, `open_y`) in the
+    /// specimen; `open_pull` is how much that point
+    /// decides: 0 leaves the noise alone, 1 opens one ragged hole there.
+    pub open_x: f32 = 0.0
+    pub open_y: f32 = 0.0
+    pub open_pull: f32 = 0.0
     pub tracks: Vec<LayerTrack> = []
 }
 
@@ -96,6 +108,11 @@ pub struct Shot {
     pub lut: str = ""
     pub titles: Vec<Title> = []
     pub caption: str = ""
+    /// Second at which the caption starts to appear, how long it stays (0: to the end of the shot)
+    /// and how long it takes to come and to go.
+    pub caption_at: f64 = 0.3
+    pub caption_hold: f64 = 0.0
+    pub caption_fade: f64 = 0.9
     /// Scale bar length in micrometres, 0 for none.
     pub scale_bar: u32 = 0
     pub reticle: bool = false

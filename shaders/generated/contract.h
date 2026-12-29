@@ -66,8 +66,12 @@ struct FrameU {
     uint overlay_count;
     float focus_whip;
     float ink;
+    float open_x;
+    float open_y;
+    float open_pull;
+    float spare;
 };
-static_assert(sizeof(FrameU) == 256, "FrameU: size");
+static_assert(sizeof(FrameU) == 272, "FrameU: size");
 static_assert(alignof(FrameU) == 4, "FrameU: align");
 static_assert(__builtin_offsetof(FrameU, width) == 0, "FrameU.width: offset");
 static_assert(__builtin_offsetof(FrameU, height) == 4, "FrameU.height: offset");
@@ -133,6 +137,10 @@ static_assert(__builtin_offsetof(FrameU, part_count) == 240, "FrameU.part_count:
 static_assert(__builtin_offsetof(FrameU, overlay_count) == 244, "FrameU.overlay_count: offset");
 static_assert(__builtin_offsetof(FrameU, focus_whip) == 248, "FrameU.focus_whip: offset");
 static_assert(__builtin_offsetof(FrameU, ink) == 252, "FrameU.ink: offset");
+static_assert(__builtin_offsetof(FrameU, open_x) == 256, "FrameU.open_x: offset");
+static_assert(__builtin_offsetof(FrameU, open_y) == 260, "FrameU.open_y: offset");
+static_assert(__builtin_offsetof(FrameU, open_pull) == 264, "FrameU.open_pull: offset");
+static_assert(__builtin_offsetof(FrameU, spare) == 268, "FrameU.spare: offset");
 
 struct CellInst {
     float x;

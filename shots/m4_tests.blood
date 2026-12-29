@@ -231,3 +231,30 @@ test "a continued shot tells what jumps at its cut" {
     assert tight.len() == 0
     assert goes_on("\"zoom_from\": 1.3, \"focus_from\": 0.5, \"seed\": 8,")?[1].contains("another specimen")
 }
+
+test "a caption comes, stays and goes when told, and leaves the scale bar alone" {
+    let film = "{ \"shots\": [{ \"generator\": \"cells\", \"seconds\": 6.0, \"caption\": \"FIG. 1\", \"scale_bar\": 20 CUT }] }"
+    let a = Assets { texts: [TextBox { w: 90.0, h: 20.0 }, TextBox { w: 60.0, h: 20.0 }] }
+    let plain = decode_film(film.replace("CUT", ""))?
+    let timed = decode_film(film.replace("CUT", ", \"caption_at\": 1.0, \"caption_hold\": 2.0, \"caption_fade\": 0.5"))?
+    // caption, bar, bar label; without its caption, the two others
+    assert compose(plain, a, 330, 1920, 1080, Overrides {}).overlays.len() == 3
+    assert compose(timed, a, 50, 1920, 1080, Overrides {}).overlays.len() == 2
+    let shown = compose(timed, a, 120, 1920, 1080, Overrides {})
+    assert shown.overlays.len() == 3 && (shown.overlays[0].opacity - 0.85).abs() < 0.001 && shown.overlays[0].slot == 0
+    let gone = compose(timed, a, 215, 1920, 1080, Overrides {})
+    assert gone.overlays.len() == 2 && gone.overlays[1].slot == 1
+    assert encode_film(decode_film(encode_film(timed))?) == encode_film(timed)
+    assert refused(film.replace("CUT", ", \"caption_hold\": -1.0"))
+}
+
+test "a membrane opens where the film says" {
+    let film = "{ \"shots\": [{ \"generator\": \"cells\", \"layers\": [{ \"merge\": \"noise\", \"open_x\": 0.3, \"open_y\": -0.2, \"open_pull\": 0.8 }] }, { \"generator\": \"fern\", \"transition\": { \"kind\": \"noise\", \"open_x\": -0.4, \"open_pull\": 1.0 } }] }"
+    let f = decode_film(film)?
+    let x = compose(f, Assets {}, 10, 1920, 1080, Overrides {})
+    assert x.layers[0].open_x == 0.3 && x.layers[0].open_y == -0.2 && x.layers[0].open_pull == 0.8 && x.u.open_pull == 0.0
+    let y = compose(f, Assets {}, 250, 1920, 1080, Overrides {})
+    assert y.u.open_x == -0.4 && y.u.open_pull == 1.0
+    assert encode_film(decode_film(encode_film(f))?) == encode_film(f)
+    assert refused(film.replace("1.0", "1.5"))
+}

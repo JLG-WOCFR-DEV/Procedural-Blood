@@ -1,0 +1,145 @@
+/// The animated preview: a small film with its sound for the person, and for the agent, which only
+/// sees still pictures, a strip of frames over the curve of what moves.
+namespace pblood.agent
+
+const STRIP: u64 = 12
+const STRIP_COLS: u64 = 6
+const CURVE_H: u64 = 90
+const GAP: u64 = 4
+
+/// The frames of the strip: the middles of equal parts of `n` frames from `first` on.
+fn strip_frames(first: u64, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let k = std.num.min(STRIP, n)
+    for i in 0..k { out.push(first + ((2 * i + 1) * n) / (2 * k)) }
+    out
+}
+
+/// An RGB48 frame as a picture half its size.
+fn halved(px: [u8], w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled((w / 2) * (h / 2) * 4, 255)
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            for c in 0..3 {
+                let at = (2 * y * w + 2 * x) * 6 + c * 2 + 1
+                let sum = px[at].to_u32() + px[at + 6].to_u32() + px[at + w * 6].to_u32() + px[at + w * 6 + 6].to_u32()
+                out[(y * (w / 2) + x) * 4 + c] = ((sum + 2) / 4).to_u8()
+            }
+        }
+    }
+    out
+}
+
+/// What a preview watched while its frames went to the encoder.
+struct Watched {
+    first: u64
+    wanted: Vec<u64>
+    pictures: Vec<Vec<u8>> = []
+    before: Vec<f32> = []
+    /// Difference of each frame with the one before; 0 for the first.
+    moves: Vec<f32> = []
+}
+
+fn Watched.look(mut w: Watched, frame: u64, px: [u8]) {
+    let now = pblood.export.squares(px, PREVIEW_W, PREVIEW_H)
+    w.moves.push(if w.moves.len() == 0 { 0.0 } else { pblood.export.difference(w.before, now) })
+    w.before = now
+    for f in w.wanted { if f == frame { w.pictures.push(halved(px, PREVIEW_W, PREVIEW_H)) } }
+}
+
+/// The strip, and under it one column of motion per slice of time. Shots start at the light lines;
+/// a jump is red.
+fn Watched.sheet(w: Watched, starts: [u64], bad: [u64]) -> image.Image {
+    let cw = PREVIEW_W / 2
+    let ch = PREVIEW_H / 2
+    let n = w.pictures.len()
+    let cols = std.num.min(STRIP_COLS, std.num.max(n, 1))
+    let sw = cols * (cw + GAP) + GAP
+    let top = ((n + cols - 1) / cols) * (ch + GAP) + GAP
+    let sh = top + CURVE_H + GAP
+    let out: Vec<u8> = Vec.filled(sw * sh * 4, 255)
+    for i in 0..n {
+        let x0 = GAP + (i % cols) * (cw + GAP)
+        let y0 = GAP + (i / cols) * (ch + GAP)
+        for y in 0..ch { for x in 0..cw * 4 { out[((y0 + y) * sw + x0) * 4 + x] = w.pictures[i][y * cw * 4 + x] } }
+    }
+    let wide = sw - 2 * GAP
+    let len = w.moves.len()
+    // cuts would flatten everything else
+    let full = std.num.max(pblood.stats.percentile(w.moves, 0.95) * 1.5, 0.5)
+    for x in 0..wide {
+        let a = (x * len) / wide
+        let z = std.num.min(std.num.max(((x + 1) * len) / wide, a + 1), len)
+        let m: f32 = 0.0
+        let red = false
+        let line = false
+        for k in a..z {
+            m = std.num.max(m, w.moves[k])
+            for b in bad { if b == w.first + k { red = true } }
+            for s in starts { if s == w.first + k { line = true } }
+        }
+        let tall = (std.num.clamp(m / full, 0.0, 1.0) * CURVE_H.to_f32()).to_u64()
+        for y in 0..CURVE_H {
+            let on = CURVE_H - y <= tall
+            let (r, g, b): (u8, u8, u8) = if red && on { (230, 60, 40) } else if on { (40, 130, 110) } else if line { (150, 170, 165) } else { (18, 34, 34) }
+            let at = ((top + y) * sw + GAP + x) * 4
+            out[at] = r
+            out[at + 1] = g
+            out[at + 2] = b
+        }
+    }
+    image.Image { w: sw.to_u32(), h: sh.to_u32(), pixels: out }
+}
+
+/// First global frame of each shot.
+fn first_frames(f: pblood.shots.Film) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    for s in f.shots { out.push(at); at += f.clock().frames_for(s.seconds) }
+    out
+}
+
+/// The frames where one shot replaces another at once: cuts, and the hidden swap of a focus whip.
+fn swaps(f: pblood.shots.Film) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let starts = first_frames(f)
+    for i in 0..starts.len() {
+        let tr = f.shots[i].transition
+        if tr.kind == .Cut { out.push(starts[i]) }
+        if tr.kind != .FocusWhip { continue }
+        let n = f.clock().frames_for(tr.seconds)
+        for k in (n * 2) / 5..(n * 3) / 5 + 1 { out.push(starts[i] + k) }
+    }
+    out
+}
+
+/// What the strip does not say: how much each shot moves, where nothing does, and where it jumps.
+fn Watched.report(w: Watched, f: pblood.shots.Film, bad: [u64]) -> str {
+    let starts = first_frames(f)
+    let s = "Motion, the mean change from one frame to the next in levels of 255 (grain averaged out), by shot:"
+    let last = w.first + w.moves.len() - 1
+    for i in 0..starts.len() {
+        let end = if i + 1 < starts.len() { starts[i + 1] } else { f.total_frames() }
+        let lo = std.num.max(starts[i], w.first + 1)
+        let hi = std.num.min(end, last + 1)
+        if lo >= hi { continue }
+        let part: Vec<f32> = []
+        // a cut says nothing about the shot it opens
+        for k in lo..hi { if k != starts[i] { part.push(w.moves[k - w.first]) } }
+        s.push(" $i: ${pblood.stats.f2(pblood.stats.mean(part))} (at most ${pblood.stats.f2(pblood.stats.percentile(part, 1.0))});")
+    }
+    s.push("\n")
+    if bad.len() == 0 { s.push("No jump outside the cuts.\n") } else {
+        s.push("Jumps outside the cuts, to look at with render_frame:")
+        for k in 0..std.num.min(bad.len(), 12) { s.push(" ${describe(f, bad[k])};") }
+        if bad.len() > 12 { s.push(" and ${bad.len() - 12} more") }
+        s.push("\n")
+    }
+    let quiet = pblood.export.stills(w.moves, w.first, f.fps.to_u64())
+    if quiet.len() > 0 {
+        s.push("Nothing visible moves for a second or more in frames")
+        for q in quiet { s.push(" ${q.first} to ${q.last};") }
+        s.push("\n")
+    }
+    s
+}

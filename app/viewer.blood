@@ -4,6 +4,7 @@
 ///
 /// Keys:
 ///   Space          play / pause
+///   M              sound on / off
 ///   Left / Right   step +-1 frame (Shift +-10)
 ///   Home / End     jump to start / end
 ///   Up / Down      turn the selected knob one step (Shift: ten)
@@ -32,6 +33,7 @@ pub const BOARD_TAB: u32 = 3
 
 pub enum Msg {
     Play
+    Mute
     Step { n: i64 }
     Seek { f: f32 }
     Home
@@ -133,6 +135,14 @@ pub struct State {
     pub leaving: bool = false
     pub hist: Vec<u32> = []
     pub wave: Vec<f32> = []
+    /// Seconds of soundtrack there are to hear, 0 for a silent film.
+    pub sound_len: f64 = 0.0
+    pub muted: bool = false
+    /// Furthest the sound was from the play clock when it was looked at, in milliseconds, and how
+    /// many times it had to be put back.
+    pub sound_off: f64 = 0.0
+    pub sound_cues: u64 = 0
+    pub sound_since: u64 = 0
     pub board: Board = Board {}
 }
 
@@ -236,6 +246,7 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
             s.play_f0 = s.frame
             s.next_due = now
         },
+        Msg.Mute => { s.muted = !s.muted; s.status = if s.muted { "sound off" } else { "sound on" } },
         Msg.Step { n } => { s.playing = false; s.frame = clamp_frame(s, s.frame.to_i64() + n); s.dirty = true },
         Msg.Seek { f } => { s.playing = false; s.frame = clamp_frame(s, f.round().to_i64()); s.dirty = true },
         Msg.Home => { s.frame = 0; s.play_t0 = now; s.play_f0 = 0; s.dirty = true },
@@ -335,6 +346,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     let shift = ui.Mods { shift: true }
     v.key(.Space, none, Msg.Play)
+    v.key(.Char('m'), none, Msg.Mute)
     v.key(.Right, none, Msg.Step { n: 1 })
     v.key(.Left, none, Msg.Step { n: -1 })
     v.key(.Right, shift, Msg.Step { n: 10 })
@@ -423,6 +435,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     v.button("redo_b", "redo", Msg.Redo)
                     v.button("save_b", "save", Msg.Save)
                     v.button("snap_b", "snap", Msg.Snap)
+                    if s.sound_len > 0.0 { v.button("mute_b", if s.muted { "muted" } else { "sound" }, Msg.Mute) }
                 }
                 ui.kit.segments(mut v, "tabs", ["shot", "look", "stats", "graph"], s.tab.to_u64(), PANEL_W, .Dark, { i => Msg.Tab { i: i.to_u32() } })
                 if s.tab == 0 {
@@ -527,10 +540,56 @@ priv fn reload_film(e: pblood.engine.Engine, film_path: str, mut film: pblood.sh
     }
 }
 
+/// What the player has to do for the play clock.
+@derive(Copy, Eq, Show)
+enum SoundCue { Leave, Stop, Start }
+
+/// Beyond this gap, in seconds, picture and sound no longer look like one event.
+const SOUND_GAP: f64 = 0.045
+
+/// Second of the film the play clock is at.
+priv fn play_second(s: State, now: u64) -> f64 {
+    let t = s.play_f0.to_f64() / s.fps.to_f64() + (now - std.num.min(s.play_t0, now)).to_f64() / 1000000000.0
+    t % (s.total.to_f64() / s.fps.to_f64())
+}
+
+/// `heard` is the second being played, negative when nothing is.
+priv fn sound_cue(s: State, at: f64, heard: f64) -> SoundCue {
+    if !s.playing || s.muted || at >= s.sound_len { return if heard >= 0.0 { .Stop } else { .Leave } }
+    if heard < 0.0 {
+        // too close to the end for the player to start
+        return if at + 0.1 < s.sound_len { .Start } else { .Leave }
+    }
+    if (heard - at).abs() > SOUND_GAP { .Start } else { .Leave }
+}
+
+/// Keeps the soundtrack on the play clock. Without a visible window it plays at volume 0.
+priv fn follow_sound(mut s: State, now: u64, volume: f32) needs { pblood.engine.Native } {
+    if s.sound_len <= 0.0 { return }
+    let at = play_second(s, now)
+    let heard = pblood.engine.Native.sound_at()
+    // a player that has just been started does not know its time yet
+    if s.playing && !s.muted && heard >= 0.0 && now < s.sound_since + 150_000_000 { return }
+    match sound_cue(s, at, heard) {
+        .Leave => { if s.playing && heard >= 0.0 { s.sound_off = std.num.max(s.sound_off, (heard - at).abs() * 1000.0) } },
+        .Stop => { pblood.engine.Native.sound_stop() },
+        .Start => { if pblood.engine.Native.sound_play(at, volume) != 0 { s.sound_cues += 1; s.sound_since = now } },
+    }
+}
+
 const WAVE_BARS: u64 = 420
 
-priv fn show_wave(ready: pblood.assets.Prepared, mut s: State) {
-    s.wave = if ready.sound is .Some(b) { waveform(b, WAVE_BARS) } else { [] }
+/// Takes the film's soundtrack: its picture in the strip, its samples in the player.
+priv fn show_wave(ready: pblood.assets.Prepared, mut s: State) needs { pblood.engine.Native } {
+    s.wave = []
+    s.sound_len = 0.0
+    let wav: Vec<u8> = []
+    if ready.sound is .Some(b) {
+        s.wave = waveform(b, WAVE_BARS)
+        wav = audio.encode_wav_i16(b) ?? []
+        s.sound_len = b.frames().to_f64() / b.sample_rate.to_f64()
+    }
+    if pblood.engine.Native.sound_load(wav) == 0 { s.sound_len = 0.0 }
 }
 
 /// Hands the edited film to the engine, redoing only what the edit changed.
@@ -671,6 +730,9 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
 
     let r = if o.headless { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
     defer r.close()
+    defer pblood.engine.Native.sound_stop()
+    // tests must not be heard
+    let volume: f32 = if o.headless || o.quit_after > 0 { 0.0 } else { 1.0 }
     let probed = false
     let at_step: u64 = 0
     let step_due: u64 = 0
@@ -722,6 +784,7 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
             if f != s.frame { s.frame = f; s.dirty = true }
             s.next_due = s.play_t0 + (k + 1) * step_ns
         }
+        follow_sound(mut s, ui.WindowHost.now_ns(), volume)
         if s.snap { s.snap = false; snapshot(e, film, ready.assets, mut s) }
         if s.dirty {
             s.dirty = false
@@ -780,7 +843,7 @@ priv fn State.report(s: State) -> str {
         for k in shown_knobs(s) { if k.target == want { t = "${k.label}=${dec(k.value.to_f64())} ${k.mark}" } }
         t
     } else { "-" }
-    "studio: frame ${s.frame}/${s.total - 1} shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
+    "studio: ${if s.sound_len > 0.0 { "sound at most ${dec(s.sound_off)} ms off, ${s.sound_cues} starts, " } else { "" }}frame ${s.frame}/${s.total - 1} shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
 }
 
 /// The window closed on unsaved edits: keep them in a file of their own.

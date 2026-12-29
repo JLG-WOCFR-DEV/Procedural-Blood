@@ -38,6 +38,9 @@ pub struct TransitionSpec {
     pub seconds: f64 = 1.0
     pub ease: str = "cubic_in_out"
     pub soft: f32 = 0.16
+    pub open_x: f32 = 0.0
+    pub open_y: f32 = 0.0
+    pub open_pull: f32 = 0.0
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -64,6 +67,9 @@ pub struct LayerSpec {
     pub amount: f32 = 1.0
     pub soft: f32 = 0.16
     pub plane: f32 = 0.0
+    pub open_x: f32 = 0.0
+    pub open_y: f32 = 0.0
+    pub open_pull: f32 = 0.0
     pub tracks: Vec<TrackSpec> = []
 }
 
@@ -98,6 +104,9 @@ pub struct ShotSpec {
     pub lut: str = ""
     pub titles: Vec<TitleSpec> = []
     pub caption: str = ""
+    pub caption_at: f64 = 0.3
+    pub caption_hold: f64 = 0.0
+    pub caption_fade: f64 = 0.9
     pub scale_bar: u32 = 0
     pub reticle: bool = false
 }
@@ -217,6 +226,9 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         if !(ss.transition.seconds > 0.0) || ss.transition.seconds > ss.seconds { fail SpecError { msg: "shot $i: transition must last between 0 and the shot's ${ss.seconds} s" } }
     }
 
+    if !(ss.transition.open_pull >= 0.0 && ss.transition.open_pull <= 1.0) { fail SpecError { msg: "shot $i: open_pull must be in 0..1" } }
+    if !(ss.caption_at >= 0.0 && ss.caption_hold >= 0.0 && ss.caption_fade >= 0.0) { fail SpecError { msg: "shot $i: caption_at, caption_hold and caption_fade are seconds, 0 or more" } }
+
     let tracks: Vec<Track> = []
     for tr in ss.tracks {
         let param = Param.parse(tr.param) ?? fail SpecError { msg: "shot $i: unknown track param '${tr.param}'" }
@@ -236,6 +248,7 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     for l in ss.layers {
         let g = pblood.contract.Generator.parse(l.generator) ?? fail SpecError { msg: "shot $i: unknown layer generator '${l.generator}'" }
         if !(l.amount >= 0.0 && l.amount <= 1.0) { fail SpecError { msg: "shot $i: a layer's amount must be in 0..1" } }
+        if !(l.open_pull >= 0.0 && l.open_pull <= 1.0) { fail SpecError { msg: "shot $i: a layer's open_pull must be in 0..1" } }
         let moves: Vec<LayerTrack> = []
         for tr in l.tracks {
             let param = LayerParam.parse(tr.param) ?? fail SpecError { msg: "shot $i: a layer animates amount, soft or plane, not '${tr.param}'" }
@@ -244,7 +257,7 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         layers.push(Layer {
             generator: g, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, fields: parse_fields(l.fields, i)?,
             merge: pblood.contract.MergeKind.parse(l.merge) ?? fail SpecError { msg: "shot $i: unknown merge '${l.merge}' (stack|depth|noise)" },
-            amount: l.amount, soft: l.soft, plane: l.plane, tracks: moves,
+            amount: l.amount, soft: l.soft, plane: l.plane, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves,
         })
     }
     let speed: Vec<SpeedKey> = []
@@ -264,8 +277,8 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         focus_from: ss.focus_from, focus_to: ss.focus_to, rack_at: ss.rack_at, rack_for: ss.rack_for, rack_ease: parse_ease(ss.rack_ease)?,
         zoom_from: ss.zoom_from, zoom_to: ss.zoom_to, pan_x: ss.pan_x, pan_y: ss.pan_y, roll: ss.roll,
         density: ss.density, scale: ss.scale, wobble: ss.wobble, flow: ss.flow,
-        transition: Transition { kind, seconds: ss.transition.seconds, ease: parse_ease(ss.transition.ease)?, soft: ss.transition.soft },
-        tracks, audio: mods, fields, layers, speed, lut: ss.lut.clone(), titles, caption: ss.caption.clone(),
+        transition: Transition { kind, seconds: ss.transition.seconds, ease: parse_ease(ss.transition.ease)?, soft: ss.transition.soft, open_x: ss.transition.open_x, open_y: ss.transition.open_y, open_pull: ss.transition.open_pull },
+        tracks, audio: mods, fields, layers, speed, lut: ss.lut.clone(), titles, caption: ss.caption.clone(), caption_at: ss.caption_at, caption_hold: ss.caption_hold, caption_fade: ss.caption_fade,
         scale_bar: ss.scale_bar, reticle: ss.reticle,
     }
 }
@@ -297,7 +310,7 @@ pub fn encode_film(f: Film) -> str {
             for tr in l.tracks { moves.push(TrackSpec { param: tr.param.label(), keys: key_specs(tr.keys) }) }
             layers.push(LayerSpec {
                 generator: l.generator.label(), seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow,
-                fields: field_specs(l.fields), merge: l.merge.label(), amount: l.amount, soft: l.soft, plane: l.plane, tracks: moves,
+                fields: field_specs(l.fields), merge: l.merge.label(), amount: l.amount, soft: l.soft, plane: l.plane, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves,
             })
         }
         let speed: Vec<SpeedSpec> = []
@@ -311,8 +324,8 @@ pub fn encode_film(f: Film) -> str {
             focus_from: s.focus_from, focus_to: s.focus_to, rack_at: s.rack_at, rack_for: s.rack_for, rack_ease: ease_label(s.rack_ease),
             zoom_from: s.zoom_from, zoom_to: s.zoom_to, pan_x: s.pan_x, pan_y: s.pan_y, roll: s.roll,
             density: s.density, scale: s.scale, wobble: s.wobble, flow: s.flow,
-            transition: TransitionSpec { kind: s.transition.kind.label(), seconds: s.transition.seconds, ease: ease_label(s.transition.ease), soft: s.transition.soft },
-            tracks, audio, fields: field_specs(s.fields), layers, speed, lut: s.lut.clone(), titles, caption: s.caption.clone(), scale_bar: s.scale_bar, reticle: s.reticle,
+            transition: TransitionSpec { kind: s.transition.kind.label(), seconds: s.transition.seconds, ease: ease_label(s.transition.ease), soft: s.transition.soft, open_x: s.transition.open_x, open_y: s.transition.open_y, open_pull: s.transition.open_pull },
+            tracks, audio, fields: field_specs(s.fields), layers, speed, lut: s.lut.clone(), titles, caption: s.caption.clone(), caption_at: s.caption_at, caption_hold: s.caption_hold, caption_fade: s.caption_fade, scale_bar: s.scale_bar, reticle: s.reticle,
         })
     }
     let sp = FilmSpec { name: f.name.clone(), fps: f.fps, seed: f.seed, lut: f.lut.clone(), audio: f.audio.clone(), um_per_unit: f.um_per_unit, shots }

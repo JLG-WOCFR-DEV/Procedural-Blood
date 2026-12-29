@@ -1,0 +1,128 @@
+/// How long an export will take, found by doing a little of it: a short burst in every part of the
+/// film through the renderer, then one run through the real encoder.
+namespace pblood.export
+
+/// Frames measured in each part, after one that only brings the simulations there.
+const BURST: u64 = 8
+/// Frames sent through the encoder: more than x264 swallows before it slows the pipe down.
+const RUN: u64 = 72
+
+/// A stretch of the film whose frames cost about the same: a transition, or the rest of a shot.
+@derive(Copy, Eq, Show)
+struct Part { first: u64, frames: u64 }
+
+/// The parts of frames `first` to `last`: each shot, and each transition on its own.
+fn parts(f: pblood.shots.Film, first: u64, last: u64) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let at: u64 = 0
+    for i in 0..f.shots.len() {
+        let n = f.clock().frames_for(f.shots[i].seconds)
+        let tr = f.shots[i].transition
+        let mix = if tr.kind == .Cut { 0 } else { std.num.min(f.clock().frames_for(tr.seconds), n) }
+        for (a, z) in [(at, at + mix), (at + mix, at + n)] {
+            let lo = std.num.max(a, first)
+            let hi = std.num.min(z, last + 1)
+            if lo < hi { out.push(Part { first: lo, frames: hi - lo }) }
+        }
+        at += n
+    }
+    out
+}
+
+@derive(Copy, Show)
+pub struct Estimate {
+    /// Seconds the whole export should take, its verification included.
+    pub seconds: f32
+    /// Of which the second pass of `--verify`.
+    pub verify: f32
+    /// What sets the pace: the encoder, or the renderer.
+    pub encoder_bound: bool
+    /// Bytes the file or the sequence should weigh.
+    pub bytes: u64
+}
+
+/// Time for `ps`, given the milliseconds one frame of each takes to render, and how long the
+/// encoder run took per frame while the renderer alone needed `alone` for the same frames.
+fn total_ms(ps: [Part], ms: [f32], run: f32, alone: f32) -> (f32, bool) {
+    // a run no faster than the renderer alone was paced by it: the two then only slow each other down
+    let bound = run > alone * 1.15
+    let drag = if bound { 1.0 } else { std.num.max(run / std.num.max(alone, 0.001), 1.0) }
+    let sum: f32 = 0.0
+    for i in 0..ps.len() { sum += ps[i].frames.to_f32() * std.num.max(ms[i] * drag, if bound { run } else { 0.0 }) }
+    (sum, bound)
+}
+
+/// Estimates the export `o`. Writes a trial file next to it and removes it.
+pub fn estimate(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, o: Options) -> Estimate needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { ExportError, image.Error, std.sys.IoError } {
+    let ps = parts(film, o.first, o.last)
+    let ms: Vec<f32> = []
+    let longest: u64 = 0
+    let bytes: u64 = 0
+    let weighed: u64 = 0
+    if o.format.sequence() {
+        if o.format == .Exr { e.set_output(.Linear) }
+        defer e.set_output(.Export)
+        for p in ps {
+            let n = std.num.min(p.frames, 4)
+            let from = p.first + (p.frames - n) / 2
+            let t0 = std.perf.now_ns()
+            for i in 0..n {
+                // the first one may replay a simulation: only a part of a single frame counts it
+                if i == 1 { t0 = std.perf.now_ns() }
+                for x in render_files(e, film, a, from + i, o, mut Report {})? {
+                    let _ = hex(x.bytes)
+                    bytes += x.bytes.len()
+                }
+                weighed += 1
+            }
+            ms.push(ms_since(t0) / std.num.max(n - 1, 1).to_f32())
+        }
+        let (sum, _) = total_ms(ps, ms, 0.0, 1.0)
+        let again = if o.verify { sum } else { 0.0 }
+        return Estimate { seconds: (sum + again) / 1000.0, verify: again / 1000.0, encoder_bound: false, bytes: bytes / std.num.max(weighed, 1) * (o.last + 1 - o.first) }
+    }
+    let size = e.width * e.height * 6
+    let raw: Vec<u8> = Vec.filled(size, 0)
+    for i in 0..ps.len() {
+        if ps[i].frames > ps[longest].frames { longest = i }
+        let n = std.num.min(ps[i].frames, BURST + 1)
+        let from = ps[i].first + (ps[i].frames - n) / 2
+        let t0 = std.perf.now_ns()
+        for k in 0..n {
+            if k == 1 { t0 = std.perf.now_ns() }
+            // same double buffering as the export
+            if !e.render_async(pblood.shots.compose(film, a, from + k, e.width, e.height, pblood.shots.Overrides {}), k % 2) { fail ExportError { msg: "frame ${from + k}: ${e.last_error()}" } }
+            if k > 0 && e.readback_rgb48_wait((k - 1) % 2, mut raw.items.slice_mut(0, size)) != size { fail ExportError { msg: "frame ${from + k - 1}: ${e.last_error()}" } }
+        }
+        let _ = e.readback_rgb48_wait((n - 1) % 2, mut raw.items.slice_mut(0, size))
+        ms.push(ms_since(t0) / std.num.max(n - 1, 1).to_f32())
+    }
+    // one run through the encoder, in the longest part
+    let p = ps[longest]
+    let n = std.num.min(p.frames, RUN)
+    let from = p.first + (p.frames - n) / 2
+    let trial = "${o.dir}.trial${o.format.ext()}"
+    let warm = pblood.shots.compose(film, a, from, e.width, e.height, pblood.shots.Overrides {})
+    if !e.render(warm) { fail ExportError { msg: "frame $from: ${e.last_error()}" } }
+    let rep = run_ffmpeg(e, film, a, Options { first: from, last: from + n - 1, width: o.width, height: o.height, dir: trial.clone(), format: o.format }) { _frame, _px => true }?
+    std.sys.Fs.remove(trial)?
+    let (sum, bound) = total_ms(ps, ms, rep.wall_ms / n.to_f32(), ms[longest])
+    let again: f32 = 0.0
+    if o.verify { for i in 0..ps.len() { again += ms[i] * ps[i].frames.to_f32() } }
+    Estimate { seconds: (sum + again) / 1000.0, verify: again / 1000.0, encoder_bound: bound, bytes: rep.bytes / n * (o.last + 1 - o.first) }
+}
+
+/// `75 s`, `12 min` or `1 h 20 min`.
+pub fn duration(seconds: f32) -> str {
+    let s = std.num.max(seconds, 1.0).round().to_u64()
+    if s < 90 { return "$s s" }
+    let m = (s + 30) / 60
+    if m < 60 { "$m min" } else { "${m / 60} h ${m % 60} min" }
+}
+
+pub fn Estimate.line(x: Estimate) -> str {
+    let s = "about ${duration(x.seconds)}, about ${std.num.max(x.bytes / 1_000_000, 1)} MB"
+    if x.verify > 0.0 { s.push(", ${duration(x.verify)} of it to verify, more if simulations are replayed backwards") }
+    if x.encoder_bound { s.push("; the encoder sets the pace") }
+    s
+}

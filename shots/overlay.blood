@@ -33,6 +33,14 @@ priv fn Film.first_text(f: Film, shot: u64) -> u64 {
     n
 }
 
+/// How much of the caption shows at shot time `t`, 0 to 1.
+priv fn Shot.caption_shown(s: Shot, t: f64) -> f32 {
+    let fade = std.num.max(s.caption_fade, 0.001)
+    let up = motion.curve_window(timeline.sec(t), timeline.sec(s.caption_at), timeline.sec(fade), .CubicOut)
+    if s.caption_hold <= 0.0 { return up }
+    up * (1.0 - motion.curve_window(timeline.sec(t), timeline.sec(s.caption_at + s.caption_hold), timeline.sec(fade), .CubicIn))
+}
+
 /// Appends the graphics of `shot` at shot time `t`, faded by `alpha`.
 pub fn Film.overlays(f: Film, shot: u64, t: f64, alpha: f32, zoom: f32, w: f32, h: f32, boxes: [TextBox], mut out: Vec<pblood.contract.OverlayInst>) {
     let k = h / 1080.0
@@ -57,12 +65,13 @@ pub fn Film.overlays(f: Film, shot: u64, t: f64, alpha: f32, zoom: f32, w: f32, 
         })
     }
     slot += f.shots[shot].titles.len()
-    if settle <= 0.002 { return }
     if !f.shots[shot].caption.is_empty() && slot < boxes.len() {
         let b = boxes[slot]
-        out.push(pblood.contract.OverlayInst { x: MARGIN * k, y: h - MARGIN * k - b.h, w: b.w, h: b.h, kind: 0, slot: slot.to_u32(), opacity: 0.85 * settle, blur: 0.0 })
+        let shown = f.shots[shot].caption_shown(t) * alpha
+        if shown > 0.002 { out.push(pblood.contract.OverlayInst { x: MARGIN * k, y: h - MARGIN * k - b.h, w: b.w, h: b.h, kind: 0, slot: slot.to_u32(), opacity: 0.85 * shown, blur: 0.0 }) }
         slot += 1
     }
+    if settle <= 0.002 { return }
     if f.shots[shot].scale_bar > 0 && slot < boxes.len() {
         let b = boxes[slot]
         let len = f.shots[shot].scale_bar.to_f32() / f.um_per_unit * zoom * h

@@ -1,0 +1,33 @@
+/// The soundtrack beside an export: its file, and what can be said of it in figures.
+namespace pblood.export
+
+/// Writes `film`'s soundtrack next to its exports and returns the path, "" when it is silent.
+pub fn write_sound(sound: Option<audio.Buffer>, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, audio.Error } {
+    let .Some(b) = sound else { return "" }
+    let parent = std.path.parent(path) catch { std.NotFound { .. } => "." }
+    if parent != "." { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.write(path, audio.encode_wav_i24(b)?)?
+    path.clone()
+}
+
+priv fn db(x: f32) -> str { if x < 0.00001 { "silent" } else { pblood.stats.f2(20.0 * x.log10()) } }
+
+/// Length, peak and level of a soundtrack, and the level under each shot: what one can say of a
+/// sound without hearing it.
+pub fn sound_line(film: pblood.shots.Film, sound: Option<audio.Buffer>) -> str {
+    let .Some(b) = sound else { return "no soundtrack" }
+    let peak: f32 = 0.0
+    for v in b.samples { peak = std.num.max(peak, v.abs()) }
+    let s = "sound: ${pblood.stats.f2((b.frames().to_f64() / b.sample_rate.to_f64()).to_f32())} s, peak ${db(peak)} dBFS, level by shot"
+    let starts = film.starts()
+    for i in 0..starts.len() {
+        let end = if i + 1 < starts.len() { starts[i + 1] } else { film.total_frames().to_f64() / film.fps.to_f64() }
+        let a = std.num.min((starts[i] * b.sample_rate.to_f64()).to_u64() * 2, b.samples.len())
+        let z = std.num.min((end * b.sample_rate.to_f64()).to_u64() * 2, b.samples.len())
+        let sum: f64 = 0.0
+        for k in a..z { sum += b.samples[k].to_f64() * b.samples[k].to_f64() }
+        s.push(" ${db((sum / std.num.max(z - a, 1).to_f64()).sqrt().to_f32())}")
+    }
+    s.push(" dBFS")
+    s
+}

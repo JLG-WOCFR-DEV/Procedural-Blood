@@ -18,13 +18,13 @@ test "a soundtrack is cut to the exported range and coded per container" {
 test "lossless and tagged video arguments" {
     let ffv1 = line(ffmpeg_args(.Ffv1, 1920, 1080, 60, "s.wav", 0, "o.mkv"))
     assert ffv1.contains("-pix_fmt gbrp16le") && ffv1.contains("pcm_s24le") && ffv1.ends_with("o.mkv")
-    for f in [Format.ProRes, .Hevc, .H264] {
+    for f in [Format.ProRes, .Hevc, .H264, .Draft] {
         assert line(ffmpeg_args(f, 64, 64, 60, "", 0, "o")).contains("color_primaries=bt709:color_trc=bt709")
     }
 }
 
 test "formats round-trip and know whether they are sequences" {
-    for f in [Format.Png16, .Exr, .ProRes, .Hevc, .H264, .Ffv1] { assert Format.parse(f.label()) == .Some(f) || f == .Hevc }
+    for f in [Format.Png16, .Exr, .ProRes, .Hevc, .H264, .Ffv1, .Draft] { assert Format.parse(f.label()) == .Some(f) || f == .Hevc }
     assert Format.Exr.sequence() && Format.Png16.sequence() && !Format.Ffv1.sequence()
 }
 
