@@ -196,6 +196,24 @@ le studio en M6.
   - Contrôlé par trois erreurs volontaires, toutes trouvées : grain modifié de 0,04 %, dérive du Voronoi modifiée de 0,01 %,
     un pas sauté à la reprise d'un checkpoint.
   - Non couvert : la 4K, `--fast`, la sortie EXR linéaire et l'encodage vidéo.
+- [x] **Checkpoints des simulations.** Le cache gardait les huit derniers, soit 4 s de film : au-delà, un retour en arrière
+  rejouait presque tout, dans un seul command buffer, et deux simulations ensemble se chassaient l'une l'autre. Il garde maintenant les
+  plus utiles : serrés près de la tête de lecture, espacés plus loin, et cédés d'abord par les simulations délaissées.
+  - Lecture à rebours, en pas rejoués. « Après » est mesuré dans le moteur, sauf la dernière ligne ; « avant » et la dernière ligne
+    viennent d'un modèle de la règle, qui retrouve les valeurs mesurées à 0,3 % près.
+
+    | Plan | Pire image, avant → après | Total, avant → après |
+    |---|---|---|
+    | une simulation, 24 s | 1 200 → **329** | 24 306 → 22 799 |
+    | deux simulations, 6 s | 480 → **179** | 23 737 → 11 076 |
+    | trois plans simulés de 4 s | 239 → **180** | 10 775 → 10 844 |
+    | deux simulations, 24 s | 2 640 → **1 139** | 1 709 617 → 61 543 |
+
+  - Une relecture de plus de 30 pas part en plusieurs command buffers, pour ne plus bloquer le GPU d'un seul tenant. Son temps est
+    compté dans la passe `sim`. Mémoire inchangée : toujours huit checkpoints.
+  - Images identiques à celles d'avant : `pblood golden`, et trois films d'essai (2 520 images), eux-mêmes identiques à rebours.
+    `render --verify` affiche désormais le nombre de pas rejoués.
+  - Reste : un saut au hasard dans un plan de 24 s peut encore rejouer environ 500 pas. Temps à mesurer au calme.
 - [ ] **Limites du graphe.** Un `feedback` libre (réinjecter n'importe quelle couche) est refusé : il lui faudrait ses propres
   checkpoints, sinon une image dépendrait de l'ordre de lecture. Une couche ne peut être ni animée ni pilotée par le son.
   Les noms de nœuds ne sont pas conservés dans le film. L'outil MCP n'a été essayé que par un client de test, pas par un
@@ -289,7 +307,7 @@ En cas de No-Go, les résultats sont notés ici et le satellite est supprimé ; 
 
 1. **Blood décide, Metal exécute.** Les structures GPU sont générées depuis Blood pour le shader *et* pour le moteur ; un
    en-tête périmé est refusé au démarrage.
-2. **`t = frame / fps`.** `compose` est pure. Les simulations se rejouent depuis un checkpoint, tous les 30 pas.
+2. **`t = frame / fps`.** `compose` est pure. Les simulations se rejouent depuis un checkpoint (huit au plus, serrés près de la tête de lecture).
 3. **On n'anime pas ce qui définit une simulation.** `density`, `scale` et `wobble` sont refusés sur `laminar`,
    `venation` et `physarum`, car chaque image rejouerait tout depuis zéro.
 4. **`--strict` par défaut** pour tout export.

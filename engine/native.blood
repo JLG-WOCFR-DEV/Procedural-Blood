@@ -50,6 +50,8 @@ pub struct Timings {
     pub finish: f32 = 0.0
     pub gpu_total: f32 = 0.0
     pub cpu_encode: f32 = 0.0
+    /// Simulation steps the frame needed: one per simulation when playing forwards.
+    pub steps: f32 = 0.0
 }
 
 /// A live engine handle.
@@ -87,9 +89,9 @@ pub fn Engine.reload(e: Engine, source: str) needs { Native } fails { EngineErro
 pub fn Engine.close(e: Engine) needs { Native } { Native.destroy(e.handle) }
 
 pub fn Engine.timings(e: Engine) -> Timings needs { Native } {
-    let v: Vec<f32> = Vec.filled(9, 0.0)
-    let _ = Native.stats(e.handle, mut v.items.slice_mut(0, 9))
-    Timings { sim: v[0], gen: v[1], blend: v[2], optics: v[3], dof: v[4], halation: v[5], finish: v[6], gpu_total: v[7], cpu_encode: v[8] }
+    let v: Vec<f32> = Vec.filled(10, 0.0)
+    let _ = Native.stats(e.handle, mut v.items.slice_mut(0, 10))
+    Timings { sim: v[0], gen: v[1], blend: v[2], optics: v[3], dof: v[4], halation: v[5], finish: v[6], gpu_total: v[7], cpu_encode: v[8], steps: v[9] }
 }
 
 /// Why the last `render`, `render_async` or readback failed.

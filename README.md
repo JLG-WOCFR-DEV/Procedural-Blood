@@ -218,7 +218,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 
 - **One GPU contract.** `FrameU` (256 B) and the instance structs are declared in Blood. The headers of the shader *and* of the Objective-C engine are generated, and a stale one is refused at startup.
 - **Explicit precision tiers.** `--strict` (`MTLMathModeSafe`, default) guarantees IEEE-stable bit-exact determinism verified by `--verify`; `--fast` (`MTLMathModeFast`) is opt-in for previews.
-- **Single command buffer + GPU counters.** Per-pass times are raw GPU timestamps, and exports read back asynchronously through two buffers.
+- **Single command buffer + GPU counters.** Only a simulation replayed over more than 30 steps, after a jump, is committed in pieces ahead of its frame. Per-pass times are raw GPU timestamps, and exports read back asynchronously through two buffers.
 - **Failures are loud.** A frame the GPU could not finish stops the export with its number and Metal's reason.
 - **Live hot-reload.** Saving `shaders/pblood.metal`, `films/*.json`, or `looks/*.cube` reloads live inside the viewer; shader compile errors stay in the HUD while keeping the previous valid pipeline running.
 

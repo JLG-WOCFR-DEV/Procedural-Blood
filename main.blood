@@ -251,6 +251,7 @@ priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Pr
     if a.verify {
         if rep.mismatches == 0 { say("  determinism: OK (reverse-order re-render is byte-identical)") }
         else { say("  determinism: FAILED (${rep.mismatches} frames differ)") }
+        if rep.replayed > 0.0 { say("  simulations: ${rep.replayed.to_u64()} steps replayed backwards, at most ${rep.longest_replay.to_u64()} for one frame") }
         if rep.lossless is .Some(ok) { say(if ok { "  lossless: OK (the file decodes to the rendered frames, bit for bit)" } else { "  lossless: FAILED (the file decodes to something else)" }) }
         if rep.mismatches > 0 || rep.lossless == .Some(false) { fail pblood.export.ExportError { msg: "verification failed" } }
     }
