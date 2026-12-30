@@ -1,5 +1,5 @@
 {
-  "name": "migration_01",
+  "name": "dna_01",
   "fps": 24,
   "seed": 1,
   "audio": "synth",
@@ -1313,12 +1313,12 @@
       ],
       "titles": [
         {
-          "text": "MIGRATION",
+          "text": "DNA",
           "at": 0.35,
           "hold": 4.6,
           "x": 0.5,
           "y": 0.5,
-          "size": 132,
+          "size": 200,
           "light": "#ff6a1e",
           "bands": 11
         }

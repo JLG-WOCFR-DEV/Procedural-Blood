@@ -430,7 +430,7 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
 
 - [x] **Un générique à la manière de l'électrophorèse.** Demandé d'après le générique d'une série (gels d'ADN filmés comme sur pellicule). Nouveau générateur `gel` à six motifs, deux
   colorants et leur décalage ; mode `fluorescence`, où seuls les colorants éclairent ; halo étiré (`hal_streak`) ; titres en `serif` ou `mono`, ou faits de lumière
-  dans la scène, en bandes qui migrent jusqu'à leur place. Film : [`migration_01`](films/migration_01.json), 52 s en 2,39:1, avec son propre titre et sa propre musique.
+  dans la scène, en bandes qui migrent jusqu'à leur place. Film : [`dna_01`](films/dna_01.json), 52 s en 2,39:1, avec son propre titre et sa propre musique.
   - **Vérifié** : avec l'ancien film de référence, les 85 images sont identiques bit à bit. Il a reçu six plans (gels, fluorescence, titre de lumière) et compte maintenant 116 images ;
     ses plans menés par le son ont changé, car la bande-son dépend de la durée. Trois retouches du film (graine, titre de lumière, coupe déplacée) reprises en EXR sont identiques à un export
     neuf : 4 680 fichiers. Les coupes tombent sur les temps. Images et mouvements contrôlés à l'œil.

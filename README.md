@@ -96,12 +96,12 @@ Simulations run on a fixed 1080-line grid, so a 720p draft and a 4K master show 
 
 ### Gels, and titles made of light
 
-`films/migration_01.json` is a title sequence made of electrophoresis gels, filmed as if a sheet of film had been laid on them:
+`films/dna_01.json` is a title sequence made of electrophoresis gels, filmed as if a sheet of film had been laid on them:
 
-![migration_01: ladders, flames, fronts, spots and grains, and a title made of bands](docs/migration.jpg)
+![dna_01: ladders, flames, fronts, spots and grains, and a title made of bands](docs/dna.jpg)
 
 ```sh
-./build/pblood render --film films/migration_01.json --size 1920x804 --format h264 --out out/migration_01.mp4
+./build/pblood render --film films/dna_01.json --size 1920x804 --format h264 --out out/dna_01.mp4
 ```
 
 ```json
@@ -109,7 +109,7 @@ Simulations run on a fixed 1080-line grid, so a 720p draft and a 4K master show 
   "pattern": "smear", "dye": "#ff2f16", "second": "#2a86ff", "split": 1.0,
   "tracks": [{ "param": "pan_x", "keys": [{ "t": 0, "v": -1.05 }, { "t": 4, "v": -0.25, "ease": "linear" }] },
              { "param": "hal_streak", "keys": [{ "t": 0, "v": 2.4 }] }],
-  "titles": [{ "text": "MIGRATION", "at": 1, "light": "#ff7a1c", "bands": 14 },
+  "titles": [{ "text": "DNA", "at": 1, "light": "#ff7a1c", "bands": 14 },
              { "text": "agarose", "face": "serif", "size": 36, "y": 0.8 }] }
 ```
 
@@ -536,7 +536,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `graph/kinds.blood`, `graph/graph.blood` | node kinds, ports and types; the graph and its JSON |
 | `graph/check.blood`, `graph/film.blood`, `graph/edit.blood`, `graph/build.blood`, `graph/names.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations, whole pieces added to a shot, names of the nodes |
 | `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit in the film's tempo and key |
-| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `trail_01` (15 s, trails), `wake_01` (21.8 s, several trails, animated, borrowed, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `migration_01` (52 s, a title sequence made of gels, 2.39:1), `specimen_01` and `specimen_02_all6` (references) |
+| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `trail_01` (15 s, trails), `wake_01` (21.8 s, several trails, animated, borrowed, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `dna_01` (52 s, a title sequence made of gels, 2.39:1), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify` |
 | `export/redo.blood` | `--resume` and `--plan`: what a frame is drawn from, what an edit leaves to keep |
