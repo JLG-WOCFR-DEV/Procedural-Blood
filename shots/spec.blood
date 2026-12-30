@@ -152,6 +152,21 @@ pub struct ShotSpec {
     @std.Json(omit_empty) pub names: Option<ShotNames> = .None
 }
 
+/// The music of a film whose sound is "synth": beats per minute, key (`D`, `F#m`) and the seed of its notes.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct ScoreSpec {
+    pub tempo: f64 = 100.0
+    pub key: str = "D"
+    pub seed: u32 = 0
+}
+
+priv fn parse_score(s: ScoreSpec) -> pblood.sound.Tune fails { SpecError } {
+    let (lo, hi) = (pblood.sound.TEMPO_MIN, pblood.sound.TEMPO_MAX)
+    if !(s.tempo >= lo && s.tempo <= hi) { fail SpecError { msg: "score: tempo must be in $lo..$hi beats per minute" } }
+    let key = pblood.sound.Key.parse(s.key) ?? fail SpecError { msg: "score: unknown key '${s.key}' (a note from A to G, with # or b, then m for minor: D, F#m, Bb)" }
+    pblood.sound.Tune { tempo: s.tempo, key, seed: s.seed }
+}
+
 @derive(std.Json) @std.Json(deny_unknown_fields)
 pub struct FilmSpec {
     pub name: str = "untitled"
@@ -159,6 +174,7 @@ pub struct FilmSpec {
     pub seed: u32 = 1
     pub lut: str = ""
     pub audio: str = ""
+    @std.Json(omit_empty) pub score: Option<ScoreSpec> = .None
     pub um_per_unit: f32 = 120.0
     pub shots: Vec<ShotSpec> = []
     @std.Json(omit_empty) pub names: Option<FilmNames> = .None
@@ -397,7 +413,8 @@ pub fn decode_film(json: str) -> Film fails { SpecError } {
     if sp.shots.len() == 0 { fail SpecError { msg: "film must contain at least one shot" } }
     let shots: Vec<Shot> = Vec.with_capacity(sp.shots.len())
     for i in 0..sp.shots.len() { shots.push(parse_shot(sp.shots[i], i)?) }
-    let film = Film { name: sp.name, fps: sp.fps, seed: sp.seed, lut: sp.lut, audio: sp.audio, um_per_unit: std.num.max(sp.um_per_unit, 0.001), shots }
+    let score = parse_score(sp.score ?? ScoreSpec {})?
+    let film = Film { name: sp.name, fps: sp.fps, seed: sp.seed, lut: sp.lut, audio: sp.audio, score, um_per_unit: std.num.max(sp.um_per_unit, 0.001), shots }
     if film.luts().len() > pblood.contract.MAX_LUTS { fail SpecError { msg: "at most ${pblood.contract.MAX_LUTS} different LUTs per film" } }
     if film.texts(1920.0, 1080.0).len() > pblood.contract.MAX_TEXTS { fail SpecError { msg: "at most ${pblood.contract.MAX_TEXTS} titles, captions and scale bars per film" } }
     film
@@ -439,7 +456,8 @@ pub fn encode_film(f: Film) -> str {
             tracks, audio, fields: field_specs(s.fields), layers, speed, lut: s.lut.clone(), titles, caption: s.caption.clone(), caption_at: s.caption_at, caption_hold: s.caption_hold, caption_fade: s.caption_fade, scale_bar: s.scale_bar, reticle: s.reticle, trail: trail_spec(s.trail),
         })
     }
-    let sp = FilmSpec { name: f.name.clone(), fps: f.fps, seed: f.seed, lut: f.lut.clone(), audio: f.audio.clone(), um_per_unit: f.um_per_unit, shots }
+    let score: Option<ScoreSpec> = if f.score == (pblood.sound.Tune {}) { .None } else { .Some(ScoreSpec { tempo: f.score.tempo, key: f.score.key.label(), seed: f.score.seed }) }
+    let sp = FilmSpec { name: f.name.clone(), fps: f.fps, seed: f.seed, lut: f.lut.clone(), audio: f.audio.clone(), score, um_per_unit: f.um_per_unit, shots }
     let raw = std.json.encode(sp)
     std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
 }

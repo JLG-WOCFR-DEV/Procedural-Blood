@@ -96,6 +96,28 @@ pub fn apply(film: str, index: u64, e: Edit) -> str fails { Refused } {
     checked(merge(film, pblood.json.object(["shots"], [pblood.json.list(shots)]))?)?
 }
 
+/// `film` with shot `i` lasting `lengths[i]` frames; one that already does keeps what its author wrote.
+pub fn with_lengths(film: str, lengths: [u64]) -> str fails { Refused } {
+    let f = pblood.shots.decode_film(film) catch { pblood.shots.SpecError { msg } => fail Refused { msg } }
+    let was = f.lengths()
+    let shots = pblood.json.items(parsed(film)?, "shots")
+    let moved = false
+    for i in 0..std.num.min(shots.len(), lengths.len()) {
+        if lengths[i] == was[i] { continue }
+        shots[i] = merge(shots[i], "{\"seconds\":${f.seconds_of(lengths[i])}}")?
+        moved = true
+    }
+    if !moved { return film.clone() }
+    checked(merge(film, pblood.json.object(["shots"], [pblood.json.list(shots)]))?)?
+}
+
+/// `film` with every cut on the beat of its music nearest to it.
+pub fn cuts_on_beats(film: str) -> str fails { Refused } {
+    let f = pblood.shots.decode_film(film) catch { pblood.shots.SpecError { msg } => fail Refused { msg } }
+    if !f.scored() { fail Refused { msg: "the film has no score of its own, so no known beats: set its audio to \"synth\"" } }
+    with_lengths(film, f.on_beats(f.lengths(), false))?
+}
+
 /// Pretty-prints a film once it decodes.
 pub fn checked(film: str) -> str fails { Refused } {
     let _ = pblood.shots.decode_film(film) catch { pblood.shots.SpecError { msg } => fail Refused { msg } }

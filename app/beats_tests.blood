@@ -1,0 +1,76 @@
+namespace pblood.app
+
+/// Three shots of 4 s, cuts at 4 and 8 s, with a score at 100 bpm: beats at 3.6, 4.2, 7.8 and 8.4 s.
+priv fn scored() -> State {
+    let film = pblood.shots.specimen_01()
+    film.audio = "synth"
+    open_state(film, pblood.shots.encode_film(film))
+}
+
+priv fn on_beat(s: State) -> bool {
+    for m in cut_marks(s.film) { if !m.strong { return false } }
+    true
+}
+
+test "the magnet brings the cuts to their nearest beat in one undo step, and takes the playhead along" {
+    let s = scored()
+    s.frame = 4 * 60 + 30
+    assert !on_beat(s)
+    update(mut s, Msg.Magnet, 0)
+    assert s.magnet && on_beat(s) && s.film.lengths()[0] == 252 && s.film.lengths()[1] == 216
+    let c = s.film.cursor(s.frame)
+    assert c.shot == 1 && c.local_frame == 30
+    update(mut s, Msg.Undo, 0)
+    assert !s.doc.dirty() && s.film.lengths()[0] == 240
+    // off, it moves nothing
+    update(mut s, Msg.Magnet, 0)
+    assert !s.magnet && !s.doc.dirty()
+}
+
+test "under the magnet a length goes from beat to beat, by hand or by arrow key" {
+    let s = scored()
+    update(mut s, Msg.Magnet, 0)
+    let length = Target.Plain { f: .Seconds }
+    update(mut s, Msg.Turn { target: length, v: 5.0 }, 0)
+    assert s.film.lengths()[0] == 288 && on_beat(s)
+    update(mut s, Msg.Nudge { n: 1 }, 0)
+    assert s.film.lengths()[0] == 324 && on_beat(s)
+    update(mut s, Msg.Nudge { n: -2 }, 0)
+    assert s.film.lengths()[0] == 252 && on_beat(s)
+    // a longer transition is heard later: the shot before it gives way
+    s.frame = 300
+    update(mut s, Msg.Pick { target: length }, 0)
+    let k = pblood.contract.TransitionKind.Dissolve
+    update(mut s, Msg.NextTransition, 0)
+    assert s.film.shots[1].transition.kind == k && on_beat(s)
+}
+
+test "a dial of tempo that comes back finds the same cuts" {
+    let s = scored()
+    update(mut s, Msg.Magnet, 0)
+    update(mut s, Msg.Graph, 0)
+    s.board.pick = "sound"
+    let was = s.film.lengths()
+    let .Some(i) = s.board.picked() else { assert false; return }
+    let ks = node_knobs(s.board.net, i, 0.0, 60, .Wide)
+    assert ks.len() == 2 && ks[0].label == "tempo" && ks[0].value == 100.0
+    let now: u64 = 0
+    for v in [104.0f32, 111.0, 123.0, 140.0, 133.0, 90.0, 71.0, 88.0, 100.0] {
+        update(mut s, Msg.Turn { target: ks[0].target, v }, now)
+        assert s.film.score.tempo == v.to_f64() && on_beat(s)
+        now += 100_000_000
+    }
+    assert s.film.lengths() == was
+    // the key and the notes are the film's too
+    let keys = pblood.graph.Kind.Soundtrack.params()
+    for k in 0..keys.len() { if keys[k] == "key" { update(mut s, Msg.Choose { key: k.to_u32(), d: 1 }, now) } }
+    assert s.film.score.key.label() == "D#" && s.doc.text.contains("\"score\"")
+}
+
+test "a film without a score has no beats" {
+    let film = pblood.shots.specimen_01()
+    let s = open_state(film, pblood.shots.encode_film(film))
+    update(mut s, Msg.Magnet, 0)
+    assert !s.magnet && s.status.contains("no score") && beat_marks(s.film, 0.0).len() == 0
+    assert beat_marks(scored().film, 0.0).len() == 17 && beat_marks(scored().film, 0.7).len() == 9
+}

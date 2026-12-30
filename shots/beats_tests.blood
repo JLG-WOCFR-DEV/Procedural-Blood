@@ -1,0 +1,36 @@
+namespace pblood.shots
+
+priv fn beating(score: str) -> Film fails { SpecError } {
+    decode_film("{ \"audio\": \"synth\", \"score\": $score, \"shots\": [
+      { \"generator\": \"cells\", \"seconds\": 3.3 },
+      { \"generator\": \"vogel\", \"seconds\": 2.0, \"transition\": { \"kind\": \"dissolve\", \"seconds\": 1.7 } },
+      { \"generator\": \"cells\", \"seconds\": 0.6 },
+      { \"generator\": \"fern\", \"seconds\": 4.1, \"transition\": { \"kind\": \"noise\", \"seconds\": 0.9 } } ] }")?
+}
+
+test "every cut lands within half a frame of a beat, at any tempo and rate" {
+    for tempo in [40.0f64, 73.0, 100.0, 128.5, 200.0] {
+        for fps in [24u32, 30, 60] {
+            let f = beating("{ \"tempo\": $tempo }")?
+            f.fps = fps
+            let n = f.on_beats(f.lengths(), false)
+            assert n.len() == 4 && n[3] == f.lengths()[3]
+            for i in 0..4u64 {
+                f.shots[i].seconds = f.seconds_of(n[i])
+                // what is written in the file gives these frames back
+                assert f.clock().frames_for(f.shots[i].seconds) == n[i]
+                assert f.shots[i].transition.kind == .Cut || f.shots[i].transition.seconds <= f.shots[i].seconds + 0.02
+            }
+            for i in 1..4u64 { assert f.off_beat(i) * fps.to_f64() <= 0.5001 }
+            assert f.on_beats(f.lengths(), false) == n && f.on_beats(f.lengths(), true) == n
+        }
+    }
+}
+
+test "the score of a film is read, checked and written back" {
+    let f = beating("{ \"tempo\": 84, \"key\": \"Bbm\", \"seed\": 7 }")?
+    assert f.score.tempo == 84.0 && f.score.key.label() == "A#m" && f.score.seed == 7
+    assert decode_film(encode_film(f))?.score == f.score
+    assert !encode_film(beating("{}")?).contains("score")
+    for bad in ["{ \"tempo\": 30 }", "{ \"tempo\": 201 }", "{ \"key\": \"H\" }", "{ \"bpm\": 100 }"] { assert (try beating(bad)).is_err() }
+}

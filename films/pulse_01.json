@@ -4,9 +4,10 @@
   "seed": 2026,
   "lut": "looks/petrol_emerald.cube",
   "audio": "synth",
+  "score": { "tempo": 124, "key": "Am", "seed": 2 },
   "shots": [
     {
-      "generator": "cells", "mode": "phase", "seconds": 5.0, "seed": 11, "start": 2.0,
+      "generator": "cells", "mode": "phase", "seconds": 4.9333, "seed": 11, "start": 2.0,
       "focus_from": 0.55, "focus_to": 0.5, "zoom_from": 1.0, "zoom_to": 1.12,
       "caption": "FIG. 1   GLOW, BASS", "scale_bar": 20,
       "layers": [
@@ -19,7 +20,7 @@
       ]
     },
     {
-      "generator": "cells", "mode": "brightfield", "seconds": 5.0, "seed": 5,
+      "generator": "cells", "mode": "brightfield", "seconds": 4.85, "seed": 5,
       "focus_from": 0.5, "focus_to": 0.45, "zoom_from": 1.12, "zoom_to": 1.0,
       "caption": "FIG. 2   STAIN, KEYED",
       "transition": { "kind": "dissolve", "seconds": 1.0 },

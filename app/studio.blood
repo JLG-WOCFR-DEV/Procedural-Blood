@@ -311,11 +311,13 @@ pub struct Doc {
 
 pub fn Doc.dirty(d: Doc) -> bool { d.text != d.saved }
 
+/// Whether an edit made now goes on with the last undo step.
+fn Doc.joins(d: Doc, by: Option<Target>, shot: u64, now: u64) -> bool { by is .Some(_) && by == d.last && shot == d.last_shot && now - std.num.min(d.last_ns, now) < UNDO_JOIN_NS }
+
 /// Replaces the text; `by` joins successive turns of the same knob into one undo step.
 pub fn Doc.put(mut d: Doc, text: str, by: Option<Target>, shot: u64, now: u64) {
     if text == d.text { return }
-    let joins = by is .Some(_) && by == d.last && shot == d.last_shot && now - std.num.min(d.last_ns, now) < UNDO_JOIN_NS
-    if !joins {
+    if !d.joins(by, shot, now) {
         d.past.push(d.text.clone())
         if d.past.len() > UNDO_MAX { let _oldest = d.past.remove(0) ?? "" }
     }

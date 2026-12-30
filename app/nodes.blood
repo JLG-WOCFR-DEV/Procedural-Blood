@@ -187,7 +187,7 @@ pub fn fallback(k: pblood.graph.Kind, key: str) -> str {
         .Transition => std.json.encode(pblood.shots.TransitionSpec {}),
         .Audio => std.json.encode(pblood.shots.AudioSpec { param: "exposure", band: "bass", amount: 0.0 }),
         .Output => std.json.encode(pblood.shots.FilmSpec {}),
-        .Soundtrack => "{\"source\":\"synth\"}",
+        .Soundtrack => pblood.json.object(["source", "tempo", "key", "seed"], ["\"synth\"", "100", "\"D\"", "0"]),
         .Feedback => std.json.encode(pblood.shots.TrailSpec {}),
         .Track => "{}",
     }
@@ -240,6 +240,8 @@ priv fn named_range(name: str) -> Range {
 pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
     let k = g.nodes[i].kind
     match key {
+        "tempo" => dial(pblood.sound.TEMPO_MIN.to_f32(), pblood.sound.TEMPO_MAX.to_f32(), 1.0),
+        "key" => { let of: Vec<str> = []; for q in pblood.sound.Key.all() { of.push(q.label()) }; Control.Choice { of } },
         "generator" => { let of: Vec<str> = []; for q in 0u32..7 { of.push(pblood.contract.Generator.from_id(q).label()) }; Control.Choice { of } },
         "mode" => { let of: Vec<str> = []; for q in 0u32..4 { of.push(pblood.contract.Mode.from_id(q).label()) }; Control.Choice { of } },
         "merge" => Control.Choice { of: ["stack", "depth", "noise"] },
@@ -290,6 +292,9 @@ pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
 /// The JSON of a setting: what the film says, or its default.
 pub fn current(n: pblood.graph.Node, key: str) -> str { n.get(key) ?? fallback(n.kind, key) }
 
+/// Settings without effect: a sound file keeps its own tempo, key and notes.
+fn idle(n: pblood.graph.Node, key: str) -> bool { n.kind == .Soundtrack && key != "source" && n.word("source", "synth") != "synth" }
+
 /// The dials of node `i`, `t` seconds into its shot, for a picture of this shape.
 pub fn node_knobs(g: pblood.graph.Graph, i: u64, t: f64, fps: u32, shape: pblood.shots.Shape) -> Vec<Knob> {
     let out: Vec<Knob> = []
@@ -301,6 +306,7 @@ pub fn node_knobs(g: pblood.graph.Graph, i: u64, t: f64, fps: u32, shape: pblood
         // settings that only act along with another one stay out of the way until it is there
         if keys[k].starts_with("open_") && !how.ends_with(" noise") { continue }
         if (keys[k].starts_with("tall_") && shape != .Tall) || (keys[k].starts_with("square_") && shape != .Square) { continue }
+        if idle(g.nodes[i], keys[k]) { continue }
         if keys[k].starts_with("caption_") && g.nodes[i].word("caption", "").is_empty() { continue }
         let target = Target.Setting { node: i.to_u32(), key: k.to_u32() }
         match control(g, i, keys[k]) {

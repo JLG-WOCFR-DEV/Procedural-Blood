@@ -80,7 +80,11 @@ pub fn from_film(film: str) -> Graph fails { Bad } {
     note(mut names, root, "output", "output")
     note(mut names, root, "sound", "sound")
     let source = pblood.json.text(root, "audio") ?? ""
-    if !source.is_empty() { g.nodes.push(Node { id: "sound", kind: .Soundtrack, params: [Param { key: "source", json: std.json.encode(source) }] }) }
+    if !source.is_empty() {
+        let n = Node { id: "sound", kind: .Soundtrack, params: [Param { key: "source", json: std.json.encode(source) }] }
+        if root.get_view("score") is .Some(x) { for p in settings(x, .Soundtrack) { n.params.push(p.clone()) } }
+        g.nodes.push(n)
+    }
     let ends: Vec<str> = []
     let shots = pblood.json.items(root, "shots")
     for i in 0..shots.len() {
@@ -274,6 +278,14 @@ priv fn Graph.playing(g: Graph) -> str {
     ""
 }
 
+/// Writes the tempo, key and seed of a soundtrack.
+priv fn score_of(n: Node, mut o: Obj) {
+    let keys: Vec<str> = []
+    let values: Vec<str> = []
+    for p in n.params { if p.key != "source" { keys.push(p.key.clone()); values.push(p.json.clone()) } }
+    if keys.len() > 0 { o.set("score", pblood.json.object(keys, values)) }
+}
+
 /// The film a graph describes, checked and pretty-printed. A node shared by two shots is written
 /// in both (see `copies`); a clock shared by two shots in a row runs on from one to the next.
 pub fn Graph.to_film(g: Graph) -> str fails { Bad } {
@@ -282,7 +294,7 @@ pub fn Graph.to_film(g: Graph) -> str fails { Bad } {
     for n in g.nodes {
         if n.kind != .Output { continue }
         o.take(n)
-        if n.one("sound") is .Some(s) { if g.find(s) is .Some(i) { o.set("audio", g.nodes[i].get("source") ?? "\"synth\"") } }
+        if n.one("sound") is .Some(s) { if g.find(s) is .Some(i) { o.set("audio", g.nodes[i].get("source") ?? "\"synth\""); score_of(g.nodes[i], mut o) } }
         let shots: Vec<str> = []
         let before = ""
         let last_clock = ""

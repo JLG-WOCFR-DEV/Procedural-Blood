@@ -286,7 +286,7 @@ le studio en M6.
     identiques à la lecture, bit à bit. Le film de référence d'avant donne les mêmes 66 images.
   - Retirer une couche, ou en faire une simulation dans l'éditeur, retire les traînées faites de son image. L'image d'une simulation ne peut pas
     être reprise : il faudrait rejouer ses pas avec ceux de la traînée.
-- [x] **Film de démonstration des traînées** : `films/wake_01.json`, 21,5 s avec le son, quatre plans. Une traînée qui repart en arrière, le sillage
+- [x] **Film de démonstration des traînées** : `films/wake_01.json`, 21,8 s avec le son, quatre plans. Une traînée qui repart en arrière, le sillage
   d'une fougère montré avant la fougère, un sillage qui s'ouvre sur les basses, puis trois traînées à la fois. Aucun changement du moteur.
 - [ ] **Limites restantes du feedback et des couches.** La durée d'une traînée (`seconds`) est fixe dans un plan. Un générateur
   peut reprendre l'image d'un autre, mais pas celle d'une simulation. Hors du studio, un saut
@@ -417,10 +417,14 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
   - **Vérifié** : les 85 images de référence en 16:9 sont identiques bit à bit. Dans les dix films et la référence, en 9:16, 1:1 et 4:5, aucun texte ne sort ni
     n'en recouvre un autre, contrôlés tous les quarts de seconde. Une image prise dans le studio après un changement de format est celle de l'export, traînées et variantes comprises.
   - **Limites** : les textes n'ont pas de place propre à un format ; deux titres côte à côte peuvent se toucher en 9:16, c'est alors signalé.
-- [ ] **Une musique propre à chaque film.** La bande-son `synth` garde le même tempo (100 bpm), la même nappe (55 Hz) et des notes
-  indépendantes de la graine. Rendre réglables tempo, tonalité et graine, puis aimanter les coupes sur les temps dans le studio.
-  Vérifier que, sans ces réglages, le son des films existants ne change pas d’un échantillon, et qu’une coupe aimantée tombe à
-  moins d’une demi-image du temps.
+- [x] **Une musique propre à chaque film.** `"score": { "tempo": 72, "key": "Em", "seed": 9 }` règle le tempo (40 à 200), la tonalité (24, majeures et
+  mineures) et les notes de la bande-son `synth`. Mêmes réglages sur le nœud `soundtrack` du graphe, et par MCP. Dans le studio, `T` pose les coupes sur les
+  temps et les y garde : la durée d'un plan va alors de temps en temps. La frise montre les temps, et une marque verte quand une coupe tombe juste. Outil MCP : `cuts_on_beats`.
+  - **Constaté** : [`pulse_01`](films/pulse_01.json) et [`trail_01`](films/trail_01.json) avaient le même son, à l'octet près. Ces deux films et
+    [`wake_01`](films/wake_01.json) ont maintenant leur musique et leurs coupes sur les temps ; les autres n'ont pas bougé.
+  - **Vérifié** : sans `score`, les sept bandes-son existantes sont identiques à l'octet près, et un test en garde l'empreinte. À 24, 30 et 60 images/s et à cinq tempos, chaque
+    coupe tombe à moins d'une demi-image du temps. Un tempo tourné puis remis retrouve les mêmes coupes.
+  - **Limites** : le rythme et les timbres restent les mêmes d'un film à l'autre ; un fichier son n'a pas de temps connus, l'aimant ne le suit pas.
 
 ### Préparer et reprendre un export
 

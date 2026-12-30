@@ -1,0 +1,63 @@
+/// Cuts on the beat: the shot lengths that put every cut of a scored film on a beat of its music.
+namespace pblood.shots
+
+/// A shot is not made shorter than this to reach a beat, in seconds.
+priv const LEAST: f64 = 0.5
+
+/// Whether the engine writes the film's music, and so knows its beats.
+pub fn Film.scored(f: Film) -> bool { f.audio == "synth" }
+
+/// What shot `i` waits for after its start: the middle of its transition, where the impact is heard.
+priv fn Film.lead(f: Film, i: u64) -> f64 { if f.shots[i].transition.kind == .Cut { 0.0 } else { 0.5 * f.shots[i].transition.seconds } }
+
+/// Second at which the cut into shot `i` is heard.
+pub fn Film.hit_at(f: Film, i: u64) -> f64 { f.starts()[i] + f.lead(i) }
+
+/// How far the cut into shot `i` is from the nearest beat, in seconds.
+pub fn Film.off_beat(f: Film, i: u64) -> f64 {
+    let at = f.hit_at(i)
+    (f.score.beat_at(f.score.nearest_beat(at)) - at).abs()
+}
+
+/// The frames each shot lasts once every cut is on a beat, starting from shots of `lengths` frames:
+/// the beat nearest to where the cut was, or, when `along`, to where the shots before it, on the beat
+/// already, push it. The last shot keeps its length.
+pub fn Film.on_beats(f: Film, lengths: [u64], along: bool) -> Vec<u64> {
+    let fps = f.fps.to_f64()
+    let out: Vec<u64> = []
+    let start: u64 = 0
+    let was: u64 = 0
+    for i in 0..lengths.len() {
+        let n = lengths[i]
+        was += n
+        if i + 1 < lengths.len() {
+            let lead = f.lead(i + 1)
+            let least = std.num.max(std.num.min(n, f.clock().frames_for(LEAST)), 1)
+            if f.shots[i].transition.kind != .Cut { least = std.num.max(least, f.clock().frames_for(f.shots[i].transition.seconds)) }
+            let k = f.score.nearest_beat((if along { start + n } else { was }).to_f64() / fps + lead)
+            let cut = start
+            while cut < start + least {
+                cut = std.num.max((f.score.beat_at(k) - lead) * fps, 0.0).round().to_u64()
+                k += 1
+            }
+            n = cut - start
+        }
+        out.push(n)
+        start += n
+    }
+    out
+}
+
+/// The frames each shot lasts.
+pub fn Film.lengths(f: Film) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for s in f.shots { out.push(f.clock().frames_for(s.seconds)) }
+    out
+}
+
+/// A length of `n` frames in seconds, with four decimals at most, that still makes `n` frames.
+pub fn Film.seconds_of(f: Film, n: u64) -> f64 {
+    let tenths = n.to_f64() / f.fps.to_f64() * 10000.0
+    let near = tenths.round() / 10000.0
+    if f.clock().frames_for(near) == n { near } else { tenths.floor() / 10000.0 }
+}

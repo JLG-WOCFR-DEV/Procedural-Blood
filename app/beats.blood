@@ -1,0 +1,91 @@
+/// The magnet: while it is on, every edit leaves the film with its cuts on the beats of its music.
+/// It is a setting of the studio; what it writes to the film is the length of its shots.
+namespace pblood.app
+
+/// `text` with its cuts on the beat when the magnet is on. The other shots keep their lengths. A new tempo starts from the lengths the
+/// shots had before the hand took the dial, not from those the last tempo gave them.
+fn State.fitted(s: State, text: str, by: Option<Target>, shot: u64, now: u64) -> str {
+    if !s.magnet { return text.clone() }
+    let film = pblood.shots.decode_film(text) catch { pblood.shots.SpecError { .. } => return text.clone() }
+    if !film.scored() { return text.clone() }
+    let from = film.lengths()
+    let along = film.score.tempo == s.film.score.tempo
+    if !along {
+        from = s.film.lengths()
+        if s.doc.joins(by, shot, now) && s.doc.past.len() > 0 {
+            let first: Option<pblood.shots.Film> = try pblood.shots.decode_film(s.doc.past[s.doc.past.len() - 1])
+            if first is .Some(f) { from = f.lengths() }
+        }
+        if from.len() != film.shots.len() { from = film.lengths() }
+    }
+    pblood.agent.with_lengths(text, film.on_beats(from, along)) catch { pblood.agent.Refused { .. } => text.clone() }
+}
+
+/// Keeps the playhead on the same moment of `shot`, whose start may have moved.
+fn hold_place(mut s: State, shot: u64, local: u64) {
+    if !s.magnet || shot >= s.film.shots.len() { return }
+    let first = (s.film.starts()[shot] * s.fps.to_f64()).round().to_u64()
+    s.frame = std.num.min(first + std.num.min(local, s.film.clock().frames_for(s.film.shots[shot].seconds) - 1), s.total - 1)
+}
+
+/// Turns the magnet on, which brings every cut to its nearest beat in one undo step, or off, which
+/// moves nothing.
+fn flip_magnet(mut s: State, now: u64) {
+    if s.magnet { s.magnet = false; s.status = "the cuts are free"; return }
+    if !s.film.scored() { s.status = "no beats to follow: the film has no score of its own"; return }
+    if s.board.draft { s.status = "the graph is unfinished: cuts can go on the beat once it is a film"; return }
+    s.magnet = true
+    let was = s.film.clone()
+    let c = was.cursor(s.frame)
+    let text = pblood.agent.with_lengths(s.doc.text, was.on_beats(was.lengths(), false)) catch { pblood.agent.Refused { msg } => { s.magnet = false; s.status = msg; return } }
+    if text == s.doc.text { s.status = "the cuts are on the beat"; return }
+    s.doc.put(text, .None, c.shot, now)
+    s.leaving = false
+    adopt(mut s, 0, now)
+    hold_place(mut s, c.shot, c.local_frame)
+    let moved: u64 = 0
+    let far: f64 = 0.0
+    for i in 1..was.shots.len() {
+        let d = (s.film.hit_at(i) - was.hit_at(i)).abs()
+        if d * s.fps.to_f64() > 0.5 { moved += 1 }
+        far = std.num.max(far, d)
+    }
+    s.status = "$moved cuts moved onto the beat, by ${pblood.stats.f2(far.to_f32())} s at most"
+}
+
+/// How much one press of an arrow key turns the selected knob: a beat for the length of a shot
+/// under the magnet, which would otherwise pull it back.
+fn State.stride(s: State, k: Knob) -> f32 {
+    let length = match k.target {
+        .Plain { f } => f == .Seconds,
+        .Setting { node, .. } => k.label == "seconds" && s.board.net.nodes[node.to_u64()].kind == .Clock,
+        _ => false,
+    }
+    if length && s.magnet && s.film.scored() { std.num.max(s.film.score.beat_s().to_f32(), k.range.step) } else { k.range.step }
+}
+
+/// A mark in the timeline: a beat, or the moment a cut is heard.
+@derive(Copy, Show)
+pub struct Mark { pub at: f64, pub strong: bool = false }
+
+/// The beats heard in the film; every other one once they would be closer than `room` seconds.
+pub fn beat_marks(f: pblood.shots.Film, room: f64) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    if !f.scored() { return out }
+    let total = f.total_frames().to_f64() / f.fps.to_f64()
+    let step: u64 = if f.score.beat_s() < room { 2 } else { 1 }
+    let k: u64 = 0
+    while f.score.heard(k, total) {
+        out.push(Mark { at: f.score.beat_at(k), strong: k % 2 == 0 })
+        k += step
+    }
+    out
+}
+
+/// The moments the cuts are heard, `strong` when they are on a beat, to half a frame.
+pub fn cut_marks(f: pblood.shots.Film) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    if !f.scored() { return out }
+    for i in 1..f.shots.len() { out.push(Mark { at: f.hit_at(i), strong: f.off_beat(i) * f.fps.to_f64() <= 0.5001 }) }
+    out
+}

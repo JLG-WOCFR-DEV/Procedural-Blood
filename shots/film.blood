@@ -170,6 +170,8 @@ pub struct Film {
     pub lut: str = ""
     /// "" (silent), "synth" (scored from the edit), or a WAV path.
     pub audio: str = ""
+    /// Tempo, key and notes of the score, when `audio` is "synth".
+    pub score: pblood.sound.Tune = pblood.sound.Tune {}
     /// Micrometres per field unit (one frame height at zoom 1), the scale bar's calibration.
     pub um_per_unit: f32 = 120.0
     pub shots: Vec<Shot>

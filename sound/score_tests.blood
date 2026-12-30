@@ -1,0 +1,50 @@
+namespace pblood.sound
+
+priv fn print_of(tune: Tune) -> str {
+    let b = score(6.0, tune, [Cue { at: 2.0, seconds: 0.8 }, Cue { at: 4.0, seconds: 0.5, whip: true }], [1.0])
+    let bytes: Vec<u8> = []
+    for x in b.samples { let u = x.to_bits(); for k in [0u32, 8, 16, 24] { bytes.push(((u >> k) & 255).to_u8()) } }
+    std.text.to_hex(std.hash.blake3(bytes).to_vec())[0..32].clone()
+}
+
+test "a film that asks for nothing keeps the score it always had, to the last bit" {
+    let plain = print_of(Tune {})
+    // taken from the version before scores could be set
+    assert plain == "4a3431576328c01ead837c86efb40c2d"
+    assert plain == print_of(Tune { tempo: 100.0, key: Key.parse("D") ?? Key { minor: true }, seed: 0 })
+}
+
+test "tempo, key and seed each make another music, and the same one twice" {
+    let all: Vec<str> = []
+    for t in [Tune {}, Tune { tempo: 124.0 }, Tune { key: Key { steps: 3 } }, Tune { key: Key { minor: true } }, Tune { seed: 5 }] { all.push(print_of(t)) }
+    for i in 0..all.len() { for j in 0..i { assert all[i] != all[j] } }
+    assert all[4] == print_of(Tune { seed: 5 })
+}
+
+test "the pulse is heard on the beats of its tempo" {
+    for tempo in [72.0f64, 100.0, 131.0] {
+        let tune = Tune { tempo }
+        let b = score(9.0, tune, [], [])
+        // the thump of a strong beat stands out of what comes just before it
+        for k in [2u64, 4, 6] {
+            let at = (tune.beat_at(k) * b.sample_rate.to_f64()).round().to_u64()
+            let before: f32 = 0.0
+            let after: f32 = 0.0
+            for i in 0u64..1440 { before = std.num.max(before, b.samples[(at - 1440 + i) * 2].abs()); after = std.num.max(after, b.samples[(at + i) * 2].abs()) }
+            assert after > 1.5 * before
+        }
+    }
+}
+
+test "beats are counted from the first one" {
+    let t = Tune { tempo: 120.0 }
+    assert t.beat_at(0) == 0.6 && (t.beat_at(4) - 2.6).abs() < 1e-6 && (t.beat_s() - 0.5).abs() < 1e-6
+    assert t.nearest_beat(0.0) == 0 && t.nearest_beat(2.8) == 4 && t.nearest_beat(2.9) == 5
+    assert t.heard(4, 4.2) && !t.heard(5, 4.2)
+}
+
+test "keys are read as they are written, flats included" {
+    for k in Key.all() { assert Key.parse(k.label()) == .Some(k) }
+    assert Key.parse("Bbm") == Key.parse("A#m") && Key.parse("A") == .Some(Key { steps: -5 }) && Key.parse("G#") == .Some(Key { steps: 6 })
+    for bad in ["", "m", "H", "d", "E#", "D minor"] { assert Key.parse(bad) is .None }
+}

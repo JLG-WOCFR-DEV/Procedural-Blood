@@ -88,9 +88,30 @@ Everything in a shot is optional except what you want to change; unknown keys ar
 | `caption_at`, `caption_hold`, `caption_fade` | when the caption comes, how long it stays (0: to the end of the shot), how long it takes to come and go; defaults 0.3, 0 and 0.9 s |
 | `speed` | playback-rate keys, e.g. `[{"at": 0, "rate": 1.6}, {"at": 2, "rate": 0.35}]` (not on a shot whose own generator is simulated; simulated layers keep their pace) |
 | film-level `audio` | a sound file, `"synth"` (scored from the edit), or `""` |
+| film-level `score` | with `"synth"`, the film's own music: `{ "tempo": 72, "key": "Em", "seed": 9 }`, see [below](#a-music-of-its-own) |
 
 `density`, `scale` and `wobble` cannot be animated on the simulated generators (`laminar`, `venation`, `physarum`): they define the simulation.
 Simulations run on a fixed 1080-line grid, so a 720p draft and a 4K master show the same shapes.
+
+### A music of its own
+
+`"audio": "synth"` writes the soundtrack from the edit: a bed, a pulse, a riser into every transition and an impact in its middle. `score` sets what
+makes it this film's and not another's:
+
+```json
+"audio": "synth",
+"score": { "tempo": 72, "key": "Em", "seed": 9 },
+```
+
+- **`tempo`**: 40 to 200 beats per minute, 100 by default. The first beat is at 0.6 s.
+- **`key`**: a note, with `#` or `b`, then `m` for minor: `D` (the default), `F#m`, `Bb`. The bed, the pulse, the impacts and the notes move with it.
+- **`seed`**: which notes of the key are played, 0 by default.
+
+Without `score`, a film sounds exactly as it did before it existed, sample for sample. In the studio, `T` puts the cuts on the beats and keeps them there:
+
+![the timeline of films/wake_01.json: beats, and three cuts on them](docs/beats.jpg)
+
+A cut counts from the moment it is heard: the middle of its transition. It lands on the frame nearest to the beat, so within half a frame.
 
 ### The same specimen over several shots
 
@@ -195,7 +216,7 @@ same, a bright one in dark field can miss a few faint strands. Snapshots, export
 
 ![films/trail_01.json: a growing trail, a turning one, the trail of a layer](docs/trail.jpg)
 
-[`films/wake_01.json`](films/wake_01.json) puts them together in 21.5 s, with sound: a trail that turns back, the wake of a fern shown before
+[`films/wake_01.json`](films/wake_01.json) puts them together in 21.8 s, with sound: a trail that turns back, the wake of a fern shown before
 the fern itself (its layer waits at `amount` 0, the cells wear its trail), one that opens on the bass, then three at once.
 
 ![films/wake_01.json: four shots, up to three trails each](docs/wake.jpg)
@@ -270,7 +291,7 @@ the film, and comes back as two nodes; the first one keeps the name. Two shots i
 | Tool | Does |
 |---|---|
 | `guide` | every name, unit and default of a film; short instructions tell the agent to read it first |
-| `create_film`, `set_shot`, `remove_shot`, `add_transition`, `set_keyframes` | edit a film; the whole film is validated before anything is saved. The answer gives the timeline, the edited shot, and what jumps at the cut of a continued shot |
+| `create_film`, `set_shot`, `remove_shot`, `add_transition`, `set_keyframes`, `cuts_on_beats` | edit a film; the whole film is validated before anything is saved. The answer gives the timeline, the edited shot, and what jumps at the cut of a continued shot |
 | `inspect_graph`, `edit_graph`, `create_from_graph` | the same film as a typed graph: read it, rewire it (`add`, `remove`, `set`, `connect`, `disconnect`, `rename`), or write it whole |
 | `inspect_film`, `render_frame`, `contact_sheet` | timeline, one frame (or a G-buffer view), evenly spaced frames, as images; wide, square or tall |
 | `preview_film` | renders a small film with its sound for the person, and tells the agent what stills hide: how much each shot moves, jumps outside the cuts, stretches where nothing moves |
@@ -363,6 +384,9 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 - **Shape**: 16:9, 1:1 or 9:16, next to the title, or `W`. The knobs of its own framing (`tall_*`, `square_*`) appear with it, and `P` copies the
   export command for it.
 - **Timeline**: shots, transitions, soundtrack and keyframes. Press or drag to scrub.
+- **Cuts on the beat**: the timeline shows the beats of a `"synth"` film and marks each cut green when it is heard on one. `T` moves every cut to its nearest
+  beat, in one undo step, and stays on: a length you turn then goes from beat to beat, the shots after it keep theirs, and another tempo finds the cuts
+  again. `T` once more frees them, where they are. Tempo, key and seed are the settings of the `soundtrack` node, in the graph.
 - **Sound**: playing the film plays its soundtrack, kept within 45 ms of the picture's clock. An edit that changes the score is heard at once.
 - **Loops**: press `L` near a cut to play it round and round, with a second on each side, or drag in the lane above the timeline (its ends can be
   moved), or press `I` and `O` at the playhead. The sound goes round with the picture, without a gap. What each turn starts from (trails, simulations)
@@ -393,6 +417,7 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 | ↑ ↓ | turn the selected knob one step (`Shift` = ±10) |
 | Backspace | selected knob back to its default |
 | K | add or remove a keyframe of the selected knob |
+| T | cuts on the beats of the film's music, or free |
 | W | the picture in 16:9, square, then 9:16 |
 | Cmd+Z / Cmd+Shift+Z | undo / redo |
 | Cmd+S | write the film file |
@@ -473,8 +498,8 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `shots/tracks.blood`, `shots/trail.blood`, `shots/transfer.blood`, `shots/overlay.blood`, `shots/shape.blood` | animated parameters, inputs of each step of a trail, particle transfer between shots, titles and scale bars, tall and square pictures |
 | `graph/kinds.blood`, `graph/graph.blood` | node kinds, ports and types; the graph and its JSON |
 | `graph/check.blood`, `graph/film.blood`, `graph/edit.blood`, `graph/build.blood`, `graph/names.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations, whole pieces added to a shot, names of the nodes |
-| `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit |
-| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `trail_01` (15 s, trails), `wake_01` (21.5 s, several trails, animated, borrowed, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
+| `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit in the film's tempo and key |
+| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `trail_01` (15 s, trails), `wake_01` (21.8 s, several trails, animated, borrowed, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
 | `export/golden.blood`, `golden/` | reference film and its recorded hashes, per macOS build and GPU |

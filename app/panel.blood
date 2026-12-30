@@ -173,6 +173,9 @@ priv fn strip(s: State, w: f32, mut v: ui.View<Msg>) {
                 for k in tr.keys { bar(mut v, x0 + (k.t / span).to_f32() * w - 1.5, key_y, 3.0, 6.0, ink(248, 196, 96, 1.0)) }
             }
         }
+        // the beats, and whether each cut is heard on one
+        for m in beat_marks(s.film, 5.0 * span / w.to_f64()) { bar(mut v, (m.at / span).to_f32() * w - 0.5, BLOCK_H, 1.0, STRIP_H - BLOCK_H, ink(255, 255, 255, if m.strong { 0.15 } else { 0.07 })) }
+        for m in cut_marks(s.film) { bar(mut v, (m.at / span).to_f32() * w - 2.0, BLOCK_H - 3.0, 4.0, 7.0, if m.strong { ink(120, 240, 190, 1.0) } else { ink(240, 130, 96, 1.0) }) }
         let n = s.wave.len()
         let axis = BLOCK_H + 14.0 + (key_y - BLOCK_H - 14.0) * 0.5
         for i in 0..n {

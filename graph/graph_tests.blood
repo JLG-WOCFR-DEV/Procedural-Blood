@@ -2,7 +2,7 @@ namespace pblood.graph
 
 /// Two shots with everything a film can attach to them.
 priv fn rich() -> str {
-    "{ \"name\": \"t\", \"seed\": 9, \"audio\": \"synth\", \"um_per_unit\": 80.0, \"lut\": \"a.cube\", \"shots\": [
+    "{ \"name\": \"t\", \"seed\": 9, \"audio\": \"synth\", \"score\": { \"tempo\": 92.0, \"key\": \"F#m\", \"seed\": 4 }, \"um_per_unit\": 80.0, \"lut\": \"a.cube\", \"shots\": [
       { \"generator\": \"physarum\", \"seconds\": 2.0, \"seed\": 11, \"caption\": \"FIG. 1\", \"scale_bar\": 20, \"reticle\": true,
         \"titles\": [{ \"text\": \"TITLE\", \"at\": 0.5 }],
         \"fields\": [{ \"kind\": \"radial\", \"target\": \"reveal\", \"amount\": 1.2 }, { \"kind\": \"noise\" }],
@@ -61,6 +61,18 @@ test "every key of a shot belongs to a node" {
         for kind in [Kind.Generator, .Merge] { for p in kind.params() { if p == k { owners += 1 } } }
         assert owners == 1
     }
+}
+
+test "every key of a film belongs to a node" {
+    let all = pblood.json.keys_of(json_of(std.json.encode(pblood.shots.ScoreSpec {}))?)
+    for k in pblood.json.keys_of(json_of(std.json.encode(pblood.shots.FilmSpec {}))?) { if !(k is "audio" | "shots") { assert Kind.Output.params().contains(k) } }
+    for k in all { assert Kind.Soundtrack.params().contains(k) }
+    // the score goes with its soundtrack
+    let g = from_film(rich())?
+    assert g.nodes[g.find("sound") ?? 0].get("key") == .Some("\"F#m\"")
+    g.apply("{\"op\":\"set\",\"id\":\"sound\",\"params\":{\"tempo\":120,\"seed\":null}}")?
+    let f = pblood.shots.decode_film(g.to_film()?)?
+    assert f.score.tempo == 120.0 && f.score.seed == 0 && f.score.key.label() == "F#m"
 }
 
 test "only what the author wrote appears, simulations get their feedback" {

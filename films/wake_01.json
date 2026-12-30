@@ -4,6 +4,7 @@
   "seed": 2028,
   "lut": "looks/petrol_emerald.cube",
   "audio": "synth",
+  "score": { "tempo": 72, "key": "Em", "seed": 9 },
   "um_per_unit": 120.0,
   "shots": [
     {
@@ -110,7 +111,7 @@
     {
       "generator": "cells",
       "mode": "phase",
-      "seconds": 5.5,
+      "seconds": 5.8333,
       "seed": 41,
       "density": 0.6,
       "flow": 1.2,

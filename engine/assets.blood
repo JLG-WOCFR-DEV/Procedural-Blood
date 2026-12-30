@@ -56,7 +56,7 @@ pub fn soundtrack(film: pblood.shots.Film) -> Option<audio.Buffer> needs { std.s
         }
         for t in film.shots[i].titles { hits.push(starts[i] + t.at) }
     }
-    .Some(pblood.sound.score(film.total_frames().to_f64() / film.fps.to_f64(), cues, hits))
+    .Some(pblood.sound.score(film.total_frames().to_f64() / film.fps.to_f64(), film.score, cues, hits))
 }
 
 /// Uploads the film's LUT bank.
@@ -112,6 +112,7 @@ pub fn prepare(e: pblood.engine.Engine, film: pblood.shots.Film) -> Prepared nee
 pub fn sound_inputs(f: pblood.shots.Film) -> str {
     let s = "${f.audio} ${f.fps} ${f.total_frames()}"
     if f.audio != "synth" { return s }
+    s.push(" ${f.score.tempo} ${f.score.key.label()} ${f.score.seed}")
     let starts = f.starts()
     for i in 0..f.shots.len() {
         s.push(" | ${starts[i]} ${f.shots[i].transition.kind.label()} ${f.shots[i].transition.seconds}")

@@ -1,28 +1,108 @@
 /// A film score synthesised from the edit itself (`"audio": "synth"`): a bed, a pulse, a riser into
-/// every transition and an impact on its midpoint. Same film, same samples.
+/// every transition and an impact on its midpoint. Same film, same samples; its tempo, key and notes are its own.
 namespace pblood.sound
 
 /// One transition or hard cut, in seconds on the film's timeline.
 @derive(Copy, Show)
 pub struct Cue { pub at: f64, pub seconds: f64, pub whip: bool = false }
 
-/// Quarter notes per second (100 bpm).
+/// What the score of a film may choose: its tempo, its key and its notes.
+@derive(Copy, Eq, Show)
+pub struct Tune {
+    /// Beats per minute, `TEMPO_MIN` to `TEMPO_MAX`.
+    pub tempo: f64 = 100.0
+    pub key: Key = Key {}
+    /// Another seed plays other notes of the same scale.
+    pub seed: u32 = 0
+}
+
+pub const TEMPO_MIN: f64 = 40.0
+pub const TEMPO_MAX: f64 = 200.0
+
+/// Quarter notes per second at 100 bpm.
 priv const BEAT: f64 = 1.6666667
 
-pub fn score(total_s: f64, cues: [Cue], titles: [f64]) -> audio.Buffer {
+/// Second of the first beat.
+priv const FIRST_BEAT: f64 = 0.6
+
+/// The pulse stops this long before the end, in seconds.
+priv const TAIL: f64 = 1.5
+
+/// Second of beat `k`, from 0.
+pub fn Tune.beat_at(t: Tune, k: u64) -> f64 { FIRST_BEAT + k.to_f64() / (BEAT * (t.tempo / 100.0)) }
+
+/// Seconds from one beat to the next.
+pub fn Tune.beat_s(t: Tune) -> f64 { 1.0 / (BEAT * (t.tempo / 100.0)) }
+
+/// The beat closest to `at` seconds.
+pub fn Tune.nearest_beat(t: Tune, at: f64) -> u64 { std.num.max((at - FIRST_BEAT) / t.beat_s(), 0.0).round().to_u64() }
+
+/// Whether beat `k` is heard in a film of `total_s` seconds.
+pub fn Tune.heard(t: Tune, k: u64, total_s: f64) -> bool { t.beat_at(k) < total_s - TAIL }
+
+/// A major or minor key, as its distance to D in semitones (-5 for A, 6 for G#).
+@derive(Copy, Eq, Show)
+pub struct Key { pub steps: i32 = 0, pub minor: bool = false }
+
+/// The scale's pentatonic ladder in minor, in semitones.
+priv const MINOR: [i32; 5] = [0, 3, 5, 7, 10]
+
+/// The twelve notes, from D.
+priv fn note_names() -> Vec<str> { ["D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "C", "C#"] }
+
+/// The 24 keys, from D: majors, then minors.
+pub fn Key.all() -> Vec<Key> {
+    let out: Vec<Key> = []
+    for minor in [false, true] { for i in 0i32..12 { out.push(Key { steps: if i > 6 { i - 12 } else { i }, minor }) } }
+    out
+}
+
+/// `D`, `F#m`.
+pub fn Key.label(k: Key) -> str {
+    let name = note_names()[((k.steps + 12) % 12).to_u64()].clone()
+    if k.minor { "${name}m" } else { name }
+}
+
+/// Reads `D`, `F#m` or `Bbm`.
+pub fn Key.parse(s: str) -> Option<Key> {
+    let minor = s.ends_with("m")
+    let note = if minor { s[0..s.len() - 1].clone() } else { s.clone() }
+    for (flat, sharp) in [("Db", "C#"), ("Eb", "D#"), ("Gb", "F#"), ("Ab", "G#"), ("Bb", "A#")] { if note == flat { note = "$sharp" } }
+    for k in Key.all() { if k.minor == minor && (Key { steps: k.steps }).label() == note { return .Some(k) } }
+    .None
+}
+
+/// What a frequency chosen in D is multiplied by.
+priv fn Key.ratio(k: Key) -> f64 { semitones(k.steps) }
+
+priv fn semitones(n: i32) -> f64 { if n == 0 { 1.0 } else { (n.to_f64() * 0.057762265046662105).exp() } }
+
+/// Step `n` of the key's pentatonic ladder, from its root in the fifth octave.
+priv fn Key.ladder(k: Key, n: u64) -> f64 {
+    if !k.minor { return audio.sfx.harmonic_tick_hz(n) * k.ratio() }
+    audio.sfx.HARMONIC_D5 * semitones(MINOR[n % 5] + 12 * (n / 5).to_i32() + k.steps)
+}
+
+/// The note of beat `step`, 0 to 6.
+priv fn Tune.note(t: Tune, step: u64) -> u64 {
+    let h = step.to_u32() * 31 + 7
+    if t.seed != 0 { h = h ^ pblood.rng.pcg(t.seed) }
+    pblood.rng.pcg(h).to_u64() % 7
+}
+
+pub fn score(total_s: f64, tune: Tune, cues: [Cue], titles: [f64]) -> audio.Buffer {
     let tr = audio.sfx.Track.new(timeline.sec(total_s), audio.SR)
-    tr.add_studio_bed(total_s, 55.0, -27.0)
+    let up = tune.key.ratio()
+    tr.add_studio_bed(total_s, 55.0 * up, -27.0)
     // heartbeat: sub hit on each half note, a glassy pentatonic tick on the off-beats
     let step: u64 = 0
-    while true {
-        let t = 0.6 + step.to_f64() / BEAT
-        if t >= total_s - 1.5 { break }
+    while tune.heard(step, total_s) {
+        let t = tune.beat_at(step)
         if step % 2 == 0 {
-            tr.sub_lock(timeline.sec(t), 82.0, 41.0, 260.0, 0.30)
+            tr.sub_lock(timeline.sec(t), 82.0 * up, 41.0 * up, 260.0, 0.30)
         } else {
-            let note = pblood.rng.pcg(step.to_u32() * 31 + 7).to_u64() % 7
             let pan: f32 = if step % 4 == 1 { -0.35 } else { 0.35 }
-            tr.add_harmonic_tick(t, audio.sfx.harmonic_tick_hz(note) * 0.5, pan, -25.0)
+            tr.add_harmonic_tick(t, tune.key.ladder(tune.note(step)) * 0.5, pan, -25.0)
         }
         step += 1
     }
@@ -33,9 +113,9 @@ pub fn score(total_s: f64, cues: [Cue], titles: [f64]) -> audio.Buffer {
         } else {
             tr.add_anticipation_riser(hit, 1.5, -21.0)
         }
-        tr.add_cinema_impact(hit, 1.0, -11.0)
+        tr.add_cinema_impact(hit, up, -11.0)
     }
-    for t in titles { tr.add_harmonic_tick(t, audio.sfx.HARMONIC_D5, 0.0, -19.0) }
+    for t in titles { tr.add_harmonic_tick(t, audio.sfx.HARMONIC_D5 * up, 0.0, -19.0) }
     // fade the last second so the bed does not click off
     let n = tr.frames()
     let fade = std.num.min(n, audio.SR.to_u64() * 3 / 2)

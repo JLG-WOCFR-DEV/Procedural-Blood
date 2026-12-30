@@ -66,6 +66,8 @@ pub enum Msg {
     DebugNext
     Gen
     Focus { d: f32 }
+    /// Puts the cuts on the beats of the music, and keeps them there.
+    Magnet
     FocusAuto
     Reload
     Snap
@@ -219,6 +221,8 @@ pub struct State {
     pub board: Board = Board {}
     /// The specimens kept out of the picture for a while.
     pub aside: Aside = Aside {}
+    /// Every edit leaves the cuts on the beat.
+    pub magnet: bool = false
 }
 
 /// Delay without a new edit before an expensive change is shown.
@@ -274,13 +278,16 @@ fn stay(mut s: State, shot: u64) {
 
 /// Applies one edit to the shot under the playhead; a refused edit changes nothing but the status.
 priv fn edit(mut s: State, move e: pblood.agent.Edit, by: Option<Target>, slow: bool, now: u64) {
-    let shot = s.film.cursor(s.frame).shot
+    let c = s.film.cursor(s.frame)
+    let shot = c.shot
     let next = pblood.agent.apply(s.doc.text, shot, e) catch { pblood.agent.Refused { msg } => { s.status = msg; return } }
+    next = s.fitted(next, by, shot, now)
     s.doc.put(next, by, shot, now)
     s.status = ""
     s.leaving = false
     adopt(mut s, if slow { SETTLE_NS } else { 0 }, now)
     stay(mut s, shot)
+    hold_place(mut s, shot, c.local_frame)
 }
 
 priv fn turn(mut s: State, target: Target, v: f32, now: u64) {
@@ -319,7 +326,7 @@ priv fn nudge(mut s: State, n: i64, now: u64) {
     let want = s.active ?? return
     for k in shown_knobs(s) {
         if k.target != want { continue }
-        let to = k.range.snap(k.value + k.range.step * n.to_f32())
+        let to = k.range.snap(k.value + s.stride(k) * n.to_f32())
         if to != k.value { turn(mut s, want, to, now) }
         return
     }
@@ -372,6 +379,7 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
             s.focus_ov = std.num.clamp(base + d, 0.0, 1.0)
             s.dirty = true
         },
+        Msg.Magnet => { flip_magnet(mut s, now) },
         Msg.FocusAuto => { s.focus_ov = -1.0; s.dirty = true },
         Msg.Reload => { s.want_reload = true },
         Msg.Snap => { s.snap = true },
@@ -493,6 +501,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char('r'), none, Msg.Reload)
     v.key(.Char('h'), none, Msg.Hud)
     v.key(.Char('w'), none, Msg.NextShape)
+    v.key(.Char('t'), none, Msg.Magnet)
     v.key(.Char('s'), none, Msg.Snap)
     let cmd = ui.Mods { cmd: true }
     v.key(.Char('s'), cmd, Msg.Save)
@@ -578,6 +587,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     if s.span is .Some(p) {
                         v.button("copy_b", "copy export", Msg.CopyExport)
                         line(mut v, "bounds", "${p.first} to ${p.last}   ${pblood.stats.f2(p.seconds(s.fps).to_f32())} s", mono)
+                    } else if s.film.scored() {
+                        v.button("beat_b", if s.magnet { "free the cuts" } else { "cuts on the beat" }, Msg.Magnet)
+                        line(mut v, "tempo", "${dec(s.film.score.tempo)} bpm  ${s.film.score.key.label()}", mono)
                     }
                 }
                 sides_row(s, mono, mut v)
@@ -604,7 +616,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     line(mut v, "mem", "rss ${pblood.stats.mib(s.rss)} MiB  gpu ${pblood.stats.mib(s.gpu_mem)} MiB", mono)
                     line(mut v, "keys", "space play   arrows step   [ ] focus   0..4 mode   v view", dim)
                     line(mut v, "keys2", "i o loop from, to   l loop the cut   p copy export   r reload", dim)
-                    line(mut v, "keys3", "w wide, square, tall", dim)
+                    line(mut v, "keys3", "w wide, square, tall   t cuts on the beat", dim)
                 }
                 if s.mode_ov != 0 || s.gen_ov != 0 || s.focus_ov >= 0.0 { line(mut v, "ov", "preview only: 0, g and f go back to the film", mono) }
                 line(mut v, "status", s.status.clone(), dim)

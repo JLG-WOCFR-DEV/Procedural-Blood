@@ -67,7 +67,8 @@ priv fn choose_node(mut s: State, id: str) {
 /// Makes `g` the film, or a draft if it is not one yet. A setting is never worth a draft: when
 /// `whole`, a refused graph changes nothing.
 priv fn settle(mut s: State, g: pblood.graph.Graph, whole: bool, by: Option<Target>, slow: bool, now: u64) {
-    let shot = s.film.cursor(s.frame).shot
+    let c = s.film.cursor(s.frame)
+    let shot = c.shot
     let text = g.to_film() catch { pblood.graph.Bad { msg } => {
         if (whole && !s.board.draft) || msg.starts_with("cycle") { s.status = msg; return }
         s.board.past.push(s.board.net.clone())
@@ -77,6 +78,7 @@ priv fn settle(mut s: State, g: pblood.graph.Graph, whole: bool, by: Option<Targ
         s.status = ""
         return
     } }
+    text = s.fitted(text, by, shot, now)
     let pick = s.board.pick.clone()
     // a setting keeps every name, and is turned many times a second
     let named = whole && by is .Some(_)
@@ -88,6 +90,7 @@ priv fn settle(mut s: State, g: pblood.graph.Graph, whole: bool, by: Option<Targ
     if !named && !pick.is_empty() { s.board.pick = g.twin(pick, s.board.net) ?? "" }
     if s.active is .Some(t) { if t is .Setting { key, .. } { s.active = if s.board.picked() is .Some(i) { .Some(Target.Setting { node: i.to_u32(), key }) } else { .None } } }
     stay(mut s, shot)
+    hold_place(mut s, shot, c.local_frame)
     let jumps = s.film.seams()
     if jumps.len() > 0 && by is .None { s.status = jumps[0].clone() }
 }
@@ -190,7 +193,7 @@ priv fn leaves_trail(g: pblood.graph.Graph, shot: Option<u64>) -> bool {
 /// soundtrack be scored again.
 priv fn costly(g: pblood.graph.Graph, i: u64, key: str) -> bool {
     match g.nodes[i].kind {
-        .Clock | .Transition => true,
+        .Clock | .Transition | .Soundtrack => true,
         .Generator => {
             let kept = g.nodes[i].one("state") is .Some(_)
             for n in g.nodes { if n.kind == .Feedback && n.one("layer") == .Some(g.nodes[i].id.clone()) { kept = true } }

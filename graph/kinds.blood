@@ -88,7 +88,7 @@ pub fn Kind.params(k: Kind) -> Vec<str> {
         .Clock => ["seconds", "start", "speed"],
         .Field => ["kind", "target", "invert", "seed", "x", "y", "radius", "soft", "angle", "freq", "speed", "amount"],
         .Track => ["param", "keys"],
-        .Soundtrack => ["source"],
+        .Soundtrack => ["source", "tempo", "key", "seed"],
         .Audio => ["param", "band", "amount"],
         .Generator => ["generator", "seed", "density", "scale", "wobble", "flow"],
         .Feedback => ["seconds", "amount", "drift_x", "drift_y", "grow", "spin"],

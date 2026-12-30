@@ -47,6 +47,15 @@ test "an edit that breaks the film is refused" {
     }
 }
 
+test "the cuts of a scored film go on its beats, and its other values stay" {
+    let film = "{ \"audio\": \"synth\", \"score\": { \"tempo\": 120 }, \"shots\": [{ \"generator\": \"cells\", \"seconds\": 3.3 }, { \"generator\": \"vogel\", \"seconds\": 2 }] }"
+    let text = cuts_on_beats(film)?
+    let f = pblood.shots.decode_film(text)?
+    assert f.lengths()[0] == 186 && f.lengths()[1] == 120 && f.off_beat(1) < 0.001
+    assert !text.contains("density") && cuts_on_beats(text)? == text
+    assert (try cuts_on_beats("{ \"shots\": [{ \"seconds\": 3 }, {}] }")).is_err()
+}
+
 test "paths stay inside the project" {
     check_path("films/a.json", "", ".json")?
     for bad in ["", "/etc/a.json", "../a.json", "films/../../a.json", "films//a.json", "./a.json", "films/a.txt"] {
@@ -57,7 +66,7 @@ test "paths stay inside the project" {
 
 test "every tool has a valid schema and the guide names every generator" {
     let c = mcp.Catalog.new(mcp.Catalog.Spec { tools: tools()? })?
-    assert c.tools().len() == 19
+    assert c.tools().len() == 20
     // Claude Code keeps the first 2,048 characters of a server's instructions
     assert instructions().len() < 2000
     let s = guide()
