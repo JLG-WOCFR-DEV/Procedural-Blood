@@ -131,6 +131,9 @@ pub struct Shot {
     pub pan_x: f32 = 0.0
     pub pan_y: f32 = 0.0
     pub roll: f32 = 0.0
+    /// The framing in the narrow shapes.
+    pub tall: Reframe = Reframe {}
+    pub square: Reframe = Reframe {}
     // generator controls
     pub density: f32 = 0.82
     pub scale: f32 = 1.0

@@ -73,3 +73,15 @@ test "variations take their own options" {
     let nowhere = try parse_args(["vary", "--film", "f.json", "--pick", "5"])
     assert nowhere.is_err()
 }
+
+test "a shape turns the size of a preset, wherever it is written" {
+    let a = parse_args(["render", "--shape", "tall", "--preset", "master"])?
+    assert a.width == 2160 && a.height == 3840
+    let b = parse_args(["view", "--size", "1280x720", "--shape", "square"])?
+    assert b.width == 720 && b.height == 720 && parse_args(["render"])?.width == 1920
+    let bads: Vec<Vec<str>> = [["render", "--shape", "round"], ["vary", "--film", "f.json", "--shape", "tall"], ["golden", "--shape", "tall"]]
+    for bad in bads {
+        let r = try parse_args(bad)
+        assert r.is_err()
+    }
+}

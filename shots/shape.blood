@@ -1,0 +1,57 @@
+/// The shapes a film comes out in. A picture always shows one specimen unit from top to bottom at
+/// zoom 1, whatever its shape: a narrower one shows less on the sides. Each shot can therefore be
+/// framed again for the narrow ones.
+namespace pblood.shots
+
+/// Tall for a phone held upright, square, or wide, the shape films are made in.
+@derive(Copy, Eq, Show)
+pub enum Shape { Wide, Square, Tall }
+
+pub fn Shape.label(s: Shape) -> str { match s { .Wide => "wide", .Square => "square", .Tall => "tall" } }
+
+/// Its usual proportions, to be shown.
+pub fn Shape.ratio(s: Shape) -> str { match s { .Wide => "16:9", .Square => "1:1", .Tall => "9:16" } }
+
+pub fn Shape.all() -> Vec<Shape> { [.Wide, .Square, .Tall] }
+
+pub fn Shape.parse(s: str) -> Option<Shape> {
+    for x in Shape.all() { if x.label() == s { return .Some(x) } }
+    .None
+}
+
+/// The shape of a picture of `w` by `h`. 4:5 is tall, 4:3 is wide.
+pub fn Shape.of(w: f32, h: f32) -> Shape { if w < 0.9 * h { .Tall } else if w <= 1.2 * h { .Square } else { .Wide } }
+
+/// The size of this shape with the short side of `w` by `h`, which is kept when it has the shape already.
+pub fn Shape.size(s: Shape, w: u64, h: u64) -> (u64, u64) {
+    if Shape.of(w.to_f32(), h.to_f32()) == s { return (w, h) }
+    let short = std.num.min(w, h)
+    let long = (short * 16 / 9 + 1) / 2 * 2
+    match s { .Wide => (long, short), .Square => (short, short), .Tall => (short, long) }
+}
+
+/// What a shape changes to the framing of a shot: its zoom is multiplied, and the camera looks `x` and
+/// `y` specimen units further, all along the shot.
+@derive(Copy, Eq, Show)
+pub struct Reframe { pub zoom: f32 = 1.0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+pub fn Shot.reframe(s: Shot, shape: Shape) -> Reframe { match shape { .Wide => Reframe {}, .Square => s.square, .Tall => s.tall } }
+
+/// Points the camera of `u` as this shape wants it.
+fn Reframe.aim(r: Reframe, mut u: pblood.contract.FrameU) {
+    u.cam_zoom = u.cam_zoom * r.zoom
+    u.cam_x = u.cam_x + r.x
+    u.cam_y = u.cam_y + r.y
+}
+
+/// The closest the camera of `s` gets in this shape, sound aside.
+fn Shot.closest_zoom(s: Shot, shape: Shape) -> f32 {
+    let most: f32 = 0.0
+    for i in 0..(s.seconds * 8.0).ceil().to_u64() + 1 {
+        let t = std.num.min(i.to_f64() / 8.0, s.seconds)
+        let z = s.zoom_at(t)
+        for tr in s.tracks { if tr.param == .Zoom { z = tr.at(t) } }
+        most = std.num.max(most, z)
+    }
+    most * s.reframe(shape).zoom
+}

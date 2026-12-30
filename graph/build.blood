@@ -275,7 +275,7 @@ pub fn Graph.add_shot(mut g: Graph, k: u64) -> str fails { Bad } {
     }
     g.nodes.push(n)
     let o = Node { id: eye.clone(), kind: .Optics, wires: [Wire { port: "layer", from: [gen] }] }
-    for key in ["mode", "lut"] { if g.nodes[p.optics].get(key) is .Some(j) { o.params.push(Param { key: key.clone(), json: j }) } }
+    for key in ["mode", "lut", "tall_zoom", "tall_x", "tall_y", "square_zoom", "square_x", "square_y"] { if g.nodes[p.optics].get(key) is .Some(j) { o.params.push(Param { key: key.clone(), json: j }) } }
     let zoom = decimal(now.cam_zoom)
     let focus = decimal(now.focus)
     for (key, json) in [("focus_from", focus.clone()), ("focus_to", focus), ("zoom_from", zoom.clone()), ("zoom_to", zoom)] { o.params.push(Param { key: key.clone(), json: json.clone() }) }

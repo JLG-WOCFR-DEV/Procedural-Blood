@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 205 tests
+blood test                                   # 214 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -26,6 +26,10 @@ blood build pblood.main -o build/pblood      # binary in build/
 ./build/pblood render --preset master --film films/specimen_02_all6.json           # 4K60 ProRes 4444 --strict --verify
 ./build/pblood render --preset proxy  --film films/specimen_02_all6.json           # 720p H.264 --fast
 ./build/pblood render --film films/specimen_02_all6.json --from 180 --to 245 --format hevc --strict --verify
+
+# For a phone or a square: the same film in another shape (Reels, Shorts, posts)
+./build/pblood render --film films/launch_01.json --shape tall --preset review    # 1080x1920; --preset master gives 2160x3840
+./build/pblood render --film films/launch_01.json --shape square --preset review  # 1080x1080
 
 # How long will it take? A few frames of each shot and a short run of the encoder say so
 ./build/pblood estimate --preset master --film films/launch_01.json
@@ -196,6 +200,26 @@ the fern itself (its layer waits at `amount` 0, the cells wear its trail), one t
 
 ![films/wake_01.json: four shots, up to three trails each](docs/wake.jpg)
 
+### Tall and square films
+
+`--shape tall` or `square` turns the size of a preset or of `--size`; the film file stays the same. The specimens are the same too,
+simulations included: a narrower picture shows less of them on the sides. When a subject is cut off or off centre, frame the shot again
+for that shape only:
+
+```json
+{ "generator": "fern", "zoom_to": 1.2, "tall_zoom": 0.8, "tall_x": 0.15, "square_x": 0.1 }
+```
+
+`tall_zoom` multiplies the zoom of the shot, `tall_x` and `tall_y` move its camera by that many specimen units, all along the shot, on top
+of its own moves; `square_*` do the same for a square. A 4:5 picture (`--size 1080x1350`) uses the tall ones.
+
+Texts are made to fit: a title or a caption too wide is written smaller and brought back inside, the scale bar goes above a caption it has no
+room beside, and gets shorter (50, 20, 10 µm...) if it would not fit. In a 9:16 picture they stay above the lowest 18 %, where phone apps tend to write
+over the film. `render` and `estimate` tell what is still hard to read: texts over one another, too small, or out of the picture. In
+a 16:9 or wider picture nothing moves: texts go exactly where the film puts them.
+
+![films/launch_01.json in 9:16](docs/shapes.jpg)
+
 ### The film as a typed graph
 
 `pblood graph` shows a film as nodes and wires, and turns such a graph back into a film. It is a view of the same `film.json`, not a second
@@ -248,7 +272,7 @@ the film, and comes back as two nodes; the first one keeps the name. Two shots i
 | `guide` | every name, unit and default of a film; short instructions tell the agent to read it first |
 | `create_film`, `set_shot`, `remove_shot`, `add_transition`, `set_keyframes` | edit a film; the whole film is validated before anything is saved. The answer gives the timeline, the edited shot, and what jumps at the cut of a continued shot |
 | `inspect_graph`, `edit_graph`, `create_from_graph` | the same film as a typed graph: read it, rewire it (`add`, `remove`, `set`, `connect`, `disconnect`, `rename`), or write it whole |
-| `inspect_film`, `render_frame`, `contact_sheet` | timeline, one frame (or a G-buffer view), evenly spaced frames, as images |
+| `inspect_film`, `render_frame`, `contact_sheet` | timeline, one frame (or a G-buffer view), evenly spaced frames, as images; wide, square or tall |
 | `preview_film` | renders a small film with its sound for the person, and tells the agent what stills hide: how much each shot moves, jumps outside the cuts, stretches where nothing moves |
 | `estimate_export` | how long an export would take and what it would weigh |
 | `vary_shot` | the shot with other seeds and settings on one sheet, with tags, the `set_shot` fields and the measured look of each; sorted by a measure or by resemblance |
@@ -336,6 +360,8 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 - **Knobs** (`shot`, `look`) drive the shot under the playhead; only those that act on its generator and microscope mode are shown.
   They edit the film in memory. **Cmd+S writes the file**, touching only the values you turned.
 - **Keyframes**: a look knob is a constant until you press ◇, which sets a key at the playhead. From then on, turning it sets a key.
+- **Shape**: 16:9, 1:1 or 9:16, next to the title, or `W`. The knobs of its own framing (`tall_*`, `square_*`) appear with it, and `P` copies the
+  export command for it.
 - **Timeline**: shots, transitions, soundtrack and keyframes. Press or drag to scrub.
 - **Sound**: playing the film plays its soundtrack, kept within 45 ms of the picture's clock. An edit that changes the score is heard at once.
 - **Loops**: press `L` near a cut to play it round and round, with a second on each side, or drag in the lane above the timeline (its ends can be
@@ -367,6 +393,7 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 | ↑ ↓ | turn the selected knob one step (`Shift` = ±10) |
 | Backspace | selected knob back to its default |
 | K | add or remove a keyframe of the selected knob |
+| W | the picture in 16:9, square, then 9:16 |
 | Cmd+Z / Cmd+Shift+Z | undo / redo |
 | Cmd+S | write the film file |
 | Home / End | jump to start / end, of the loop when there is one |
@@ -443,7 +470,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `optics/look.blood`, `optics/lut.blood`, `optics/bluenoise.blood` | optical parameters, petrol/emerald 3D LUT, void-and-cluster blue noise |
 | `gen/cells.blood`, `gen/fern.blood`, `gen/venation.blood` | Blood morphogenesis: hero mitosis cells, clothoid/L-system fern + trichomes, Runions Space Colonization + Murray's Law veins |
 | `shots/film.blood`, `shots/spec.blood`, `shots/compose.blood` | film, JSON spec, cuts, rack focus, pure frame composition |
-| `shots/tracks.blood`, `shots/trail.blood`, `shots/transfer.blood`, `shots/overlay.blood` | animated parameters, inputs of each step of a trail, particle transfer between shots, titles and scale bars |
+| `shots/tracks.blood`, `shots/trail.blood`, `shots/transfer.blood`, `shots/overlay.blood`, `shots/shape.blood` | animated parameters, inputs of each step of a trail, particle transfer between shots, titles and scale bars, tall and square pictures |
 | `graph/kinds.blood`, `graph/graph.blood` | node kinds, ports and types; the graph and its JSON |
 | `graph/check.blood`, `graph/film.blood`, `graph/edit.blood`, `graph/build.blood`, `graph/names.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations, whole pieces added to a shot, names of the nodes |
 | `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit |

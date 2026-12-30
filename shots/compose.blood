@@ -169,6 +169,11 @@ pub fn Film.seams(f: Film) -> Vec<str> {
         for p in [Param.Zoom, .PanX, .PanY, .Roll, .Focus] {
             if (p.get(a) - p.get(b)).abs() > 0.004 { jumps.push(" ${p.label()} ${pblood.stats.f2(p.get(a))} -> ${pblood.stats.f2(p.get(b))}") }
         }
+        for shape in [Shape.Square, .Tall] {
+            let c = f.shots[i - 1].reframe(shape)
+            let d = f.shots[i].reframe(shape)
+            if c != d { jumps.push(" ${shape.label()} framing ${pblood.stats.f2(c.zoom)} ${pblood.stats.f2(c.x)} ${pblood.stats.f2(c.y)} -> ${pblood.stats.f2(d.zoom)} ${pblood.stats.f2(d.x)} ${pblood.stats.f2(d.y)}") }
+        }
         if !jumps.is_empty() { out.push("shot $i continues shot ${i - 1} but its framing jumps at the cut:$jumps") }
         let other = f.shots[i].generator != f.shots[i - 1].generator || f.shots[i].seed != f.shots[i - 1].seed || f.shots[i].density != f.shots[i - 1].density
             || f.shots[i].scale != f.shots[i - 1].scale || f.shots[i].wobble != f.shots[i - 1].wobble || f.shots[i].flow != f.shots[i - 1].flow
@@ -179,7 +184,7 @@ pub fn Film.seams(f: Film) -> Vec<str> {
 
 /// Where the camera of `shot` is, `local` frames into it and `lived` seconds into its specimen.
 /// `heard`: the film frame whose sound it follows, if it follows any.
-priv fn Film.camera(f: Film, shot: u64, local: u64, lived: f64, heard: Option<u64>, a: Assets) -> pblood.contract.FrameU {
+priv fn Film.camera(f: Film, shape: Shape, shot: u64, local: u64, lived: f64, heard: Option<u64>, a: Assets) -> pblood.contract.FrameU {
     let t = local.to_f64() / f.fps.to_f64()
     let u = f.framing(shot, t)
     if heard is .Some(frame) {
@@ -187,6 +192,7 @@ priv fn Film.camera(f: Film, shot: u64, local: u64, lived: f64, heard: Option<u6
             if m.param is .Zoom | .PanX | .PanY | .Roll { m.param.set(mut u, m.param.get(u) + m.amount * a.sound.at(m.band, frame)) }
         }
     }
+    if shape != .Wide { f.shots[shot].reframe(shape).aim(mut u) }
     let seed = f.seed * 7919 + f.shots[shot].seed
     // a slow noise drift (pkg/noise wiggle, deterministic in t)
     u.cam_x += noise.Noise { seed }.wiggle(0.2, 0.012, 2, 0.5, lived)
@@ -249,7 +255,8 @@ fn Film.layer(f: Film, shot: u64, local: u64, before: u64, frame: u64, w: u64, h
         }
     }
     let heard: Option<u64> = if clean { .None } else { .Some(frame) }
-    let now = f.camera(shot, local, lived, heard, a)
+    let shape = Shape.of(u.width, u.height)
+    let now = f.camera(shape, shot, local, lived, heard, a)
     u.cam_x = now.cam_x
     u.cam_y = now.cam_y
     u.cam_zoom = now.cam_zoom
@@ -257,7 +264,7 @@ fn Film.layer(f: Film, shot: u64, local: u64, before: u64, frame: u64, w: u64, h
     let step = 1.0 / f.fps.to_f64()
     if local > 0 {
         let earlier: Option<u64> = if clean { .None } else { .Some(frame - std.num.min(frame, 1)) }
-        let c = f.camera(shot, local - 1, lived - step, earlier, a)
+        let c = f.camera(shape, shot, local - 1, lived - step, earlier, a)
         u.was_x = c.cam_x
         u.was_y = c.cam_y
         u.was_zoom = c.cam_zoom
@@ -265,7 +272,7 @@ fn Film.layer(f: Film, shot: u64, local: u64, before: u64, frame: u64, w: u64, h
     } else {
         // nothing comes before a cut: the camera is taken to arrive as it leaves
         let after: Option<u64> = if clean { .None } else { .Some(frame + 1) }
-        let c = f.camera(shot, 1, lived + step, after, a)
+        let c = f.camera(shape, shot, 1, lived + step, after, a)
         u.was_x = 2.0 * now.cam_x - c.cam_x
         u.was_y = 2.0 * now.cam_y - c.cam_y
         u.was_zoom = now.cam_zoom * now.cam_zoom / c.cam_zoom

@@ -6,19 +6,49 @@ namespace pblood.shots
 @derive(Eq)
 pub struct TextSpec { pub text: str, pub size: f32, pub weight: u32, pub tracking: f32 }
 
-/// Pixel size of a rasterised string.
+/// Pixel size of a rasterised string, `pad` being the empty edge around the letters and `kept` the part
+/// of its size it was left with to fit in the picture.
 @derive(Copy, Show)
-pub struct TextBox { pub w: f32 = 0.0, pub h: f32 = 0.0 }
+pub struct TextBox { pub w: f32 = 0.0, pub h: f32 = 0.0, pub pad: f32 = 0.0, pub kept: f32 = 1.0 }
 
 priv const MARGIN: f32 = 64.0
 
+/// Room under the caption and the scale bar of a tall picture, of its height: the apps such films are
+/// watched in write over the bottom of the picture.
+priv const TALL_FOOT: f32 = 0.18
+
+/// A picture narrower than those films are written for: their texts are made to fit in it. In the others
+/// they go exactly where the film puts them.
+priv fn narrow(w: f32, h: f32) -> bool { w < 1.7 * h }
+
+/// The widest a text can be, none when nothing bounds it.
+pub fn text_room(w: f32, h: f32) -> Option<f32> { if narrow(w, h) { .Some(w - 2.0 * MARGIN * h / 1080.0) } else { .None } }
+
+/// The round length under `n`: 1, 2 or 5 times a power of ten.
+fn shorter(n: u32) -> u32 {
+    let p: u32 = 1
+    while p * 10 < n { p *= 10 }
+    if p * 5 < n { p * 5 } else if p * 2 < n { p * 2 } else { p }
+}
+
+/// Length of the scale bar of `shot`, in micrometres: the film's, or a shorter one where it would not fit.
+pub fn Film.bar(f: Film, shot: u64, w: f32, h: f32) -> u32 {
+    let n = f.shots[shot].scale_bar
+    let .Some(room) = text_room(w, h) else { return n }
+    if n == 0 { return n }
+    let px = f.shots[shot].closest_zoom(Shape.of(w, h)) * h / f.um_per_unit
+    while n > 1 && n.to_f32() * px > room { n = shorter(n) }
+    n
+}
+
 /// Every string of the film in slot order: per shot, its titles, its caption, its scale label.
-pub fn Film.texts(f: Film) -> Vec<TextSpec> {
+pub fn Film.texts(f: Film, w: f32, h: f32) -> Vec<TextSpec> {
     let out: Vec<TextSpec> = []
-    for s in f.shots {
+    for i in 0..f.shots.len() {
+        let s = f.shots[i].clone()
         for t in s.titles { out.push(TextSpec { text: t.text.clone(), size: t.size, weight: if t.size >= 40.0 { 200 } else { 400 }, tracking: if t.size >= 40.0 { 0.10 } else { 0.16 } }) }
         if !s.caption.is_empty() { out.push(TextSpec { text: s.caption.clone(), size: 21.0, weight: 400, tracking: 0.14 }) }
-        if s.scale_bar > 0 { out.push(TextSpec { text: "${s.scale_bar} \u{b5}m", size: 21.0, weight: 400, tracking: 0.08 }) }
+        if s.scale_bar > 0 { out.push(TextSpec { text: "${f.bar(i, w, h)} \u{b5}m", size: 21.0, weight: 400, tracking: 0.08 }) }
     }
     out
 }
@@ -44,6 +74,8 @@ priv fn Shot.caption_shown(s: Shot, t: f64) -> f32 {
 /// Appends the graphics of `shot` at shot time `t`, faded by `alpha`.
 pub fn Film.overlays(f: Film, shot: u64, t: f64, alpha: f32, zoom: f32, w: f32, h: f32, boxes: [TextBox], mut out: Vec<pblood.contract.OverlayInst>) {
     let k = h / 1080.0
+    let edge = MARGIN * k
+    let foot = if h >= 1.6 * w { TALL_FOOT * h } else { edge }
     let slot = f.first_text(shot)
     let settle = motion.curve_window(timeline.sec(t), timeline.sec(0.3), timeline.sec(0.9), .CubicOut) * alpha
     for i in 0..f.shots[shot].titles.len() {
@@ -57,32 +89,90 @@ pub fn Film.overlays(f: Film, shot: u64, t: f64, alpha: f32, zoom: f32, w: f32, 
         let a = up * (1.0 - down) * alpha
         if a <= 0.002 { continue }
         let anchor = match f.shots[shot].titles[i].align { 0 => 0.0, 2 => 1.0, _ => 0.5 }
+        let x = f.shots[shot].titles[i].x * w - anchor * b.w
+        if narrow(w, h) { x = std.num.max(std.num.min(x, w - edge - b.w + b.pad), edge - b.pad) }
         out.push(pblood.contract.OverlayInst {
-            x: f.shots[shot].titles[i].x * w - anchor * b.w, y: f.shots[shot].titles[i].y * h - 0.5 * b.h, w: b.w, h: b.h,
+            x, y: f.shots[shot].titles[i].y * h - 0.5 * b.h, w: b.w, h: b.h,
             kind: 0, slot: tx.to_u32(), opacity: a,
             // the title racks into focus with the picture
             blur: 4.5 * (1.0 - up) + 3.0 * down,
         })
     }
     slot += f.shots[shot].titles.len()
+    let bar = f.bar(shot, w, h)
+    // how far up the scale bar moves when there is no room for it next to the caption
+    let above: f32 = 0.0
     if !f.shots[shot].caption.is_empty() && slot < boxes.len() {
         let b = boxes[slot]
+        let left = if narrow(w, h) { edge - b.pad } else { edge }
+        if narrow(w, h) && bar > 0 && slot + 1 < boxes.len() {
+            let widest = std.num.max(bar.to_f32() / f.um_per_unit * f.shots[shot].closest_zoom(Shape.of(w, h)) * h, boxes[slot + 1].w - boxes[slot + 1].pad)
+            if left + b.w - b.pad + 24.0 * k > w - edge - widest { above = b.h - b.pad + 14.0 * k }
+        }
         let shown = f.shots[shot].caption_shown(t) * alpha
-        if shown > 0.002 { out.push(pblood.contract.OverlayInst { x: MARGIN * k, y: h - MARGIN * k - b.h, w: b.w, h: b.h, kind: 0, slot: slot.to_u32(), opacity: 0.85 * shown, blur: 0.0 }) }
+        if shown > 0.002 { out.push(pblood.contract.OverlayInst { x: left, y: h - foot - b.h, w: b.w, h: b.h, kind: 0, slot: slot.to_u32(), opacity: 0.85 * shown, blur: 0.0 }) }
         slot += 1
     }
     if settle <= 0.002 { return }
     if f.shots[shot].scale_bar > 0 && slot < boxes.len() {
         let b = boxes[slot]
-        let len = f.shots[shot].scale_bar.to_f32() / f.um_per_unit * zoom * h
-        let x1 = w - MARGIN * k
-        let y = h - MARGIN * k - 4.0 * k
+        let len = bar.to_f32() / f.um_per_unit * zoom * h
+        let x1 = w - edge
+        let y = h - foot - 4.0 * k - above
         out.push(pblood.contract.OverlayInst { x: x1 - len * settle, y, w: len * settle, h: 3.0 * k, kind: 1, slot: 0, opacity: 0.9 * settle, blur: 0.0 })
         out.push(pblood.contract.OverlayInst { x: x1 - b.w, y: y - b.h - 6.0 * k, w: b.w, h: b.h, kind: 0, slot: slot.to_u32(), opacity: 0.85 * settle, blur: 0.0 })
     }
     if f.shots[shot].reticle {
-        let r = 0.30 * h
+        let r = std.num.min(0.30 * h, 0.42 * w)
         out.push(pblood.contract.OverlayInst { x: 0.5 * w - r, y: 0.5 * h - r, w: 2.0 * r, h: 2.0 * r, kind: 2, slot: 0, opacity: 0.45 * settle, blur: 0.0 })
         out.push(pblood.contract.OverlayInst { x: 0.5 * w - 0.055 * h, y: 0.5 * h - 0.055 * h, w: 0.11 * h, h: 0.11 * h, kind: 3, slot: 0, opacity: 0.6 * settle, blur: 0.0 })
     }
+}
+
+/// The letters of a text, or a bar: left, top, right, bottom.
+priv fn ink(o: pblood.contract.OverlayInst, boxes: [TextBox]) -> (f32, f32, f32, f32) {
+    let p = if o.kind == 0 { boxes[o.slot.to_u64()].pad } else { 0.0 }
+    (o.x + p, o.y + p, o.x + o.w - p, o.y + o.h - p)
+}
+
+priv fn note(mut out: Vec<str>, s: str) {
+    for x in out { if x == s { return } }
+    out.push(s.clone())
+}
+
+/// Letters smaller than this part of the picture's width are hard to read on a phone.
+priv const LEGIBLE: f32 = 0.018
+
+/// What is hard to read in a picture of `w` by `h`: texts over one another, out of the picture, or made
+/// much smaller to fit in it. One line each. `boxes`: the texts as rasterised for this size.
+pub fn Film.crowded(f: Film, boxes: [TextBox], w: f32, h: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let names = f.texts(w, h)
+    for i in 0..f.shots.len() {
+        for n in f.first_text(i)..f.first_text(i + 1) {
+            // the edge around the letters is half their size
+            if n < boxes.len() && boxes[n].kept < 1.0 && 2.0 * boxes[n].pad < LEGIBLE * w { out.push("shot $i: '${names[n].text}' is too long: at ${(boxes[n].kept * 100.0).round().to_i64()} % of its size to fit, it is hard to read") }
+        }
+        for q in 0..(f.shots[i].seconds * 4.0).ceil().to_u64() + 1 {
+            let t = q.to_f64() / 4.0
+            let u = f.framing(i, t)
+            f.shots[i].reframe(Shape.of(w, h)).aim(mut u)
+            let all: Vec<pblood.contract.OverlayInst> = []
+            f.overlays(i, t, 1.0, u.cam_zoom, w, h, boxes, mut all)
+            for a in 0..all.len() {
+                if all[a].kind > 1 { continue }
+                let (x0, y0, x1, y1) = ink(all[a], boxes)
+                let one = if all[a].kind == 1 { "the scale bar" } else { "'${names[all[a].slot.to_u64()].text}'" }
+                if x0 < 0.0 || y0 < 0.0 || x1 > w || y1 > h { note(mut out, "shot $i: $one runs out of the picture") }
+                for b in a + 1..all.len() {
+                    if all[b].kind > 1 { continue }
+                    let (p0, q0, p1, q1) = ink(all[b], boxes)
+                    if x0 >= p1 || p0 >= x1 || y0 >= q1 || q0 >= y1 { continue }
+                    let two = if all[b].kind == 1 { "the scale bar" } else { "'${names[all[b].slot.to_u64()].text}'" }
+                    note(mut out, "shot $i: $one and $two are over one another")
+                }
+            }
+        }
+    }
+    out
 }

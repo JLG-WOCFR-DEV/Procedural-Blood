@@ -63,9 +63,10 @@ priv fn guide() -> str {
     s.push("Every shot starts its specimens over at age 0. To stay on the same subject (another light, another framing), repeat its generator, seed and settings and set continues: true: the specimens go on from the age the previous shot left them at, and match on both sides of the transition. The camera starts afresh too: open on the framing the previous shot ends with (zoom_from = its zoom_to, focus_from = its focus_to, a pan_x track if it had panned); notes in the answers tell what jumps. During the transition the outgoing shot plays on past its end, so keyframes placed after its last second still count: use them to keep the two sides alike. Layers have the age of their shot, even one the previous shot did not have. start: 5 opens on a specimen already 5 s old.\n")
     s.push("Modes: ${words(modes)}.\n")
     s.push("Transitions: ${words(trans)}. A transition belongs to the incoming shot, starts on the cut and lasts at most as long as that shot; the first shot has none. dissolve: crossfade; depth: the incoming shot shows plane after plane, nearest first; noise: a membrane tears open onto it, first around (open_x, open_y) as far as open_pull says (picture heights from the centre; 0 leaves it to the seed, 1 opens one hole there); focus_whip: both go far out of focus around a hidden cut; transfer: the outgoing cells, seeds or veins fly to the places of the incoming ones as particles, everything else fades out then in (the frame is nearly empty half way).\n")
-    s.push("Keyframe params, with their value in phase mode: ${words(params)}. exposure is in stops, 0 being neutral (-3 is nearly black); focus is a depth, 0 (nearest) to 1; zoom 1 shows one frame height of specimen; roll and dic_angle are in radians.\n")
+    s.push("Keyframe params, with their value in phase mode: ${words(params)}. exposure is in stops, 0 being neutral (-3 is nearly black); focus is a depth, 0 (nearest) to 1; zoom 1 shows one frame height of specimen, whatever the shape of the picture; roll and dic_angle are in radians.\n")
     s.push("Eases: linear, smoothstep, quad_out, quad_in_out, cubic_in, cubic_out, cubic_in_out, expo_in, expo_out, expo_in_out, circ_in_out, bezier(x1, y1, x2, y2).\n")
     s.push("A shot and its defaults: ${std.json.encode(pblood.shots.ShotSpec {})}\n")
+    s.push("tall_* and square_* only act when the film comes out in that shape (shape in render_frame, contact_sheet and export_film): there, the zoom of the shot is multiplied by tall_zoom and its camera looks tall_x, tall_y specimen units further. Use them when the subject is cut off at the sides or off centre.\n")
     s.push("focus goes focus_from -> focus_to from rack_at on, over rack_for seconds. caption appears at caption_at over caption_fade seconds, and leaves the same way caption_hold seconds later (0: it stays). lut is the path of a .cube, scale_bar is in micrometres. The items of its lists, with their defaults: ")
     s.push("titles ${std.json.encode(pblood.shots.TitleSpec { text: "TITLE" })} (x and y are fractions of the picture, size is in pixels of a 1080-line picture, 8 to 400, hold is how long it stays); ")
     s.push("fields ${std.json.encode(pblood.shots.FieldSpec { kind: "radial" })} (kind: radial, linear, wave, noise; target: size, opacity, reveal); ")
@@ -132,12 +133,14 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             Arg { name: "seconds", kind: "number", note: "Film time; ignored if frame is given" },
             Arg { name: "width", kind: "integer", note: "Default 960" },
             Arg { name: "height", kind: "integer", note: "Default 540" },
+            Arg { name: "shape", kind: "string", note: "wide (16:9), square or tall (9:16): turns the size to that shape, as in export_film" },
             Arg { name: "view", kind: "string", note: "final (default), density, normal, depth, velocity or false_color" },
         ])?).with_annotations(look.clone()),
         mcp.Tool.new("contact_sheet", "Renders evenly spaced frames on one sheet, to judge the whole film at a glance.", schema([
             film_arg(),
             Arg { name: "count", kind: "integer", note: "Number of frames, 1 to 36, default 12" },
             Arg { name: "columns", kind: "integer", note: "1 to 6, default 4" },
+            Arg { name: "shape", kind: "string", note: "wide (default), square or tall, as in export_film" },
             Arg { name: "from", kind: "integer", note: "First frame of the span, default 0" },
             Arg { name: "to", kind: "integer", note: "Last frame of the span, default the end" },
         ])?).with_annotations(look.clone()),
@@ -151,6 +154,7 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             Arg { name: "format", kind: "string", note: "As in export_film, default h264" },
             Arg { name: "width", kind: "integer", note: "Default 1920" },
             Arg { name: "height", kind: "integer", note: "Default 1080" },
+            Arg { name: "shape", kind: "string", note: "As in export_film" },
             Arg { name: "from", kind: "integer", note: "First frame, default 0" },
             Arg { name: "to", kind: "integer", note: "Last frame, default the end" },
             Arg { name: "verify", kind: "boolean", note: "Count the verification too" },
@@ -169,6 +173,7 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             Arg { name: "frame", kind: "integer", note: "Global frame number; or use seconds" },
             Arg { name: "seconds", kind: "number", note: "Film time; ignored if frame is given" },
             Arg { name: "count", kind: "integer", note: "Number of pictures, 1 to ${pblood.through.MAX_COUNT}, default 12" },
+            Arg { name: "shape", kind: "string", note: "wide (default), square or tall, as in export_film" },
         ])?).with_annotations(look.clone()),
         mcp.Tool.new("verify", "Renders frames forwards then backwards at 640x360 and compares them bit for bit.", schema([
             film_arg(),
@@ -181,6 +186,7 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             Arg { name: "format", kind: "string", note: "h264 (default), hevc, prores, ffv1, png16 or exr" },
             Arg { name: "width", kind: "integer", note: "Default 1920" },
             Arg { name: "height", kind: "integer", note: "Default 1080" },
+            Arg { name: "shape", kind: "string", note: "wide (16:9), square, or tall (9:16) for phones: turns the size to that shape, 1080x1920 for tall. The picture shows less on the sides; tall_* and square_* of a shot frame it again. Texts are made to fit" },
             Arg { name: "from", kind: "integer", note: "First frame, default 0" },
             Arg { name: "to", kind: "integer", note: "Last frame, default the end" },
             Arg { name: "verify", kind: "boolean", note: "Also check that every frame renders again bit for bit; doubles the time" },
@@ -219,13 +225,13 @@ struct TransitionArgs { film: str, index: u64, kind: str, seconds: f64 = 1.0, ea
 struct KeysArgs { film: str, index: u64, param: str, keys: std.json.Value, layer: Option<u64> = .None }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
-struct FrameArgs { film: str, frame: Option<u64> = .None, seconds: f64 = 0.0, width: u64 = 960, height: u64 = 540, view: str = "final" }
+struct FrameArgs { film: str, shape: str = "", frame: Option<u64> = .None, seconds: f64 = 0.0, width: u64 = 960, height: u64 = 540, view: str = "final" }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
-struct FocusArgs { film: str, frame: Option<u64> = .None, seconds: f64 = 0.0, count: u64 = 12 }
+struct FocusArgs { film: str, shape: str = "wide", frame: Option<u64> = .None, seconds: f64 = 0.0, count: u64 = 12 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
-struct SheetArgs { film: str, count: u64 = 12, columns: u64 = 4, from: u64 = 0, to: Option<u64> = .None }
+struct SheetArgs { film: str, shape: str = "wide", count: u64 = 12, columns: u64 = 4, from: u64 = 0, to: Option<u64> = .None }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 struct VaryArgs { film: str, index: u64, count: u64 = 16, seed: u32 = 1, spread: f32 = 1.0, tags: Vec<str> = [], sort: str = "", like: Option<u64> = .None }
@@ -237,10 +243,10 @@ struct VerifyArgs { film: str, from: u64 = 0, to: Option<u64> = .None, step: u64
 struct PreviewArgs { film: str, from: u64 = 0, to: Option<u64> = .None }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
-struct EstimateArgs { film: str, format: str = "h264", width: u64 = 1920, height: u64 = 1080, from: u64 = 0, to: Option<u64> = .None, verify: bool = false }
+struct EstimateArgs { film: str, shape: str = "", format: str = "h264", width: u64 = 1920, height: u64 = 1080, from: u64 = 0, to: Option<u64> = .None, verify: bool = false }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
-struct ExportArgs { film: str, format: str = "h264", width: u64 = 1920, height: u64 = 1080, from: u64 = 0, to: Option<u64> = .None, verify: bool = false, wait_seconds: u64 = 45 }
+struct ExportArgs { film: str, shape: str = "", format: str = "h264", width: u64 = 1920, height: u64 = 1080, from: u64 = 0, to: Option<u64> = .None, verify: bool = false, wait_seconds: u64 = 45 }
 
 @derive(std.Json, Copy) @std.Json(deny_unknown_fields)
 struct StatusArgs { job: u64, wait_seconds: u64 = 45, cancel: bool = false }
@@ -447,6 +453,20 @@ priv fn view_named(s: str) -> pblood.contract.DebugView fails { Refused } {
     else { fail Refused { msg: "unknown view '$s' (final, density, normal, depth, velocity, false_color)" } }
 }
 
+/// `w` by `h` turned to the shape asked for, "" leaving it as it is.
+priv fn shaped(shape: str, w: u64, h: u64) -> (u64, u64) fails { Refused } {
+    if shape.is_empty() { return (w, h) }
+    let x = pblood.shots.Shape.parse(shape) ?? fail Refused { msg: "unknown shape '$shape' (wide, square, tall)" }
+    x.size(w, h)
+}
+
+/// What is hard to read at the size of `e`.
+priv fn text_notes(f: pblood.shots.Film, e: pblood.engine.Engine, r: pblood.assets.Prepared) -> str {
+    let s = ""
+    for n in f.crowded(r.assets.texts, e.width.to_f32(), e.height.to_f32()) { s.push("\nNote: $n") }
+    s
+}
+
 priv fn frame_asked(f: pblood.shots.Film, frame: Option<u64>, seconds: f64) -> u64 fails { Refused } {
     let n = frame ?? (std.num.max(seconds, 0.0) * f.fps.to_f64() + 0.5).to_u64()
     if n >= f.total_frames() { fail Refused { msg: "frame $n is past the end: the film has ${f.total_frames()} frames" } }
@@ -457,8 +477,9 @@ priv fn render_frame(mut s: State, a: FrameArgs) -> mcp.Tool.Result needs { pblo
     let f = load(a.film)?
     let view = view_named(a.view)?
     let frame = frame_asked(f, a.frame, a.seconds)?
-    let (e, p) = ready(mut s, f, a.width, a.height)?
-    shown(picture(e, f, p.assets, frame, view)?, describe(f, frame))?
+    let (w, h) = shaped(a.shape, a.width, a.height)?
+    let (e, p) = ready(mut s, f, w, h)?
+    shown(picture(e, f, p.assets, frame, view)?, "${describe(f, frame)}${text_notes(f, e, p)}")?
 }
 
 priv fn span(f: pblood.shots.Film, from: u64, to: Option<u64>) -> u64 fails { Refused } {
@@ -471,9 +492,10 @@ priv fn contact_sheet(mut s: State, a: SheetArgs, mut p: Progress) -> mcp.Tool.R
     let f = load(a.film)?
     let last = span(f, a.from, a.to)?
     if a.count == 0 || a.count > 36 || a.columns == 0 || a.columns > 6 { fail Refused { msg: "count must be 1 to 36 and columns 1 to 6" } }
-    let (e, r) = ready(mut s, f, PREVIEW_W, PREVIEW_H)?
+    let (w, h) = shaped(a.shape, PREVIEW_W, PREVIEW_H)?
+    let (e, r) = ready(mut s, f, w, h)?
     let count = std.num.min(a.count, last + 1 - a.from)
-    let sheet = pblood.sheet.Sheet.new(count, a.columns, PREVIEW_W / 2, PREVIEW_H / 2)
+    let sheet = pblood.sheet.Sheet.new(count, a.columns, w / 2, h / 2)
     let note = "Left to right, top to bottom:"
     for i in 0..count {
         // the middle of each of `count` equal parts of the span
@@ -482,6 +504,7 @@ priv fn contact_sheet(mut s: State, a: SheetArgs, mut p: Progress) -> mcp.Tool.R
         note.push("\n${i + 1}. ${describe(f, frame)}")
         p.tell(i + 1, count)?
     }
+    note.push(text_notes(f, e, r))
     shown(sheet.image(), note)?
 }
 
@@ -490,7 +513,8 @@ priv fn focus_sheet(mut s: State, a: FocusArgs, mut p: Progress) -> mcp.Tool.Res
     let f = load(a.film)?
     if a.count == 0 || a.count > pblood.through.MAX_COUNT { fail Refused { msg: "count must be 1 to ${pblood.through.MAX_COUNT}" } }
     let frame = frame_asked(f, a.frame, a.seconds)?
-    let (e, r) = ready(mut s, f, 960, 540)?
+    let (w, h) = shaped(a.shape, 960, 540)?
+    let (e, r) = ready(mut s, f, w, h)?
     let sweep = pblood.through.Sweep.new(e, f, r.assets, frame, a.count, if a.count > 16 { 6 } else { 4 })
     let note = ""
     for i in 0..a.count {
@@ -590,29 +614,31 @@ priv fn estimate(mut s: State, a: EstimateArgs) -> mcp.Tool.Result needs { pbloo
     let f = load(a.film)?
     let last = span(f, a.from, a.to)?
     let fmt = format_named(a.format)?
-    let (e, r) = ready(mut s, f, a.width, a.height)?
-    let o = pblood.export.Options { first: a.from, last, width: a.width, height: a.height, dir: "out/${plain_name(f)}_estimate", format: fmt, verify: a.verify }
+    let (w, h) = shaped(a.shape, a.width, a.height)?
+    let (e, r) = ready(mut s, f, w, h)?
+    let o = pblood.export.Options { first: a.from, last, width: w, height: h, dir: "out/${plain_name(f)}_estimate", format: fmt, verify: a.verify }
     let x = pblood.export.estimate(e, f, r.assets, o) catch {
         pblood.export.ExportError { msg } => fail Refused { msg },
         std.sys.IoError { kind, path } => fail Refused { msg: "cannot run the encoder ($kind $path)" },
         _ => fail Refused { msg: "cannot encode a frame" },
     }
-    mcp.Tool.Result.text("${last + 1 - a.from} frames of ${a.film} at ${a.width}x${a.height} in ${fmt.label()}: ${x.line()}. Measured with the machine as busy as it is now.")
+    mcp.Tool.Result.text("${last + 1 - a.from} frames of ${a.film} at ${w}x$h in ${fmt.label()}: ${x.line()}. Measured with the machine as busy as it is now.${text_notes(f, e, r)}")
 }
 
 priv fn export(mut s: State, a: ExportArgs, mut p: Progress) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, mcp.stdio.Error } {
     let f = load(a.film)?
     let last = span(f, a.from, a.to)?
     let fmt = format_named(a.format)?
-    if a.width < 16 || a.height < 16 || a.width > MAX_SIDE || a.height > MAX_SIDE || a.width % 2 == 1 || a.height % 2 == 1 { fail Refused { msg: "the size must be even, from 16 to $MAX_SIDE" } }
+    let (w, h) = shaped(a.shape, a.width, a.height)?
+    if w < 16 || h < 16 || w > MAX_SIDE || h > MAX_SIDE || w % 2 == 1 || h % 2 == 1 { fail Refused { msg: "the size must be even, from 16 to $MAX_SIDE" } }
     let name = plain_name(f)
-    let out = "out/${name}_${a.width}x${a.height}_${fmt.label()}${fmt.ext()}"
+    let out = "out/${name}_${w}x${h}_${fmt.label()}${fmt.ext()}"
     for j in s.jobs { if j.out == out && j.exit is .None { fail Refused { msg: "job ${j.id} is already writing $out: use export_status" } } }
     let id = s.jobs.len() + 1
     let log = "out/${name}_export_$id.log"
     std.sys.Fs.make_dir_all("out") catch { e => fail not_started(e) }
     let cmd = std.sys.command(std.sys.Process.self_path() catch { e => fail not_started(e) })
-    let size = "${a.width}x${a.height}"
+    let size = "${w}x$h"
     for x in ["render", "--progress", "--film", a.film.clone(), "--format", a.format.clone(), "--size", size, "--from", "${a.from}", "--to", "$last", "--out", out.clone()] { cmd.args.push(x.clone()) }
     if a.verify { cmd.args.push("--verify") }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone() }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }) catch { e => fail not_started(e) }

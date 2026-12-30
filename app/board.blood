@@ -204,7 +204,7 @@ priv fn costly(g: pblood.graph.Graph, i: u64, key: str) -> bool {
         },
         .Optics | .Merge => {
             // the trail is drawn through the camera of its shot
-            let moves = key is "plane" | "mode" | "roll" || key.starts_with("zoom_") || key.starts_with("pan_") || key.starts_with("focus_") || key.starts_with("rack_")
+            let moves = key is "plane" | "mode" | "roll" || key.starts_with("zoom_") || key.starts_with("pan_") || key.starts_with("tall_") || key.starts_with("square_") || key.starts_with("focus_") || key.starts_with("rack_")
             moves && leaves_trail(g, g.shots_of()[i])
         },
         _ => false,

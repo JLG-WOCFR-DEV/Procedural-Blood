@@ -2,6 +2,7 @@
 ///
 ///   pblood [view] [--film PATH] [--lut PATH] [--size WxH] [--frame N] [--fast] [--debug 0..5]
 ///                 [--compare A,B] [--shot N] [--seed S] [--spread 0..1]    two variations of a shot, as `vary` numbers them
+///                 [--shape wide|square|tall]    also for render, estimate, bench and focus: turns the size, whatever gave it
 ///                 [--replay PATH] [--headless]    test the studio: play an event script, without a window
 ///   pblood render [--film PATH] [--lut PATH] [--from A] [--to B] [--size WxH]
 ///                 [--format png16|exr|ffv1|prores|hevc|h264|draft] [--preset proxy|review|master]
@@ -68,6 +69,7 @@ pub struct Args {
     pub like: Option<u64> = .None
     pub answers: str = ""
     pub format: pblood.export.Format = .Png16
+    pub shape: Option<pblood.shots.Shape> = .None
     pub strict: bool = true
     pub verify: bool = false
     pub passes: bool = false
@@ -127,6 +129,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         for x in ["--count", "--tags", "--pick", "--sort", "--like"] { if f == x { varies = f.clone() } }
         for x in ["--shot", "--seed", "--spread"] { if f == x { draws = f.clone() } }
         if f == "--size" { parse_size(v, mut a)? }
+        else if f == "--shape" { a.shape = .Some(pblood.shots.Shape.parse(v) ?? fail Usage { msg: "unknown --shape '$v' (expected wide|square|tall)" }) }
         else if f == "--from" { a.first = num(v, f)? }
         else if f == "--to" { a.last = num(v, f)? }
         else if f == "--frames" { a.frames = num(v, f)? }
@@ -157,6 +160,12 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else if f == "--quit-after" { a.quit_after = num(v, f)? }
         else { fail Usage { msg: "unknown flag $f" } }
         i += 2
+    }
+    if a.shape is .Some(x) {
+        if !(a.cmd is "view" | "render" | "estimate" | "bench" | "focus") { fail Usage { msg: "--shape is for view, render, estimate, bench and focus" } }
+        let (w, h) = x.size(a.width, a.height)
+        a.width = w
+        a.height = h
     }
     if !a.shader.is_empty() && a.cmd != "bench" { fail Usage { msg: "--shader is for bench only" } }
     if a.bless && a.cmd != "golden" { fail Usage { msg: "--bless is for golden only" } }
@@ -280,6 +289,7 @@ priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Pr
     }
     let enc_label = if seq { "file encode" } else { "pipe write " }
     print_report("render(${a.format.label()})", rep, e, enc_label)
+    for n in film.crowded(ready.assets.texts, a.width.to_f32(), a.height.to_f32()) { say("  note: $n") }
     if seq {
         say("  wrote ${rep.frames} ${a.format.label()} frames to $out (${pblood.stats.mib(rep.bytes)} MiB) + manifest.json")
         if a.resume { say("  resumed: ${rep.kept} frames kept, ${rep.frames - rep.kept} rendered") }
@@ -305,6 +315,7 @@ priv fn cmd_estimate(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.
     let t0 = std.perf.now_ns()
     let x = pblood.export.estimate(e, film, ready.assets, o)?
     say("${film.name}, ${last + 1 - a.first} frames ${a.width}x${a.height} ${a.format.label()}: ${x.line()} (measured in ${pblood.stats.f2((std.perf.now_ns() - t0).to_f32() / 1000000000.0)} s, with the machine as busy as it is now)")
+    for n in film.crowded(ready.assets.texts, a.width.to_f32(), a.height.to_f32()) { say("note: $n") }
 }
 
 /// Everything a sequence's bytes depend on besides the frame number: the film with the LUT and
@@ -427,7 +438,8 @@ priv fn cmd_focus(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Std
     let film = load_film(a)?
     if a.frame >= film.total_frames() { fail pblood.export.ExportError { msg: "no frame ${a.frame}: the film has ${film.total_frames()}, numbered from 0" } }
     if !a.lut.is_empty() { film.use_lut(a.lut) }
-    let e = pblood.assets.open_engine(1280, 720, a.strict)?
+    let (w, h) = (a.shape ?? pblood.shots.Shape.Wide).size(1280, 720)
+    let e = pblood.assets.open_engine(w, h, a.strict)?
     defer e.close()
     let ready = pblood.assets.prepare(e, film)?
     let s = pblood.through.Sweep.new(e, film, ready.assets, a.frame, a.count, if a.count > 16 { 6 } else { 4 })

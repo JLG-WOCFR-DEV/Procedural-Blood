@@ -56,10 +56,10 @@ test "turning an animated knob keeps the other keys and their eases, and stops p
 
 test "only knobs that act are shown" {
     let s = studio()?
-    assert value(shot_knobs(s.film, 0, 0.0), "density") == .Some(0.5)
-    assert value(shot_knobs(s.film, 1, 0.0), "density") is .None
-    assert value(shot_knobs(s.film, 0, 0.0), "trans_seconds") is .None
-    assert value(shot_knobs(s.film, 1, 0.0), "trans_seconds") == .Some(1.0) && value(shot_knobs(s.film, 1, 0.0), "trans_soft") is .Some(_)
+    assert value(shot_knobs(s.film, 0, 0.0, .Wide), "density") == .Some(0.5)
+    assert value(shot_knobs(s.film, 1, 0.0, .Wide), "density") is .None
+    assert value(shot_knobs(s.film, 0, 0.0, .Wide), "trans_seconds") is .None
+    assert value(shot_knobs(s.film, 1, 0.0, .Wide), "trans_seconds") == .Some(1.0) && value(shot_knobs(s.film, 1, 0.0, .Wide), "trans_soft") is .Some(_)
     assert value(look_knobs(s.film, 0, 0.0), "dic_angle") is .None && value(look_knobs(s.film, 1, 0.5), "dic_angle") == .Some(0.4)
     assert value(look_knobs(s.film, 2, 0.0), "dark_gain") is .Some(_) && value(look_knobs(s.film, 2, 0.0), "absorb") is .None
 }

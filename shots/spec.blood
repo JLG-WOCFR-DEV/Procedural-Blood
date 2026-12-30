@@ -123,6 +123,13 @@ pub struct ShotSpec {
     pub pan_x: f32 = 0.0
     pub pan_y: f32 = 0.0
     pub roll: f32 = 0.0
+    /// For a tall and for a square picture: times the zoom, and how much further the camera looks.
+    pub tall_zoom: f32 = 1.0
+    pub tall_x: f32 = 0.0
+    pub tall_y: f32 = 0.0
+    pub square_zoom: f32 = 1.0
+    pub square_x: f32 = 0.0
+    pub square_y: f32 = 0.0
     pub density: f32 = 0.82
     pub scale: f32 = 1.0
     pub wobble: f32 = 1.0
@@ -312,6 +319,8 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     if !(ss.transition.open_pull >= 0.0 && ss.transition.open_pull <= 1.0) { fail SpecError { msg: "shot $i: open_pull must be in 0..1" } }
     if !(ss.caption_at >= 0.0 && ss.caption_hold >= 0.0 && ss.caption_fade >= 0.0) { fail SpecError { msg: "shot $i: caption_at, caption_hold and caption_fade are seconds, 0 or more" } }
 
+    for z in [ss.tall_zoom, ss.square_zoom] { if !(z >= 0.1 && z <= 10.0) { fail SpecError { msg: "shot $i: tall_zoom and square_zoom multiply the zoom, 0.1 to 10" } } }
+
     let tracks: Vec<Track> = []
     for tr in ss.tracks {
         let param = Param.parse(tr.param) ?? fail SpecError { msg: "shot $i: unknown track param '${tr.param}'" }
@@ -374,6 +383,7 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
         generator: gen, mode, seconds: ss.seconds, seed: ss.seed, start: ss.start, continues: ss.continues,
         focus_from: ss.focus_from, focus_to: ss.focus_to, rack_at: ss.rack_at, rack_for: ss.rack_for, rack_ease: parse_ease(ss.rack_ease)?,
         zoom_from: ss.zoom_from, zoom_to: ss.zoom_to, pan_x: ss.pan_x, pan_y: ss.pan_y, roll: ss.roll,
+        tall: Reframe { zoom: ss.tall_zoom, x: ss.tall_x, y: ss.tall_y }, square: Reframe { zoom: ss.square_zoom, x: ss.square_x, y: ss.square_y },
         density: ss.density, scale: ss.scale, wobble: ss.wobble, flow: ss.flow,
         transition: Transition { kind, seconds: ss.transition.seconds, ease: parse_ease(ss.transition.ease)?, soft: ss.transition.soft, open_x: ss.transition.open_x, open_y: ss.transition.open_y, open_pull: ss.transition.open_pull },
         tracks, audio: mods, fields, layers, speed, lut: ss.lut.clone(), titles, caption: ss.caption.clone(), caption_at: ss.caption_at, caption_hold: ss.caption_hold, caption_fade: ss.caption_fade,
@@ -389,7 +399,7 @@ pub fn decode_film(json: str) -> Film fails { SpecError } {
     for i in 0..sp.shots.len() { shots.push(parse_shot(sp.shots[i], i)?) }
     let film = Film { name: sp.name, fps: sp.fps, seed: sp.seed, lut: sp.lut, audio: sp.audio, um_per_unit: std.num.max(sp.um_per_unit, 0.001), shots }
     if film.luts().len() > pblood.contract.MAX_LUTS { fail SpecError { msg: "at most ${pblood.contract.MAX_LUTS} different LUTs per film" } }
-    if film.texts().len() > pblood.contract.MAX_TEXTS { fail SpecError { msg: "at most ${pblood.contract.MAX_TEXTS} titles, captions and scale bars per film" } }
+    if film.texts(1920.0, 1080.0).len() > pblood.contract.MAX_TEXTS { fail SpecError { msg: "at most ${pblood.contract.MAX_TEXTS} titles, captions and scale bars per film" } }
     film
 }
 
@@ -423,6 +433,7 @@ pub fn encode_film(f: Film) -> str {
             generator: s.generator.label(), mode: s.mode.label(), seconds: s.seconds, seed: s.seed, start: s.start, continues: s.continues,
             focus_from: s.focus_from, focus_to: s.focus_to, rack_at: s.rack_at, rack_for: s.rack_for, rack_ease: ease_label(s.rack_ease),
             zoom_from: s.zoom_from, zoom_to: s.zoom_to, pan_x: s.pan_x, pan_y: s.pan_y, roll: s.roll,
+            tall_zoom: s.tall.zoom, tall_x: s.tall.x, tall_y: s.tall.y, square_zoom: s.square.zoom, square_x: s.square.x, square_y: s.square.y,
             density: s.density, scale: s.scale, wobble: s.wobble, flow: s.flow,
             transition: TransitionSpec { kind: s.transition.kind.label(), seconds: s.transition.seconds, ease: ease_label(s.transition.ease), soft: s.transition.soft, open_x: s.transition.open_x, open_y: s.transition.open_y, open_pull: s.transition.open_pull },
             tracks, audio, fields: field_specs(s.fields), layers, speed, lut: s.lut.clone(), titles, caption: s.caption.clone(), caption_at: s.caption_at, caption_hold: s.caption_hold, caption_fade: s.caption_fade, scale_bar: s.scale_bar, reticle: s.reticle, trail: trail_spec(s.trail),

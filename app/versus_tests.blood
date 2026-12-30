@@ -99,3 +99,25 @@ test "the export command holds the file, the loop, and what it would miss" {
     update(mut s, Msg.CopyExport, 0)
     assert s.copy_note.contains("unsaved edits")
 }
+
+priv fn line_at(s: State, w: u64, h: u64) -> str {
+    let x = s.clone()
+    x.width = w
+    x.height = h
+    x.export_line()
+}
+
+/// How many dials the shot tab has for tall pictures, plus ten for each of the square ones.
+priv fn own_dials(s: State, shape: pblood.shots.Shape) -> u64 {
+    let n: u64 = 0
+    for k in shot_knobs(s.film, 0, 0.0, shape) { if k.label.starts_with("tall_") { n += 1 } else if k.label.starts_with("square_") { n += 10 } }
+    n
+}
+
+test "the export command keeps the shape of the picture, and each shape has its dials" {
+    let film = pblood.shots.specimen_01()
+    let s = open_state(film, pblood.shots.encode_film(film))
+    assert !line_at(s, 1920, 1080).contains("--s") && !line_at(s, 1280, 720).contains("--s")
+    assert line_at(s, 1080, 1920).ends_with("--shape tall") && line_at(s, 1080, 1080).ends_with("--shape square") && line_at(s, 1080, 1350).ends_with("--size 1080x1350")
+    assert own_dials(s, .Wide) == 0 && own_dials(s, .Tall) == 3 && own_dials(s, .Square) == 30
+}

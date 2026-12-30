@@ -1,0 +1,91 @@
+namespace pblood.shots
+
+test "a size turns to a shape and keeps its short side" {
+    assert Shape.Tall.size(1920, 1080) == (1080, 1920) && Shape.Square.size(1920, 1080) == (1080, 1080)
+    assert Shape.Tall.size(3840, 2160) == (2160, 3840) && Shape.Wide.size(1080, 1920) == (1920, 1080)
+    assert Shape.Wide.size(1280, 720) == (1280, 720) && Shape.Tall.size(1080, 1350) == (1080, 1350)
+    for s in Shape.all() {
+        let (w, h) = s.size(854, 480)
+        assert Shape.of(w.to_f32(), h.to_f32()) == s && w % 2 == 0 && h % 2 == 0 && Shape.parse(s.label()) == .Some(s)
+    }
+}
+
+priv const FILM: str = "{ \"shots\": [
+  { \"seconds\": 2.0, \"seed\": 3, \"zoom_to\": 1.4, \"pan_x\": 0.1, \"tall_zoom\": 1.5, \"tall_x\": 0.2, \"tall_y\": -0.1, \"square_x\": -0.3 },
+  { \"seconds\": 2.0, \"seed\": 4, \"transition\": { \"kind\": \"dissolve\", \"seconds\": 0.5 }, \"layers\": [{ \"generator\": \"fern\" }] }] }"
+
+test "each shape has its own framing, and the wide one ignores them" {
+    let f = decode_film(FILM)?
+    let bare = decode_film(FILM.replace("\"tall_zoom\": 1.5, \"tall_x\": 0.2, \"tall_y\": -0.1, \"square_x\": -0.3", "\"roll\": 0.0"))?
+    // in the shot, then in the transition where it plays on
+    for n in [0u64, 50, 125] {
+        let wide = compose(f, Assets {}, n, 1920, 1080, Overrides {}).u
+        let as_before = compose(bare, Assets {}, n, 1920, 1080, Overrides {}).u
+        assert wide.cam_x == as_before.cam_x && wide.cam_y == as_before.cam_y && wide.cam_zoom == as_before.cam_zoom && wide.was_x == as_before.was_x && wide.was_zoom == as_before.was_zoom
+        let tall = compose(f, Assets {}, n, 1080, 1920, Overrides {}).u
+        assert (tall.cam_zoom - 1.5 * wide.cam_zoom).abs() < 0.0001 && (tall.cam_x - wide.cam_x - 0.2).abs() < 0.0001 && (tall.cam_y - wide.cam_y + 0.1).abs() < 0.0001
+        // the frame before was seen the same way, or the motion blur would smear the picture
+        assert (tall.was_zoom - 1.5 * wide.was_zoom).abs() < 0.0001 && (tall.was_x - wide.was_x - 0.2).abs() < 0.0001
+        let square = compose(f, Assets {}, n, 1080, 1080, Overrides {}).u
+        assert square.cam_zoom == wide.cam_zoom && (square.cam_x - wide.cam_x + 0.3).abs() < 0.0001
+    }
+    assert encode_film(decode_film(encode_film(f))?) == encode_film(f)
+}
+
+test "a shot that goes on with another framing in a shape is told" {
+    let f = decode_film("{ \"shots\": [{ \"zoom_to\": 1.0, \"focus_to\": 0.8, \"tall_zoom\": 1.5 }, { \"continues\": true, \"zoom_to\": 1.0 }] }")?
+    let s = f.seams()
+    assert s.len() == 1 && s[0].contains("tall framing 1.50 0.00 0.00 -> 1.00") && !s[0].contains("square")
+}
+
+priv fn key(f: Film, w: u64, h: u64) -> (u32, u32) {
+    let t = compose(f, Assets {}, 60, w, h, Overrides {}).trails[0]
+    (t.key_lo, t.key_hi)
+}
+
+test "turning the framing of another shape keeps the trails" {
+    let trailed = FILM.replace("\"seconds\": 2.0, \"seed\": 3", "\"generator\": \"vogel\", \"seed\": 3, \"trail\": { \"seconds\": 0.5 }, \"seconds\": 2.0")
+    let a = decode_film(trailed)?
+    let b = decode_film(trailed.replace("\"tall_x\": 0.2", "\"tall_x\": 0.25"))?
+    assert key(a, 1920, 1080) == key(b, 1920, 1080) && key(a, 1080, 1080) == key(b, 1080, 1080) && key(a, 1080, 1920) != key(b, 1080, 1920)
+}
+
+priv const TEXTS: str = "{ \"um_per_unit\": 120, \"shots\": [{ \"seconds\": 3.0, \"zoom_to\": 1.5, \"caption\": \"CAPTION\", \"scale_bar\": 100, \"reticle\": true,
+  \"titles\": [{ \"text\": \"RIGHT\", \"x\": 0.95, \"at\": 0.0 }, { \"text\": \"LEFT\", \"x\": 0.05, \"at\": 0.0 }] }] }"
+
+test "in a narrow picture texts stay inside, clear of one another" {
+    let f = decode_film(TEXTS)?
+    for (w, h) in [(1080.0f32, 1920.0f32), (1080.0, 1080.0), (1080.0, 1350.0), (2160.0, 3840.0)] {
+        let k = h / 1080.0
+        // as wide as `upload_texts` lets them be, letters to letters
+        let full = (text_room(w, h) ?? 0.0) + 40.0 * k
+        let boxes = [TextBox { w: 300.0 * k, h: 90.0 * k, pad: 20.0 * k }, TextBox { w: 300.0 * k, h: 90.0 * k, pad: 20.0 * k }, TextBox { w: full, h: 60.0 * k, pad: 20.0 * k }, TextBox { w: 110.0 * k, h: 60.0 * k, pad: 10.0 * k }]
+        for t in [0.5f64, 1.5, 2.9] {
+            let u = f.framing(0, t)
+            let out: Vec<pblood.contract.OverlayInst> = []
+            f.overlays(0, t, 1.0, u.cam_zoom, w, h, boxes, mut out)
+            assert out.len() == 7
+            for o in out { let p = if o.kind == 0 { boxes[o.slot.to_u64()].pad } else { 0.0 }; assert o.x + p >= 0.0 && o.x + o.w - p <= w && o.y >= 0.0 && o.y + o.h - p <= h }
+        }
+        // the two titles are pushed towards each other: only that is told
+        let bad = f.crowded(boxes, w, h)
+        assert bad.len() == 0 || (bad.len() == 1 && bad[0].contains("'RIGHT' and 'LEFT'"))
+    }
+}
+
+test "the scale bar gets shorter and says so, but never in a wide picture" {
+    let f = decode_film(TEXTS)?
+    assert f.bar(0, 1920.0, 1080.0) == 100 && f.bar(0, 3840.0, 1600.0) == 100
+    // 100 um at zoom 1.5 are 1.25 picture heights
+    assert f.bar(0, 1080.0, 1920.0) == 20 && f.bar(0, 1080.0, 1080.0) == 50
+    assert f.texts(1080.0, 1920.0)[3].text == "20 \u{b5}m" && f.texts(1920.0, 1080.0)[3].text == "100 \u{b5}m"
+    assert shorter(100) == 50 && shorter(50) == 20 && shorter(20) == 10 && shorter(3) == 2 && shorter(1) == 1
+}
+
+test "what cannot be read is told" {
+    let f = decode_film(TEXTS)?
+    let boxes = [TextBox { w: 300.0, h: 90.0, pad: 14.0, kept: 0.4 }, TextBox { w: 300.0, h: 90.0, pad: 20.0 }, TextBox { w: 200.0, h: 60.0, pad: 10.0 }, TextBox { w: 110.0, h: 60.0, pad: 10.0 }]
+    let bad = f.crowded(boxes, 1920.0, 1080.0)
+    // in a wide picture nothing is moved: the film is told instead
+    assert bad.len() == 3 && bad[0].contains("'RIGHT' is too long: at 40 %") && bad[1].contains("'RIGHT' runs out") && bad[2].contains("'LEFT' runs out")
+}

@@ -42,7 +42,7 @@ priv fn Film.first_frame(f: Film, shot: u64) -> u64 {
 
 /// Everything a trail of `shot` depends on, and nothing else: turning a knob of the optics or of a
 /// title keeps it.
-priv fn Film.trail_key(f: Film, of: TrailOf, t: Trail, a: Assets, ov: Overrides) -> u64 {
+priv fn Film.trail_key(f: Film, shape: Shape, of: TrailOf, t: Trail, a: Assets, ov: Overrides) -> u64 {
     let TrailOf { shot, on } = of
     let from = t.of ?? on
     let s = f.shots[shot].clone()
@@ -54,6 +54,8 @@ priv fn Film.trail_key(f: Film, of: TrailOf, t: Trail, a: Assets, ov: Overrides)
     s.caption = ""
     s.scale_bar = 0
     s.reticle = false
+    if shape != .Tall { s.tall = Reframe {} }
+    if shape != .Square { s.square = Reframe {} }
     s.lut = ""
     s.mode = ov.mode ?? s.mode
     s.generator = ov.generator ?? s.generator
@@ -117,7 +119,7 @@ priv fn Film.leave_trail(f: Film, of: TrailOf, t: Trail, local: u64, a: Assets, 
     let TrailOf { shot, on } = of
     // the viewer can bring a simulation there
     if (on == 0 || t.of == .Some(0)) && (ov.generator ?? f.shots[shot].generator).simulated() { return }
-    let key = f.trail_key(of, t, a, ov)
+    let key = f.trail_key(Shape.of(x.u.width, x.u.height), of, t, a, ov)
     let u = if on > 0 { x.layers[layers + on - 3] } else if own == 0 { x.u } else { x.ub }
     x.trail_of.push(of)
     x.trails.push(moved(u, f.fps, pblood.contract.TrailU {

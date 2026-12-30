@@ -408,10 +408,15 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
 
 ### Adapter le film à sa diffusion
 
-- [ ] **Formats vertical et carré.** `--size 1080x1920` est accepté, mais les textes suivent la seule hauteur de l’image : d’après
-  le calcul, pas encore d’après un rendu, le titre de [`launch_01`](films/launch_01.json) déborderait. Borner les textes à la largeur
-  et permettre un cadrage par format. Vérifier en 9:16 et en 1:1 que titres, légendes et barre d’échelle tiennent dans l’image
-  sans se chevaucher, et que les images en 16:9 restent identiques bit à bit.
+- [x] **Formats vertical et carré.** `--shape tall` ou `square` tourne la taille d'un préréglage ; dans le studio, `W` ou les boutons à côté du titre
+  passent de 16:9 à 1:1 et 9:16. Les textes sont écrits plus petit et ramenés dans l'image s'il le faut, la barre d'échelle monte au-dessus de la légende
+  quand elles ne tiennent pas côte à côte, et raccourcit si elle dépasse. En 9:16, le bas (18 %) reste libre pour les applications. Un plan se
+  recadre pour un seul format avec `tall_zoom`, `tall_x`, `tall_y` et `square_*`. Ce qui reste illisible est signalé à l'export.
+  - **Défaut corrigé** : la grille des simulations suivait la forme de l'image, et un autre organisme poussait en vertical. Contre le milieu de l'image large, sur
+    [`physarum_01`](films/physarum_01.json) : 6,1 dB avant, 40,5 dB après (le grain et la frange de couleur diffèrent).
+  - **Vérifié** : les 85 images de référence en 16:9 sont identiques bit à bit. Dans les dix films et la référence, en 9:16, 1:1 et 4:5, aucun texte ne sort ni
+    n'en recouvre un autre, contrôlés tous les quarts de seconde. Une image prise dans le studio après un changement de format est celle de l'export, traînées et variantes comprises.
+  - **Limites** : les textes n'ont pas de place propre à un format ; deux titres côte à côte peuvent se toucher en 9:16, c'est alors signalé.
 - [ ] **Une musique propre à chaque film.** La bande-son `synth` garde le même tempo (100 bpm), la même nappe (55 Hz) et des notes
   indépendantes de la graine. Rendre réglables tempo, tonalité et graine, puis aimanter les coupes sur les temps dans le studio.
   Vérifier que, sans ces réglages, le son des films existants ne change pas d’un échantillon, et qu’une coupe aimantée tombe à

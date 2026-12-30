@@ -414,9 +414,10 @@ static bool ensure_sim_targets(PbEngine *e, int slot) {
     MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     if (!e->sim_w) {
         // The grid follows the picture's shape, never its size: a 720p proxy and a 4K master must
-        // grow the same flow
+        // grow the same flow. A picture narrower than 16:9 looks at the middle of the 16:9 one: the
+        // specimen is the same in every shape
         uint32_t sh = PB_SIM_HEIGHT;
-        uint32_t sw = (uint32_t)lround((double)sh * e->width / e->height / 2.0) * 2u;
+        uint32_t sw = MAX((uint32_t)lround((double)sh * e->width / e->height / 2.0), sh * 8u / 9u) * 2u;
         sw = MAX(2u, MIN(sw, 4096u));
         e->sim_w = sw;
         e->sim_h = sh;

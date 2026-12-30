@@ -70,6 +70,9 @@ pub enum Msg {
     Reload
     Snap
     Hud
+    /// The picture in another shape: number `i` of them, or the next one.
+    Reshape { i: u64 }
+    NextShape
     Quit
     Tick
     Tab { i: u32 }
@@ -162,6 +165,8 @@ pub struct State {
     pub dirty: bool = true
     pub snap: bool = false
     pub want_reload: bool = false
+    /// The shape the picture should take, once the engine is changed for it.
+    pub want_shape: Option<pblood.shots.Shape> = .None
     pub quit: bool = false
     /// The picture shows a trail that skipped its beginning: the whole one is on its way.
     pub rough: bool = false
@@ -299,11 +304,14 @@ priv fn refused(mut s: State, target: Target) -> bool {
     true
 }
 
+/// The shape of the picture on screen.
+fn shape_of(s: State) -> pblood.shots.Shape { if s.height == 0 { .Wide } else { pblood.shots.Shape.of(s.width.to_f32(), s.height.to_f32()) } }
+
 /// The knobs of the open tab, for the shot under the playhead.
 priv fn shown_knobs(s: State) -> Vec<Knob> {
     let c = s.film.cursor(s.frame)
-    if s.tab == 0 { shot_knobs(s.film, c.shot, c.local_t) } else if s.tab == 1 { look_knobs(s.film, c.shot, c.local_t) }
-    else if s.tab == BOARD_TAB { if s.board.picked() is .Some(i) { node_knobs(s.board.net, i, c.local_t, s.fps) } else { [] } }
+    if s.tab == 0 { shot_knobs(s.film, c.shot, c.local_t, shape_of(s)) } else if s.tab == 1 { look_knobs(s.film, c.shot, c.local_t) }
+    else if s.tab == BOARD_TAB { if s.board.picked() is .Some(i) { node_knobs(s.board.net, i, c.local_t, s.fps, shape_of(s)) } else { [] } }
     else { [] }
 }
 
@@ -429,6 +437,8 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.CutOut => { if on_board(s) { cut_out(mut s, now) } },
         Msg.Sweep => { sweep(mut s, now) },
         Msg.DropDraft => { show_net(mut s); s.status = "back to the film" },
+        Msg.Reshape { i } => { s.want_shape = .Some(pblood.shots.Shape.all()[std.num.min(i, 2)]) },
+        Msg.NextShape => { s.want_shape = .Some(match shape_of(s) { .Wide => .Square, .Square => .Tall, .Tall => .Wide }) },
         Msg.Alone => { alone(mut s) },
         Msg.LeaveOut => { leave_out(mut s) },
         Msg.ShowAll => { show_all(mut s) },
@@ -482,6 +492,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char('f'), none, Msg.FocusAuto)
     v.key(.Char('r'), none, Msg.Reload)
     v.key(.Char('h'), none, Msg.Hud)
+    v.key(.Char('w'), none, Msg.NextShape)
     v.key(.Char('s'), none, Msg.Snap)
     let cmd = ui.Mods { cmd: true }
     v.key(.Char('s'), cmd, Msg.Save)
@@ -548,7 +559,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if s.hud {
             v.col("hud", ui.Box { gap: 7.0, w: .Fixed { pt: PANEL_W } }) { mut v =>
-                line(mut v, "title", "${s.film_name}${if s.doc.dirty() { "  (edited)" } else { "" }}", head)
+                v.row("head", ui.Box { gap: 5.0, w: .Fixed { pt: PANEL_W }, align: .Center }) { mut v =>
+                    v.col("name", ui.Box { w: .Fixed { pt: PANEL_W - SHAPES_W - 5.0 } }) { mut v => line(mut v, "title", "${s.film_name}${if s.doc.dirty() { "  (edited)" } else { "" }}", head) }
+                    ui.kit.segments(mut v, "shapes", [pblood.shots.Shape.Wide.ratio(), pblood.shots.Shape.Square.ratio(), pblood.shots.Shape.Tall.ratio()], match shape_of(s) { .Wide => 0, .Square => 1, .Tall => 2 }, SHAPES_W, .Dark, { i => Msg.Reshape { i } })
+                }
                 line(mut v, "tc", "${clock.timecode()}   frame ${s.frame} / ${s.total - 1}   ${pblood.stats.f2(t.to_f32())} s", mono)
                 histogram(s, mut v)
                 v.row("btns", ui.Box { gap: 5.0 }) { mut v =>
@@ -590,6 +604,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     line(mut v, "mem", "rss ${pblood.stats.mib(s.rss)} MiB  gpu ${pblood.stats.mib(s.gpu_mem)} MiB", mono)
                     line(mut v, "keys", "space play   arrows step   [ ] focus   0..4 mode   v view", dim)
                     line(mut v, "keys2", "i o loop from, to   l loop the cut   p copy export   r reload", dim)
+                    line(mut v, "keys3", "w wide, square, tall", dim)
                 }
                 if s.mode_ov != 0 || s.gen_ov != 0 || s.focus_ov >= 0.0 { line(mut v, "ov", "preview only: 0, g and f go back to the film", mono) }
                 line(mut v, "status", s.status.clone(), dim)
@@ -861,6 +876,27 @@ priv fn open_film(e: pblood.engine.Engine, film_path: str, lut_path: str) -> (pb
     (film, ready, text)
 }
 
+/// The film of `e` made ready on a new engine of another size.
+priv fn reshape(e: pblood.engine.Engine, w: u64, h: u64, film: pblood.shots.Film, ready: pblood.assets.Prepared) -> (pblood.engine.Engine, pblood.assets.Prepared) needs { pblood.engine.Native, std.sys.Fs } fails { OpenError } {
+    let n = pblood.assets.open_engine(w, h, e.strict) catch {
+        pblood.engine.EngineError { msg } => fail OpenError { msg },
+        color.CurveError { .. } => fail OpenError { msg: "built-in LUT" },
+    }
+    n.set_output(.Display)
+    let own = pblood.assets.mirror(n, film, ready) catch {
+        pblood.engine.EngineError { msg } => { n.close(); fail OpenError { msg } },
+        _ => { n.close(); fail OpenError { msg: "cannot read the LUTs" } },
+    }
+    (n, own)
+}
+
+/// The size of the picture, and what is hard to read in it.
+priv fn shape_note(film: pblood.shots.Film, ready: pblood.assets.Prepared, w: u64, h: u64) -> str {
+    let bad = film.crowded(ready.assets.texts, w.to_f32(), h.to_f32())
+    if bad.len() == 0 { return "${w}x$h" }
+    "${w}x$h: ${bad[0]}${if bad.len() > 1 { " (and ${bad.len() - 1} more)" } else { "" }}"
+}
+
 /// Modification stamps of every file the film reads besides its own JSON.
 priv fn asset_stamps(film: pblood.shots.Film) -> Vec<FileStamp> needs { std.sys.Fs } {
     let out: Vec<FileStamp> = []
@@ -992,6 +1028,35 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
             film = was.film.clone()
             ready = was.ready.clone()
             face = s.shown
+        }
+        if s.want_shape is .Some(k) {
+            s.want_shape = .None
+            let (w, h) = k.size(o.width, o.height)
+            if w != e.width || h != e.height {
+                // the hidden variation gets its own again from `seat`
+                for b in beside { b.e.close() }
+                beside = []
+                let next = try reshape(e, w, h, film, ready)
+                match move next {
+                    .Err(OpenError { msg }) => { s.status = "cannot change the shape: $msg" },
+                    .Ok((ne, np)) => {
+                        e.close()
+                        e = ne
+                        ready = np
+                        if own_shader { reload_shader(e, mut s) }
+                        s.width = w
+                        s.height = h
+                        s.status = shape_note(film, ready, w, h)
+                        s.dirty = true
+                        s.rough = false
+                        s.ahead = false
+                        sims_of = 0
+                        pinned = false
+                        if s.playing { start_play(mut s, now) }
+                    },
+                }
+                r.invalidate(ui.app.MAIN)
+            }
         }
         if s.want_save { s.want_save = false; st_film = save(o.film, st_film, mut s); r.invalidate(ui.app.MAIN) }
         if s.want_reload {

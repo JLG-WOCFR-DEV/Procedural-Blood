@@ -9,6 +9,7 @@ pub enum Field {
     Seconds, Seed, Density, Scale, Wobble, Flow
     FocusFrom, FocusTo, RackAt, RackFor
     ZoomFrom, ZoomTo, PanX, PanY, Roll
+    TallZoom, TallX, TallY, SquareZoom, SquareX, SquareY
     TransSeconds, TransSoft
 }
 
@@ -17,6 +18,8 @@ pub fn Field.label(f: Field) -> str {
         .Seconds => "seconds", .Seed => "seed", .Density => "density", .Scale => "scale", .Wobble => "wobble", .Flow => "flow",
         .FocusFrom => "focus_from", .FocusTo => "focus_to", .RackAt => "rack_at", .RackFor => "rack_for",
         .ZoomFrom => "zoom_from", .ZoomTo => "zoom_to", .PanX => "pan_x", .PanY => "pan_y", .Roll => "roll",
+        .TallZoom => "tall_zoom", .TallX => "tall_x", .TallY => "tall_y",
+        .SquareZoom => "square_zoom", .SquareX => "square_x", .SquareY => "square_y",
         .TransSeconds => "seconds", .TransSoft => "soft",
     }
 }
@@ -63,7 +66,8 @@ priv fn field_range(f: Field, s: pblood.shots.Shot) -> Range {
         .FocusFrom | .FocusTo => Range { lo: 0.0, hi: 1.0, step: 0.01 },
         .RackAt => Range { lo: 0.0, hi: secs, step: 0.05 },
         .RackFor => Range { lo: 0.05, hi: std.num.max(secs, 0.1), step: 0.05 },
-        .ZoomFrom | .ZoomTo => Range { lo: 0.5, hi: 3.0, step: 0.01 },
+        .TallX | .TallY | .SquareX | .SquareY => Range { lo: -1.0, hi: 1.0, step: 0.005 },
+        .ZoomFrom | .ZoomTo | .TallZoom | .SquareZoom => Range { lo: 0.5, hi: 3.0, step: 0.01 },
         .PanX | .PanY => Range { lo: -0.5, hi: 0.5, step: 0.005 },
         .Roll => Range { lo: -1.0, hi: 1.0, step: 0.01 },
         .TransSeconds => Range { lo: 0.1, hi: std.num.max(secs, 0.2), step: 0.05 },
@@ -135,14 +139,16 @@ priv fn plain_knob(s: pblood.shots.Shot, f: Field, over: Option<pblood.shots.Par
         .Density => s.density, .Scale => s.scale, .Wobble => s.wobble, .Flow => s.flow,
         .FocusFrom => s.focus_from, .FocusTo => s.focus_to, .RackAt => s.rack_at.to_f32(), .RackFor => s.rack_for.to_f32(),
         .ZoomFrom => s.zoom_from, .ZoomTo => s.zoom_to, .PanX => s.pan_x, .PanY => s.pan_y, .Roll => s.roll,
+        .TallZoom => s.tall.zoom, .TallX => s.tall.x, .TallY => s.tall.y,
+        .SquareZoom => s.square.zoom, .SquareX => s.square.x, .SquareY => s.square.y,
         .TransSeconds => s.transition.seconds.to_f32(), .TransSoft => s.transition.soft,
     }
     let label = match f { .TransSeconds => "trans_seconds", .TransSoft => "trans_soft", _ => f.label() }
     Knob { target: Target.Plain { f }, label, value, range: field_range(f, s) }
 }
 
-/// The knobs of the `Shot` tab at `t` seconds into shot `i`.
-pub fn shot_knobs(film: pblood.shots.Film, i: u64, t: f64) -> Vec<Knob> {
+/// The knobs of the `Shot` tab at `t` seconds into shot `i`, for a picture of this shape.
+pub fn shot_knobs(film: pblood.shots.Film, i: u64, t: f64, shape: pblood.shots.Shape) -> Vec<Knob> {
     let fps = film.fps
     let s = film.shots[i]
     let out: Vec<Knob> = [
@@ -161,6 +167,8 @@ pub fn shot_knobs(film: pblood.shots.Film, i: u64, t: f64) -> Vec<Knob> {
     out.push(plain_knob(s, .PanX, .Some(.PanX), t, fps))
     out.push(plain_knob(s, .PanY, .Some(.PanY), t, fps))
     out.push(plain_knob(s, .Roll, .Some(.Roll), t, fps))
+    let own: Vec<Field> = match shape { .Wide => [], .Square => [.SquareZoom, .SquareX, .SquareY], .Tall => [.TallZoom, .TallX, .TallY] }
+    for f in own { out.push(plain_knob(s, f, .None, t, fps)) }
     if s.transition.kind != .Cut {
         out.push(plain_knob(s, .TransSeconds, .None, t, fps))
         if s.transition.kind is .DepthMask | .NoiseDissolve { out.push(plain_knob(s, .TransSoft, .None, t, fps)) }

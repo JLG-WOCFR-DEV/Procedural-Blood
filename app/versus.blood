@@ -100,7 +100,9 @@ pub fn State.export_line(s: State) -> str {
     let path = if s.path.is_empty() { "" } else { " --film ${quoted(s.path)}" }
     let lut = if s.lut.is_empty() { "" } else { " --lut ${quoted(s.lut)}" }
     let part = if s.span is .Some(p) { " --from ${p.first} --to ${p.last}" } else { "" }
-    "./build/pblood render$path$lut$part"
+    let shape = shape_of(s)
+    let size = if shape == .Wide { "" } else if shape.size(1920, 1080) == (s.width, s.height) { " --shape ${shape.label()}" } else { " --size ${s.width}x${s.height}" }
+    "./build/pblood render$path$lut$size$part"
 }
 
 /// What the file does not hold yet, that the export would miss.

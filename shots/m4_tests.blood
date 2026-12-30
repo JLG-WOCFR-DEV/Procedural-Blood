@@ -101,7 +101,7 @@ test "a speed ramp integrates its rate" {
 
 test "text slots follow the film and overlays stay on screen" {
     let f = decode_film(two_shots("cut"))?
-    let texts = f.texts()
+    let texts = f.texts(1920.0, 1080.0)
     assert texts.len() == 3 && texts[0].text == "TITLE" && texts[1].text == "FIG. 1" && texts[2].text == "20 \u{b5}m"
     let a = Assets { texts: [TextBox { w: 200.0, h: 40.0 }, TextBox { w: 90.0, h: 20.0 }, TextBox { w: 60.0, h: 20.0 }] }
     let x = compose(f, a, 80, 1920, 1080, Overrides {})

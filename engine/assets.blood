@@ -67,18 +67,30 @@ priv fn upload_luts(e: pblood.engine.Engine, film: pblood.shots.Film) needs { pb
     }
 }
 
-/// Rasterises every title, caption and scale bar label.
+/// Rasterises every title, caption and scale bar label, small enough for the picture.
 priv fn upload_texts(e: pblood.engine.Engine, film: pblood.shots.Film) -> Vec<pblood.shots.TextBox> needs { pblood.engine.Native } fails { pblood.engine.EngineError } {
     let boxes: Vec<pblood.shots.TextBox> = []
-    let specs = film.texts()
-    let k = e.height.to_f32() / 1080.0
+    let (w, h) = (e.width.to_f32(), e.height.to_f32())
+    let specs = film.texts(w, h)
+    let room = pblood.shots.text_room(w, h) ?? std.f32.INFINITY
+    let k = h / 1080.0
     for i in 0..specs.len() {
         let bw: f32 = 0.0
         let bh: f32 = 0.0
-        if pblood.engine.Native.set_text(e.handle, i, std.bytes.of_str(specs[i].text), std.num.max(specs[i].size * k, 4.0), specs[i].weight.to_u64(), specs[i].tracking, mut bw, mut bh) == 0 {
-            fail pblood.engine.EngineError { msg: "cannot rasterise title '${specs[i].text}'" }
+        let full = std.num.max(specs[i].size * k, 4.0)
+        let px = full
+        let pad: f32 = 0.0
+        loop {
+            if pblood.engine.Native.set_text(e.handle, i, std.bytes.of_str(specs[i].text), px, specs[i].weight.to_u64(), specs[i].tracking, mut bw, mut bh) == 0 {
+                fail pblood.engine.EngineError { msg: "cannot rasterise title '${specs[i].text}'" }
+            }
+            pad = (px * 0.5).ceil()
+            let wide = bw - 2.0 * pad
+            if wide <= room || px <= 4.0 { break }
+            // letters drawn smaller, rather than a picture of them shrunk
+            px = std.num.max(px * std.num.min(room / wide, 0.98), 4.0)
         }
-        boxes.push(pblood.shots.TextBox { w: bw, h: bh })
+        boxes.push(pblood.shots.TextBox { w: bw, h: bh, pad, kept: px / full })
     }
     boxes
 }
@@ -141,6 +153,7 @@ pub fn refresh(e: pblood.engine.Engine, old: pblood.shots.Film, film: pblood.sho
 /// The same, but for the soundtrack.
 pub fn refresh_picture(e: pblood.engine.Engine, old: pblood.shots.Film, film: pblood.shots.Film, mut ready: Prepared) needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError, color.CurveError } {
     if old.luts() != film.luts() { upload_luts(e, film)? }
-    if old.texts() != film.texts() { ready.assets.texts = upload_texts(e, film)? }
+    let (w, h) = (e.width.to_f32(), e.height.to_f32())
+    if old.texts(w, h) != film.texts(w, h) { ready.assets.texts = upload_texts(e, film)? }
     if skeleton_inputs(old) != skeleton_inputs(film) { ready.assets.skeletons = film.skeletons() }
 }
