@@ -54,6 +54,52 @@ test "the reference film covers everything the shaders can draw" {
     }
 }
 
+test "the 4K and EXR sets are few and cover what depends on size" {
+    provide { std.sys.SystemFs } {
+        let f = pblood.shots.load_film_file(FILM)?
+        let uhd = uhd_marks(f)
+        assert uhd.len() >= 12 && uhd.len() <= 24
+        let seen = " "
+        let last: Option<u64> = .None
+        for m in uhd {
+            assert last is .None || m.frame > (last ?? 0)
+            last = .Some(m.frame)
+            let c = f.cursor(m.frame)
+            let s = f.shots[c.shot]
+            if f.transition_at(c) is .Some(_) { seen.push(" trans:${s.transition.kind.label()} "); continue }
+            seen.push(" gen:${s.generator.label()} mode:${s.mode.label()} layers:${s.layers.len()} ")
+            if s.trail is .Some(_) { seen.push(" trail ") }
+            if !s.titles.is_empty() { seen.push(" title ") }
+        }
+        for g in [pblood.contract.Generator.Cells, .Laminar, .Voronoi, .Vogel, .Fern, .Venation, .Physarum] { assert seen.contains(" gen:${g.label()} ") }
+        for m in [pblood.contract.Mode.Brightfield, .PhaseContrast, .DarkField, .Dic] { assert seen.contains(" mode:${m.label()} ") }
+        for t in [pblood.contract.TransitionKind.Dissolve, .DepthMask, .NoiseDissolve, .FocusWhip, .Transfer] { assert seen.contains(" trans:${t.label()} ") }
+        assert seen.contains(" layers:${pblood.contract.MAX_LAYERS} ") && seen.contains(" trail ") && seen.contains(" title ")
+        // each EXR frame is in the 1080p set, which tells the writer from the scene
+        let exr = exr_marks(f)
+        assert exr.len() == 3
+        for m in exr { assert marks(f).any({ x => x.frame == m.frame }) }
+    }
+}
+
+priv fn one(scene: str, picture: str) -> Vec<Frame> { [Frame { frame: 7, label: "1 cells", scene: scene.clone(), picture: picture.clone() }] }
+
+test "each set is checked, and one not recorded yet is said to be missing" {
+    let whole = System { uhd: one("u", "v"), exr: one("w", "x"), ..system("A", "s", "p") }
+    let r = Record {}
+    r.bless("in", system("A", "s", "p"))
+    let missing = r.check("in", whole)
+    assert !missing.ok && missing.lines.len() == 3 && missing.lines[0].contains("4K frame 7") && missing.lines[0].contains("not recorded")
+    r.bless("in", whole.clone())
+    assert r.systems.len() == 1
+    let back = parse(r.to_json())?
+    assert back.check("in", whole).ok
+    let wide = back.check("in", System { uhd: one("u", "?"), exr: one("w", "x"), ..system("A", "s", "p") })
+    assert !wide.ok && wide.lines.len() == 2 && wide.lines[0].contains("4K frame 7 (1 cells): same scene")
+    let files = back.check("in", System { uhd: one("u", "v"), exr: one("?", "x"), ..system("A", "s", "p") })
+    assert !files.ok && files.lines.len() == 2 && files.lines[0].contains("EXR frame 7 (1 cells): the files of the passes moved")
+}
+
 test "a check says what moved, and on which system" {
     let r = Record {}
     assert !r.check("in", system("A", "s", "p")).ok

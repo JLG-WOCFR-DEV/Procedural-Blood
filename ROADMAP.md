@@ -198,7 +198,7 @@ le studio en M6.
     version de macOS et par GPU ; une seule est enregistrée à ce jour (macOS 27.0.1, M4).
   - Contrôlé par trois erreurs volontaires, toutes trouvées : grain modifié de 0,04 %, dérive du Voronoi modifiée de 0,01 %,
     un pas sauté à la reprise d'un checkpoint.
-  - Non couvert : la 4K, `--fast`, la sortie EXR linéaire et l'encodage vidéo.
+  - La 4K et l'EXR ont depuis leurs propres images ([justesse des images](#justesse-des-images)). Non couverts : `--fast` et l'encodage vidéo.
 - [x] **Checkpoints des simulations.** Le cache gardait les huit derniers, soit 4 s de film : au-delà, un retour en arrière
   rejouait presque tout, dans un seul command buffer, et deux simulations ensemble se chassaient l'une l'autre. Il garde maintenant les
   plus utiles : serrés près de la tête de lecture, espacés plus loin, et cédés d'abord par les simulations délaissées.
@@ -359,9 +359,13 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
   - **Coût** en 4K, trois passes alternées, machine chargée : sous le bruit de mesure.
   - Reste : sur une coupe, la vitesse est celle de l’image suivante ; `physarum` n’a que celle de la caméra ; le flou est borné à 24 px en
     1080p, donc deux clés de caméra posées à moins d’une image d’écart font une image filée.
-- [ ] **Étendre `pblood golden` à la 4K et à l’EXR.** Ces sorties, celles du master et de l’archivage, ne sont pas couvertes (§ 5).
-  Ajouter quelques images de chacune, passes du G-buffer comprises. Vérifier qu’une erreur volontaire propre à la 4K, puis une
-  autre dans l’écriture EXR, sont toutes deux trouvées, et noter le temps ajouté au contrôle.
+- [x] **`pblood golden` étendu à la 4K et à l’EXR.** Aux 66 images en 1080p, inchangées, s’ajoutent 16 images en 4K (chaque générateur, mode et
+  type de transition, les traînées, toutes les couches) et 3 images écrites en fichiers EXR avec leurs passes. Toutes sont rendues dans les deux sens.
+  - Les images EXR sont aussi dans le jeu 1080p : si elles bougent seules, c’est la sortie linéaire ou l’écriture des fichiers.
+  - **Vérifié** par deux erreurs volontaires dans une copie : halo élargi de 0,2 % en 4K seulement, deux canaux de la passe `velocity`
+    échangés à l’écriture. Les 16 images 4K et les 3 EXR sont signalées, aucune des 66 autres.
+  - **Durée**, machine très chargée : 101 s pour le 1080p, 339 s de plus pour la 4K, 5 s pour l’EXR. À reprendre au calme.
+  - Non couvert : les fichiers EXR en 4K.
 
 ### Monter et comparer dans le studio
 

@@ -5,6 +5,10 @@
 /// hashes, so a difference also says where it comes from: `scene` is the G-buffer, before the optics;
 /// `picture` is the exported RGB48.
 ///
+/// Three sets: the whole reference film in 1080p; some of its frames in 4K, the size of a master; and
+/// some as the files of an EXR export with its passes. The EXR frames are also in the first set, so
+/// when they move alone, the linear output or the writer did it.
+///
 /// Every frame is rendered twice, forwards then backwards, so a simulation is reached both by
 /// stepping and by restoring checkpoints. The shots that simulate outlast the checkpoint cache.
 namespace pblood.golden
@@ -13,13 +17,25 @@ pub const FILM: str = "golden/reference.json"
 pub const HASHES: str = "golden/hashes.json"
 pub const WIDTH: u64 = 1920
 pub const HEIGHT: u64 = 1080
+/// Size of the `uhd` set.
+pub const UHD_WIDTH: u64 = 3840
+pub const UHD_HEIGHT: u64 = 2160
 
 @derive(std.Json, Eq) @std.Json(deny_unknown_fields)
 pub struct Frame { pub frame: u64, pub label: str, pub scene: str, pub picture: str }
 
 /// The frames as drawn by one macOS build on one GPU.
 @derive(std.Json) @std.Json(deny_unknown_fields)
-pub struct System { pub system: str, pub frames: Vec<Frame> }
+pub struct System {
+    pub system: str
+    pub frames: Vec<Frame>
+    pub uhd: Vec<Frame> = []
+    /// `scene` is the hash of the files of the four passes, `picture` that of the linear picture's.
+    pub exr: Vec<Frame> = []
+}
+
+/// The sets of a system, with their names.
+priv fn System.sets(s: System) -> Vec<(str, Vec<Frame>)> { [("1080p", s.frames.clone()), ("4K", s.uhd.clone()), ("EXR", s.exr.clone())] }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 pub struct Record {
@@ -29,6 +45,45 @@ pub struct Record {
 }
 
 pub struct Mark { pub frame: u64, pub label: str }
+
+/// Of `marks`, those also drawn in 4K: the first of each generator and microscope mode, the
+/// middle of each kind of transition, and the shots with every layer or a trail.
+pub fn uhd_marks(f: pblood.shots.Film) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    let seen = " "
+    let start: u64 = 0
+    for i in 0..f.shots.len() {
+        let s = f.shots[i]
+        let n = f.clock().frames_for(s.seconds)
+        let kind = s.transition.kind
+        let t = if kind == .Cut { 0 } else { f.clock().frames_for(s.transition.seconds) }
+        let name = " ${kind.label()} "
+        if t > 0 && !seen.contains(name) {
+            seen.push(name)
+            out.push(Mark { frame: start + t / 2, label: "${i + 1} -> ${kind.label()} 50 %" })
+        }
+        let gen = " ${s.generator.label()} "
+        let mode = " ${s.mode.label()} "
+        if !seen.contains(gen) || !seen.contains(mode) || s.layers.len() == pblood.contract.MAX_LAYERS || s.trail is .Some(_) {
+            seen.push(gen)
+            seen.push(mode)
+            out.push(Mark { frame: start + t + (n - t) / 2, label: "${i + 1} ${s.generator.label()}" })
+        }
+        start += n
+    }
+    out
+}
+
+/// Of `marks`, those also written as EXR files: a plain frame, the middle of a transition between
+/// two shots that are both seen, and the end of the film.
+pub fn exr_marks(f: pblood.shots.Film) -> Vec<Mark> {
+    let all = marks(f)
+    let out: Vec<Mark> = [Mark { frame: all[0].frame, label: all[0].label.clone() }]
+    for m in all { if out.len() == 1 && m.label.ends_with("dissolve 50 %") { out.push(Mark { frame: m.frame, label: m.label.clone() }) } }
+    let last = all[all.len() - 1]
+    out.push(Mark { frame: last.frame, label: last.label.clone() })
+    out
+}
 
 /// Three frames per transition (both sides hidden in turn, for the kinds that skip a shot), then
 /// the middle and the end of each shot.
@@ -71,16 +126,43 @@ priv fn shoot(e: pblood.engine.Engine, f: pblood.shots.Film, a: pblood.shots.Ass
     Frame { frame: m.frame, label: m.label.clone(), scene: hex(scene), picture }
 }
 
+/// The files an EXR export with passes writes for the frame.
+priv fn archive(e: pblood.engine.Engine, f: pblood.shots.Film, a: pblood.shots.Assets, m: Mark) -> Frame needs { pblood.engine.Native, std.tasks.Tasks } fails { pblood.export.ExportError, image.Error } {
+    let rep = pblood.export.Report {}
+    let files = pblood.export.render_files(e, f, a, m.frame, pblood.export.Options { format: .Exr, passes: true }, mut rep)?
+    let h = std.hash.Blake3.new()
+    for i in 1..files.len() { h.update(files[i].bytes) }
+    Frame { frame: m.frame, label: m.label.clone(), scene: std.text.to_hex(h.finish().to_vec()), picture: hex(files[0].bytes) }
+}
+
+priv fn both_ways(set: str, m: Mark, once: Frame, again: Frame) fails { pblood.export.ExportError } {
+    if once != again { fail pblood.export.ExportError { msg: "$set frame ${m.frame} (${m.label}) is not deterministic: it differs when the film is rendered backwards" } }
+}
+
+/// The `exr` set, both ways.
+pub fn render_exr(e: pblood.engine.Engine, f: pblood.shots.Film, a: pblood.shots.Assets) -> Vec<Frame> needs { pblood.engine.Native, std.tasks.Tasks } fails { pblood.export.ExportError, image.Error } {
+    e.set_output(.Linear)
+    defer e.set_output(.Export)
+    let ms = exr_marks(f)
+    let out: Vec<Frame> = []
+    for m in ms { out.push(archive(e, f, a, m)?) }
+    let i = ms.len()
+    while i > 0 {
+        i -= 1
+        both_ways("EXR", ms[i], out[i], archive(e, f, a, ms[i])?)?
+    }
+    out
+}
+
 /// Renders every mark, both ways. Fails if the two ways differ: there is nothing to compare then.
-pub fn render(e: pblood.engine.Engine, f: pblood.shots.Film, a: pblood.shots.Assets) -> Vec<Frame> needs { pblood.engine.Native } fails { pblood.export.ExportError } {
+pub fn render(e: pblood.engine.Engine, f: pblood.shots.Film, a: pblood.shots.Assets, ms: [Mark]) -> Vec<Frame> needs { pblood.engine.Native } fails { pblood.export.ExportError } {
     let raw: Vec<u8> = Vec.filled(e.width * e.height * 6, 0)
-    let ms = marks(f)
     let out: Vec<Frame> = []
     for m in ms { out.push(shoot(e, f, a, m, mut raw)?) }
     let i = ms.len()
     while i > 0 {
         i -= 1
-        if shoot(e, f, a, ms[i], mut raw)? != out[i] { fail pblood.export.ExportError { msg: "frame ${ms[i].frame} (${ms[i].label}) is not deterministic: it differs when the film is rendered backwards" } }
+        both_ways("${e.height}p", ms[i], out[i], shoot(e, f, a, ms[i], mut raw)?)?
     }
     out
 }
@@ -100,16 +182,30 @@ priv fn Record.find(r: Record, system: str) -> Option<u64> {
 }
 
 /// One line per frame that moved.
-priv fn differences(was: [Frame], now: [Frame]) -> Vec<str> {
+priv fn differences(was: System, now: System) -> Vec<str> {
     let out: Vec<str> = []
-    for i in 0..now.len() {
-        let n = now[i]
-        if i >= was.len() || was[i].frame != n.frame { out.push("frame ${n.frame} (${n.label}): not recorded"); continue }
-        if was[i].scene != n.scene { out.push("frame ${n.frame} (${n.label}): the scene moved (generators, simulations, layers or transition)") }
-        else if was[i].picture != n.picture { out.push("frame ${n.frame} (${n.label}): same scene, the picture moved (optics, grade, graphics or grain)") }
+    let olds = was.sets()
+    let news = now.sets()
+    for k in 0..news.len() {
+        let (set, frames) = news[k]
+        let (_, old) = olds[k]
+        for i in 0..frames.len() {
+            let n = frames[i]
+            let at = "$set frame ${n.frame} (${n.label})"
+            if i >= old.len() || old[i].frame != n.frame { out.push("$at: not recorded"); continue }
+            let scene = old[i].scene != n.scene
+            if !scene && old[i].picture == n.picture { continue }
+            out.push(if set == "EXR" {
+                if scene { "$at: the files of the passes moved (the scene if 1080p moved too, or else the EXR writer)" }
+                else { "$at: same passes, the file of the linear picture moved (optics, or the linear output)" }
+            } else if scene { "$at: the scene moved (generators, simulations, layers or transition)" }
+            else { "$at: same scene, the picture moved (optics, grade, graphics or grain)" })
+        }
     }
     out
 }
+
+priv fn System.count(s: System) -> u64 { s.frames.len() + s.uhd.len() + s.exr.len() }
 
 /// What a check found. `ok` decides the exit code.
 pub struct Verdict { pub ok: bool, pub lines: Vec<str> }
@@ -117,17 +213,18 @@ pub struct Verdict { pub ok: bool, pub lines: Vec<str> }
 pub fn Record.check(r: Record, inputs: str, now: System) -> Verdict {
     if r.systems.len() == 0 { return Verdict { ok: false, lines: ["nothing recorded yet: run pblood golden --bless"] } }
     if r.inputs != inputs { return Verdict { ok: false, lines: ["the reference film or one of its LUTs changed since the hashes were recorded: undo it, or run pblood golden --bless"] } }
-    let n = now.frames.len()
+    let n = now.count()
+    let all = "$n frames (${now.frames.len()} in 1080p, ${now.uhd.len()} in 4K, ${now.exr.len()} as EXR files)"
     if r.find(now.system) is .Some(i) {
-        let lines = differences(r.systems[i].frames, now.frames)
-        if lines.len() == 0 { return Verdict { ok: true, lines: ["$n frames identical to the reference of ${now.system}"] } }
+        let lines = differences(r.systems[i], now)
+        if lines.len() == 0 { return Verdict { ok: true, lines: ["$all identical to the reference of ${now.system}"] } }
         let k = lines.len()
         lines.push("$k of $n frames differ from the reference of ${now.system}. If the change is wanted: pblood golden --bless")
         return Verdict { ok: false, lines }
     }
     let last = r.systems[r.systems.len() - 1]
-    let lines = differences(last.frames, now.frames)
-    if lines.len() == 0 { return Verdict { ok: true, lines: ["$n frames identical to the reference of ${last.system}; ${now.system} is not recorded yet: pblood golden --bless"] } }
+    let lines = differences(last, now)
+    if lines.len() == 0 { return Verdict { ok: true, lines: ["$all identical to the reference of ${last.system}; ${now.system} is not recorded yet: pblood golden --bless"] } }
     let k = lines.len()
     lines.push("$k of $n frames differ from the reference of ${last.system}, and ${now.system} is not recorded. To tell the system from the code, run this on the commit that recorded the hashes")
     Verdict { ok: false, lines }
@@ -137,7 +234,7 @@ pub fn Record.check(r: Record, inputs: str, now: System) -> Verdict {
 /// new inputs, or a system whose own pictures moved, make them obsolete.
 pub fn Record.bless(mut r: Record, inputs: str, move now: System) {
     let known = r.find(now.system)
-    let same = if known is .Some(i) { differences(r.systems[i].frames, now.frames).len() == 0 && r.systems[i].frames.len() == now.frames.len() } else { true }
+    let same = if known is .Some(i) { differences(r.systems[i], now).len() == 0 && r.systems[i].count() == now.count() } else { true }
     if r.inputs == inputs && same {
         if known is .None { r.systems.push(now) }
         return

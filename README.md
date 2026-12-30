@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 182 tests
+blood test                                   # 184 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -293,6 +293,9 @@ intervals. The answers stay valid when a measure changes: run `pblood triplets` 
 [`golden/reference.json`](golden/reference.json) (every generator, microscope mode, transition, merge and field, animated merges, light and specimens of a layer, specimens that go on over two shots) at 1080p `--strict`, forwards
 then backwards, and compares them with [`golden/hashes.json`](golden/hashes.json). It exits with 1 when a frame moved, and says whether the
 scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
+
+Two smaller sets go with them: 16 of its frames in 4K (every generator, microscope mode and kind of transition, the trails, every layer), and 3 as the files of an
+EXR export with its passes. The EXR frames are also in the 1080p set: when they move alone, look at the linear output or at the file writer.
 
 - **Hashes belong to a macOS build and a GPU.** On another one, the last recorded reference is used, and the answer says so. A difference there
   can come from the system: check with the commit that recorded the hashes.

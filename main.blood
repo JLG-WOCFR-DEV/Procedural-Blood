@@ -152,7 +152,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
     }
     if !a.shader.is_empty() && a.cmd != "bench" { fail Usage { msg: "--shader is for bench only" } }
     if a.bless && a.cmd != "golden" { fail Usage { msg: "--bless is for golden only" } }
-    if a.cmd == "golden" && argv.len() > (if a.bless { 2 } else { 1 }) { fail Usage { msg: "golden takes no option but --bless: its film, size and precision are fixed" } }
+    if a.cmd == "golden" && argv.len() > (if a.bless { 2 } else { 1 }) { fail Usage { msg: "golden takes no option but --bless: its film, sizes and precision are fixed" } }
     if !varies.is_empty() && a.cmd != "vary" { fail Usage { msg: "$varies is for vary only" } }
     if !a.answers.is_empty() && a.cmd != "triplets" { fail Usage { msg: "--answers is for triplets only" } }
     if a.cmd == "vary" && a.film.is_empty() { fail Usage { msg: "vary needs --film" } }
@@ -343,15 +343,30 @@ priv fn cmd_suite(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Std
     }
 }
 
-priv fn cmd_golden(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {
+/// The frames `ms` of the reference film in 4K.
+priv fn golden_uhd(film: pblood.shots.Film, ms: [pblood.golden.Mark]) -> (str, Vec<pblood.golden.Frame>) needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {
+    let e = pblood.assets.open_engine(pblood.golden.UHD_WIDTH, pblood.golden.UHD_HEIGHT, true)?
+    defer e.close()
+    let ready = pblood.assets.prepare(e, film)?
+    (e.system(), pblood.golden.render(e, film, ready.assets, ms)?)
+}
+
+priv fn cmd_golden(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { image.Error, pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {
     let film = pblood.shots.load_film_file(pblood.golden.FILM)?
     let inputs = pblood.golden.inputs(film, std.sys.Fs.read_text(pblood.golden.FILM)?)?
     let known = std.sys.Fs.exists(pblood.golden.HASHES)?
     let rec = if known { pblood.golden.parse(std.sys.Fs.read_text(pblood.golden.HASHES)?)? } else { pblood.golden.Record {} }
+    // the 4K engine is gone before the other one opens: they never hold memory together
+    let t0 = std.perf.now_ns()
+    let (system, uhd) = golden_uhd(film, pblood.golden.uhd_marks(film))?
+    let t1 = std.perf.now_ns()
     let e = pblood.assets.open_engine(pblood.golden.WIDTH, pblood.golden.HEIGHT, true)?
     defer e.close()
     let ready = pblood.assets.prepare(e, film)?
-    let now = pblood.golden.System { system: e.system(), frames: pblood.golden.render(e, film, ready.assets)? }
+    let frames = pblood.golden.render(e, film, ready.assets, pblood.golden.marks(film))?
+    let t2 = std.perf.now_ns()
+    let now = pblood.golden.System { system, frames, uhd, exr: pblood.golden.render_exr(e, film, ready.assets)? }
+    say("golden: drawn both ways in ${(t2 - t1) / 1_000_000_000} s for 1080p, ${(t1 - t0) / 1_000_000_000} s for 4K, ${(std.perf.now_ns() - t2) / 1_000_000_000} s for EXR")
     let v = rec.check(inputs, now)
     for l in v.lines { say("golden: $l") }
     if a.bless {
