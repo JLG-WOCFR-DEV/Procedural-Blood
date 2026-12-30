@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 201 tests
+blood test                                   # 205 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -44,6 +44,9 @@ blood build pblood.main -o build/pblood      # binary in build/
 ./build/pblood vary --film films/launch_01.json --shot 0 --like 7          # the closest to number 7 first; or --sort size
 ./build/pblood vary --film films/launch_01.json --shot 0 --pick 7 --out films/mine.json
 ./build/pblood view --film films/launch_01.json --shot 0 --compare 3,7            # both in motion: B goes from one to the other, Y keeps one
+
+# One frame at every focus, nearest plane to furthest: where should the focus of the shot be?
+./build/pblood focus --film films/layers_01.json --frame 700                      # out/focus_layers_01_700.jpg; --count 24 for finer steps
 
 # Benchmarks & asset generation
 ./build/pblood suite --out bench/mine.json --baseline bench/launch_01_1080p.json  # every generator and transition
@@ -249,12 +252,18 @@ the film, and comes back as two nodes; the first one keeps the name. Two shots i
 | `preview_film` | renders a small film with its sound for the person, and tells the agent what stills hide: how much each shot moves, jumps outside the cuts, stretches where nothing moves |
 | `estimate_export` | how long an export would take and what it would weigh |
 | `vary_shot` | the shot with other seeds and settings on one sheet, with tags, the `set_shot` fields and the measured look of each; sorted by a measure or by resemblance |
+| `focus_sheet` | one frame at every focus on one sheet, with the share of the matter that is sharp at each |
 | `verify` | renders frames forwards then backwards and compares them bit for bit |
 | `export_film`, `export_status` | exports in a separate process; long exports are picked up, or stopped, with `export_status`, which gives the time left |
 
 Films are read and written inside the project folder only, exports land in `out/`.
 
 ### Variations of a shot
+
+`pblood focus` stops time on a frame and turns the focus from 0, the nearest plane, to 1. Each picture is the one the film would give with its
+focus kept there, bit for bit, so its number can go straight into `focus_from`, `focus_to` or a key of `focus`; the one closest to the film's own is written in
+amber. The percentage is the share of the matter blurred by less than 2 pixels at 1080p. Simulations are run once for the whole sheet; a trail is run again for each picture, since
+it was left by a specimen seen at that focus.
 
 `pblood vary` draws a shot again with other seeds and settings (`density`, `scale`, `wobble`, `flow`), within the bounds where its generator
 looks good, and puts the frame at the middle of the shot on one sheet, each with its number. Number 0 is the shot as it is. Light, camera, LUT, extra layers,
@@ -443,6 +452,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
 | `export/golden.blood`, `golden/` | reference film and its recorded hashes, per macOS build and GPU |
 | `export/estimate.blood`, `export/motion.blood`, `export/sound.blood` | how long an export will take, what moves in a film, level of the soundtrack |
+| `export/through.blood` | one frame at every focus |
 | `vary/vary.blood`, `export/sheet.blood` | variations of a shot: bounds, drawing, tags; contact sheets |
 | `measure/look.blood` | what a picture looks like in a few numbers: cover, size, direction, spectrum, colour |
 | `trial/triplets.blood`, `trial/page.html`, `trial/plates.json` | the 200 triplets: questions, page, report |

@@ -40,7 +40,7 @@ priv fn words(xs: [str]) -> str {
 
 /// What every client shows its model. Some cut it after about 2,000 characters: the rest is in `guide`.
 priv fn instructions() -> str {
-    "Procedural-Blood renders films of procedural microscopy from a JSON description. Call guide first: it gives every name, unit and default. Then work in a loop: create_film, contact_sheet or render_frame to look, set_shot / add_transition / set_keyframes to correct (vary_shot shows a shot with other seeds and settings), preview_film for the motion and the sound, verify, export_film. Shots are numbered from 0; times are seconds inside the shot. Every edit is validated before it is saved. To keep the same subject from one shot to the next (another light, another framing), repeat its generator, seed and settings with continues: true. A film is also a typed graph: inspect_graph, edit_graph."
+    "Procedural-Blood renders films of procedural microscopy from a JSON description. Call guide first: it gives every name, unit and default. Then work in a loop: create_film, contact_sheet or render_frame to look, set_shot / add_transition / set_keyframes to correct (vary_shot shows a shot with other seeds and settings, focus_sheet a frame at every focus), preview_film for the motion and the sound, verify, export_film. Shots are numbered from 0; times are seconds inside the shot. Every edit is validated before it is saved. To keep the same subject from one shot to the next (another light, another framing), repeat its generator, seed and settings with continues: true. A film is also a typed graph: inspect_graph, edit_graph."
 }
 
 /// Every name a film may use, from the engine's own tables.
@@ -164,6 +164,12 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             Arg { name: "sort", kind: "string", note: "Order by a measure of the picture, smallest first: cover, size, angle, alignment, lightness, contrast or chroma" },
             Arg { name: "like", kind: "integer", note: "Order by resemblance to this number of the grid" },
         ])?).with_annotations(look.clone()),
+        mcp.Tool.new("focus_sheet", "Shows one frame at every focus on one sheet, from the nearest plane (0) to the furthest (1), and says how much of the matter is sharp at each. Changes nothing: pick focus_from and focus_to, or the keys of focus, from it instead of guessing.", schema([
+            film_arg(),
+            Arg { name: "frame", kind: "integer", note: "Global frame number; or use seconds" },
+            Arg { name: "seconds", kind: "number", note: "Film time; ignored if frame is given" },
+            Arg { name: "count", kind: "integer", note: "Number of pictures, 1 to ${pblood.through.MAX_COUNT}, default 12" },
+        ])?).with_annotations(look.clone()),
         mcp.Tool.new("verify", "Renders frames forwards then backwards at 640x360 and compares them bit for bit.", schema([
             film_arg(),
             Arg { name: "from", kind: "integer", note: "First frame, default 0" },
@@ -214,6 +220,9 @@ struct KeysArgs { film: str, index: u64, param: str, keys: std.json.Value, layer
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 struct FrameArgs { film: str, frame: Option<u64> = .None, seconds: f64 = 0.0, width: u64 = 960, height: u64 = 540, view: str = "final" }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct FocusArgs { film: str, frame: Option<u64> = .None, seconds: f64 = 0.0, count: u64 = 12 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 struct SheetArgs { film: str, count: u64 = 12, columns: u64 = 4, from: u64 = 0, to: Option<u64> = .None }
@@ -438,11 +447,16 @@ priv fn view_named(s: str) -> pblood.contract.DebugView fails { Refused } {
     else { fail Refused { msg: "unknown view '$s' (final, density, normal, depth, velocity, false_color)" } }
 }
 
+priv fn frame_asked(f: pblood.shots.Film, frame: Option<u64>, seconds: f64) -> u64 fails { Refused } {
+    let n = frame ?? (std.num.max(seconds, 0.0) * f.fps.to_f64() + 0.5).to_u64()
+    if n >= f.total_frames() { fail Refused { msg: "frame $n is past the end: the film has ${f.total_frames()} frames" } }
+    n
+}
+
 priv fn render_frame(mut s: State, a: FrameArgs) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs } fails { Refused } {
     let f = load(a.film)?
     let view = view_named(a.view)?
-    let frame = a.frame ?? (std.num.max(a.seconds, 0.0) * f.fps.to_f64() + 0.5).to_u64()
-    if frame >= f.total_frames() { fail Refused { msg: "frame $frame is past the end: the film has ${f.total_frames()} frames" } }
+    let frame = frame_asked(f, a.frame, a.seconds)?
     let (e, p) = ready(mut s, f, a.width, a.height)?
     shown(picture(e, f, p.assets, frame, view)?, describe(f, frame))?
 }
@@ -469,6 +483,23 @@ priv fn contact_sheet(mut s: State, a: SheetArgs, mut p: Progress) -> mcp.Tool.R
         p.tell(i + 1, count)?
     }
     shown(sheet.image(), note)?
+}
+
+/// One frame at every focus.
+priv fn focus_sheet(mut s: State, a: FocusArgs, mut p: Progress) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { Refused, mcp.stdio.Error } {
+    let f = load(a.film)?
+    if a.count == 0 || a.count > pblood.through.MAX_COUNT { fail Refused { msg: "count must be 1 to ${pblood.through.MAX_COUNT}" } }
+    let frame = frame_asked(f, a.frame, a.seconds)?
+    let (e, r) = ready(mut s, f, 960, 540)?
+    let sweep = pblood.through.Sweep.new(e, f, r.assets, frame, a.count, if a.count > 16 { 6 } else { 4 })
+    let note = ""
+    for i in 0..a.count {
+        let drawn = sweep.add(f, r.assets, frame) catch { _ => fail Refused { msg: "cannot resize" } }
+        if !drawn { fail Refused { msg: "frame $frame: ${e.last_error()}" } }
+        note.push("\n${sweep.line(i)}")
+        p.tell(i + 1, a.count)?
+    }
+    shown(sweep.image(), "${describe(f, frame)}. ${sweep.note()}$note")?
 }
 
 /// Variations of a shot on one sheet, and the `set_shot` fields of each.
@@ -689,6 +720,7 @@ priv fn call(mut s: State, c: mcp.Tool.Call, mut p: Progress) -> mcp.Tool.Result
         return save(a.film, apply(read_film(a.film)?, a.index, .Patch { json: pblood.json.object(["transition"], [t]) })?, .Some(a.index))?
     }
     if c.name == "render_frame" { return render_frame(mut s, args<FrameArgs>(c)?)? }
+    if c.name == "focus_sheet" { return focus_sheet(mut s, args<FocusArgs>(c)?, mut p)? }
     if c.name == "contact_sheet" { return contact_sheet(mut s, args<SheetArgs>(c)?, mut p)? }
     if c.name == "vary_shot" { return vary_shot(mut s, args<VaryArgs>(c)?, mut p)? }
     if c.name == "verify" { return verify(mut s, args<VerifyArgs>(c)?, mut p)? }

@@ -396,9 +396,12 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
 
 ### Explorer le spécimen
 
-- [ ] **Balayer la profondeur à temps arrêté.** Tirer d’une seule image une planche de mises au point, du premier plan
-  à l’arrière-plan. Sur [`layers_01`](films/layers_01.json), comparer chaque case à un rendu séparé au même foyer et
-  vérifier que le balayage ne fait avancer ni l’horloge ni les simulations.
+- [x] **Balayer la profondeur à temps arrêté.** `pblood focus --film F --frame N` tire d'une seule image une planche de mises au point, du premier plan (0) à
+  l'arrière-plan (1), avec la part de matière nette à chacune ; celle du film est en ambre. Les agents ont le même outil, `focus_sheet`.
+  - **Vérifié** : 30 cases sur 30 identiques, bit à bit, au film gardé à cette mise au point et rendu sur un moteur neuf, en 16 bits et en 720p. Trois images de
+    [`layers_01`](films/layers_01.json) dont une en pleine transition, une de [`physarum_01`](films/physarum_01.json), deux de [`wake_01`](films/wake_01.json).
+  - **Pas de simulation** : 161 à 372 pour la première case, 0 pour toutes les suivantes, et 0 pour revenir au film.
+  - **Limite** : une traînée est recalculée à chaque case, car ce qui l'a laissée était vu à cette mise au point.
 - [ ] **Dessiner un front de croissance.** Ajouter un champ qui révèle le spécimen le long d’une courbe dessinée
   dans le studio. Enregistrer les points dans les coordonnées du spécimen. Vérifier sur une fougère
   que le front reste sur la même branche pendant un zoom et suit le même trajet en 720p et en 4K.

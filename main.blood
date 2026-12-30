@@ -23,6 +23,8 @@
 ///                                                  resemblance to variation K
 ///   pblood vary   --film PATH [--shot N] [--seed S] [--spread 0..1] --pick K --out PATH
 ///                                                  write the film with variation K in place of the shot
+///   pblood focus  --film PATH [--frame N] [--count N] [--out PATH]
+///                                                  one frame at every focus, nearest to furthest, on one sheet
 ///   pblood triplets [--out DIR]                    200 questions "is A closer to B or to C?", as a page to open
 ///   pblood triplets --answers PATH [--out DIR]     which measure agrees with the answers
 ///   pblood graph  --film PATH [--out PATH]         the film as a typed graph of nodes, as JSON
@@ -161,8 +163,10 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
     if a.cmd == "golden" && argv.len() > (if a.bless { 2 } else { 1 }) { fail Usage { msg: "golden takes no option but --bless: its film, sizes and precision are fixed" } }
     if a.compare.len() > 0 && (a.cmd != "view" || a.compare.len() != 2) { fail Usage { msg: "--compare is for view, with two numbers: pblood view --film f.json --shot 0 --compare 3,7" } }
     if !draws.is_empty() && a.cmd != "vary" && a.compare.len() == 0 { fail Usage { msg: "$draws is for vary, or for view with --compare" } }
-    if !varies.is_empty() && a.cmd != "vary" { fail Usage { msg: "$varies is for vary only" } }
+    if a.cmd == "focus" && varies.is_empty() { a.count = 12 }
+    if !varies.is_empty() && a.cmd != "vary" && !(a.cmd == "focus" && varies == "--count") { fail Usage { msg: "$varies is for vary only" } }
     if !a.answers.is_empty() && a.cmd != "triplets" { fail Usage { msg: "--answers is for triplets only" } }
+    if a.cmd == "focus" && (a.count == 0 || a.count > pblood.through.MAX_COUNT) { fail Usage { msg: "--count must be 1 to ${pblood.through.MAX_COUNT}" } }
     if a.cmd == "vary" && a.film.is_empty() { fail Usage { msg: "vary needs --film" } }
     if a.pick is .Some(_) && (a.out.is_empty() || a.tags.len() > 0 || !a.sort.is_empty() || a.like is .Some(_)) { fail Usage { msg: "--pick needs --out film.json, and no --tags, --sort or --like" } }
     if !a.sort.is_empty() && a.like is .Some(_) { fail Usage { msg: "give either --sort or --like" } }
@@ -419,6 +423,25 @@ priv fn cmd_vary(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdi
     say("compare two in motion: pblood view --film ${a.film} --shot ${a.shot} --seed ${a.seed} --spread ${a.spread} --compare NUMBER,NUMBER")
 }
 
+priv fn cmd_focus(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.export.ExportError, pblood.shots.SpecError, color.CurveError, color.CubeError, audio.Error, image.Error, std.sys.IoError, std.Malformed } {
+    let film = load_film(a)?
+    if a.frame >= film.total_frames() { fail pblood.export.ExportError { msg: "no frame ${a.frame}: the film has ${film.total_frames()}, numbered from 0" } }
+    if !a.lut.is_empty() { film.use_lut(a.lut) }
+    let e = pblood.assets.open_engine(1280, 720, a.strict)?
+    defer e.close()
+    let ready = pblood.assets.prepare(e, film)?
+    let s = pblood.through.Sweep.new(e, film, ready.assets, a.frame, a.count, if a.count > 16 { 6 } else { 4 })
+    for i in 0..a.count {
+        if !s.add(film, ready.assets, a.frame)? { fail pblood.export.ExportError { msg: "frame ${a.frame}: ${e.last_error()}" } }
+        say(s.line(i))
+    }
+    let out = if a.out.is_empty() { "out/focus_${film.name}_${a.frame}.jpg" } else { a.out.clone() }
+    if a.out.is_empty() { std.sys.Fs.make_dir_all("out")? }
+    std.sys.Fs.write(out, image.jpeg_encode(s.image(), 90)?)?
+    say(s.note())
+    say("wrote $out")
+}
+
 priv fn cmd_triplets(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.trial.Bad, pblood.vary.Bad, pblood.engine.EngineError, pblood.shots.SpecError, color.CurveError, image.Error, std.sys.IoError, std.Malformed } {
     let dir = if a.out.is_empty() { "out/triplets" } else { a.out.clone() }
     if !a.answers.is_empty() {
@@ -458,6 +481,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             else if a.cmd == "suite" { cmd_suite(a)? }
             else if a.cmd == "golden" { cmd_golden(a)? }
             else if a.cmd == "vary" { cmd_vary(a)? }
+            else if a.cmd == "focus" { cmd_focus(a)? }
             else if a.cmd == "triplets" { cmd_triplets(a)? }
             else if a.cmd == "mcp" { pblood.agent.serve(VERSION)? }
             else if a.cmd == "view" { 

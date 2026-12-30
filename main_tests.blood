@@ -49,6 +49,16 @@ test "the studio compares two variations" {
     }
 }
 
+test "a sweep of the focus takes a count" {
+    assert parse_args(["focus", "--film", "f.json", "--frame", "700"])?.count == 12 && parse_args(["vary", "--film", "f.json"])?.count == 24
+    assert parse_args(["focus", "--count", "20"])?.count == 20
+    let bads: Vec<Vec<str>> = [["focus", "--count", "0"], ["focus", "--count", "37"], ["focus", "--tags", "fine"], ["render", "--count", "4"]]
+    for bad in bads {
+        let r = try parse_args(bad)
+        assert r.is_err()
+    }
+}
+
 test "variations take their own options" {
     let a = parse_args(["vary", "--film", "f.json", "--shot", "2", "--count", "8", "--spread", "0.3", "--tags", "dense, fine"])?
     assert a.shot == 2 && a.count == 8 && a.spread == 0.3 && a.tags.len() == 2 && a.tags[1] == "fine"

@@ -24,6 +24,41 @@ pub fn Sheet.place(mut s: Sheet, i: u64, small: image.Image) {
     for y in 0..s.cell_h { for x in 0..s.cell_w * 4 { s.pixels[((y0 + y) * s.w + x0) * 4 + x] = small.pixels[y * s.cell_w * 4 + x] } }
 }
 
+/// The ten digits and the point, 5 by 7, a row per number and its leftmost point in bit 4.
+const DIGITS: [[u8; 7]; 11] = [
+    [14, 17, 19, 21, 25, 17, 14], [4, 12, 4, 4, 4, 4, 14], [14, 17, 1, 2, 4, 8, 31], [31, 2, 4, 2, 1, 17, 14],
+    [2, 6, 10, 18, 31, 2, 2], [31, 16, 30, 1, 1, 17, 14], [6, 8, 16, 30, 17, 17, 14], [31, 1, 2, 4, 8, 8, 8],
+    [14, 17, 17, 14, 17, 17, 14], [14, 17, 17, 15, 1, 2, 12], [0, 0, 0, 0, 0, 12, 12],
+]
+
+/// Writes a number in the top left corner of place `i`, on a dark plate; `lit` makes it stand out.
+pub fn Sheet.label(mut s: Sheet, i: u64, number: str, lit: bool) {
+    let k: u64 = 2
+    let text = std.bytes.of_str(number)
+    let (w, h) = ((text.len() * 6 + 3) * k, 11 * k)
+    if w + 12 > s.cell_w || h + 12 > s.cell_h { return }
+    let x0 = GAP + (i % s.columns) * (s.cell_w + GAP) + 6
+    let y0 = GAP + (i / s.columns) * (s.cell_h + GAP) + 6
+    let ink: (u8, u8, u8) = if lit { (255, 196, 84) } else { (226, 245, 236) }
+    for y in 0..h {
+        for x in 0..w {
+            let at = ((y0 + y) * s.w + x0 + x) * 4
+            let col = x / k
+            let row = y / k
+            let on = false
+            if col >= 2 && row >= 2 && row < 9 && (col - 2) / 6 < text.len() && (col - 2) % 6 < 5 {
+                let c = text[(col - 2) / 6]
+                let glyph: u64 = if c >= 48 && c <= 57 { (c - 48).to_u64() } else { 10 }
+                on = (DIGITS[glyph][row - 2] >> (4 - (col - 2) % 6).to_u8()) & 1 != 0
+            }
+            let (r, g, b): (u8, u8, u8) = if on { ink } else { (6, 18, 20) }
+            s.pixels[at] = r
+            s.pixels[at + 1] = g
+            s.pixels[at + 2] = b
+        }
+    }
+}
+
 pub fn Sheet.image(s: Sheet) -> image.Image { image.Image { w: s.w.to_u32(), h: s.h.to_u32(), pixels: s.pixels.clone() } }
 
 /// The frame `e` last rendered, as 8-bit RGBA.

@@ -1,0 +1,80 @@
+/// One frame seen at every focus, from its nearest plane to its furthest, as when the screw of a
+/// microscope turns while the specimen stands still. Each picture is the very one the film would give
+/// with its focus there: only the lens moves, neither the clock nor a simulation.
+namespace pblood.through
+
+/// Most pictures on a sheet.
+pub const MAX_COUNT: u64 = 36
+
+/// Blur, in pixels at 1080p, under which matter counts as sharp.
+const SHARP_PX: f32 = 2.0
+
+/// The focus of picture `i` of `count`: 0, the nearest, and 1 are the first and the last.
+pub fn focus_of(i: u64, count: u64) -> f32 { if count < 2 { 0.5 } else { i.to_f32() / (count - 1).to_f32() } }
+
+/// The picture closest to `focus`.
+pub fn closest(focus: f32, count: u64) -> u64 { (std.num.clamp(focus, 0.0, 1.0) * (std.num.max(count, 1) - 1).to_f32()).round().to_u64() }
+
+pub struct Sweep {
+    engine: pblood.engine.Engine
+    count: u64
+    sheet: pblood.sheet.Sheet
+    /// The focus the film has on that frame.
+    pub own: f32
+    /// False when the frame has no depth of field: every picture is then the same.
+    pub lens: bool
+    /// Share of the matter in the picture that is sharp at each focus.
+    pub sharp: Vec<f32> = []
+    /// Simulation and trail steps each picture took.
+    pub steps: Vec<u64> = []
+}
+
+/// A sweep of `count` pictures through a frame of `film`, each half the size `e` renders at.
+pub fn Sweep.new(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64, count: u64, columns: u64) -> Sweep {
+    let u = pblood.shots.compose(film, a, frame, e.width, e.height, pblood.shots.Overrides {}).u
+    Sweep { engine: e, count, sheet: pblood.sheet.Sheet.new(count, columns, e.width / 2, e.height / 2), own: u.focus, lens: u.bokeh > 0.001 && u.aperture > 0.0 }
+}
+
+/// Share of the matter that is sharp: `density` and `depth` are those planes of the
+/// G-buffer, `limit` the blur allowed, in pixels.
+pub fn sharp_share(density: [u16], depth: [u16], limit: f32) -> f32 {
+    let all: f64 = 0.0
+    let there: f64 = 0.0
+    for i in 0..density.len() / 4 {
+        let m = pblood.measure.from_half(density[i * 4 + 3]).to_f64()
+        all += m
+        if pblood.measure.from_half(depth[i * 4 + 1]).abs() < limit { there += m }
+    }
+    if all <= 0.0 { 0.0 } else { (there / all).to_f32() }
+}
+
+/// Renders the next picture and puts it on the sheet. False when the engine failed.
+pub fn Sweep.add(mut s: Sweep, film: pblood.shots.Film, a: pblood.shots.Assets, frame: u64) -> bool needs { pblood.engine.Native } fails { image.Error } {
+    let i = s.sharp.len()
+    let e = s.engine
+    let focus = focus_of(i, s.count)
+    if !e.draw(film, a, frame, pblood.shots.Overrides { focus: .Some(focus) }) { return false }
+    s.steps.push(e.timings().steps.to_u64())
+    let density = e.readback_half(pblood.contract.Plane.Density.slot().to_u64())
+    let depth = e.readback_half(pblood.contract.Plane.Depth.slot().to_u64())
+    if density.len() == 0 || depth.len() != density.len() { return false }
+    s.sharp.push(sharp_share(density, depth, SHARP_PX * e.height.to_f32() / 1080.0))
+    s.sheet.put(i, pblood.sheet.shown(e))?
+    s.sheet.label(i, pblood.stats.f2(focus), i == closest(s.own, s.count))
+    true
+}
+
+pub fn Sweep.image(s: Sweep) -> image.Image { s.sheet.image() }
+
+/// `4. focus 0.27: 18 % of the matter is sharp`
+pub fn Sweep.line(s: Sweep, i: u64) -> str {
+    "${i + 1}. focus ${pblood.stats.f2(focus_of(i, s.count))}: ${(s.sharp[i] * 100.0).round().to_u64()} % of the matter is sharp${if i == closest(s.own, s.count) { ", the closest to the film" } else { "" }}"
+}
+
+/// What the pictures alone do not say.
+pub fn Sweep.note(s: Sweep) -> str {
+    if !s.lens { return "This frame has no depth of field (bokeh or aperture 0): the focus changes nothing." }
+    let best: u64 = 0
+    for i in 0..s.sharp.len() { if s.sharp[i] > s.sharp[best] { best = i } }
+    "The film is at ${pblood.stats.f2(s.own)} there. The focus with the most sharp matter is ${pblood.stats.f2(focus_of(best, s.count))}."
+}
