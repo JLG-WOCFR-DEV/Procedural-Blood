@@ -1,9 +1,9 @@
 namespace pblood.contract
 
 test "uniform, cell, and segment layouts are flat and 16-byte multiples" {
-    assert std.mem.size_of<FrameU>() == 288
+    assert std.mem.size_of<FrameU>() == 304
     assert std.mem.size_of<CellInst>() == 32
-    assert std.mem.size_of<SegInst>() == 32
+    assert std.mem.size_of<SegInst>() == 48
     assert std.mem.size_of<FieldInst>() == 48
     assert std.mem.size_of<OverlayInst>() == 32
     assert std.mem.size_of<TrailU>() == 64
@@ -21,7 +21,7 @@ test "metal header declares all three structs" {
     assert h.contains("struct FrameU")
     assert h.contains("struct CellInst")
     assert h.contains("struct SegInst")
-    assert h.contains("static_assert(sizeof(FrameU) == 288")
+    assert h.contains("static_assert(sizeof(FrameU) == 304")
 }
 
 test "ids and labels round-trip for all 7 generators and 4 modes" {

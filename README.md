@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 180 tests
+blood test                                   # 182 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -310,7 +310,8 @@ scene moved (G-buffer) or only the picture (optics, grade, graphics, grain).
 
 - **`ffv1`** (`.mkv`): 16-bit RGB without any YUV conversion. With `--verify`, the file is decoded and compared with the rendered frames.
 - **`exr`**: half floats, scene-linear BT.709, taken before the film curve, grade, graphics and grain. `--passes` adds one folder per
-  G-buffer plane (`density`, `normal`, `depth`, `velocity`); each header says what its channels hold.
+  G-buffer plane (`density`, `normal`, `depth`, `velocity`); each header says what its channels hold. `velocity` counts the camera: what is at `x` was at
+  `x - v` on the frame before.
 - **`--resume`** (`exr`, `png16`): keeps a frame only if it was written by the same film, settings and build, and its content is intact.
 
 ### The light studio

@@ -4,6 +4,17 @@
 /// kernel `gen_fern`.
 namespace pblood.gen.fern
 
+/// `at`, with where each segment was `dt` seconds earlier. Both have the same segments, in the same
+/// order: how many there are does not depend on time.
+pub fn moving(seed: u32, t: f64, dt: f64, scale: f32, wobble: f32, flow: f32) -> Vec<pblood.contract.SegInst> {
+    let out = at(seed, t, scale, wobble, flow)
+    let was = at(seed, t - dt, scale, wobble, flow)
+    for i in 0..out.len() {
+        out[i] = pblood.contract.SegInst { was_ax: was[i].ax, was_ay: was[i].ay, was_bx: was[i].bx, was_by: was[i].by, ..out[i] }
+    }
+    out
+}
+
 /// Computes the fern crozier capsule segments at time `t` (seconds) for shot parameters.
 /// `kind` encodes: 0.0 = main rachis, 1.0 = L-system pinna, 2.0 = backlit trichome hair.
 pub fn at(seed: u32, t: f64, scale: f32, wobble: f32, flow: f32) -> Vec<pblood.contract.SegInst> {
@@ -53,6 +64,7 @@ pub fn at(seed: u32, t: f64, scale: f32, wobble: f32, flow: f32) -> Vec<pblood.c
         out.push(pblood.contract.SegInst {
             ax: x, ay: y, bx: nx, by: ny,
             r0, r1, depth: 0.5 * (d0 + d1), kind: 0.0,
+            was_ax: x, was_ay: y, was_bx: nx, was_by: ny,
         })
         x = nx; y = ny
         rx.push(x); ry.push(y); rth.push(theta); ru.push(u1); rd.push(d1); rr.push(r1)
@@ -91,6 +103,7 @@ pub fn at(seed: u32, t: f64, scale: f32, wobble: f32, flow: f32) -> Vec<pblood.c
             out.push(pblood.contract.SegInst {
                 ax: px, ay: py, bx: qx, by: qy,
                 r0: pr0, r1: pr1, depth: std.num.clamp(pdepth - 0.04 * ku1, 0.05, 0.95), kind: 1.0,
+                was_ax: px, was_ay: py, was_bx: qx, was_by: qy,
             })
             px = qx; py = qy
         }
@@ -119,6 +132,7 @@ pub fn at(seed: u32, t: f64, scale: f32, wobble: f32, flow: f32) -> Vec<pblood.c
                 ax, ay, bx, by,
                 r0: 0.0024 * scale, r1: 0.0007 * scale,
                 depth: std.num.clamp(rd[ti] - 0.02, 0.05, 0.95), kind: 2.0,
+                was_ax: ax, was_ay: ay, was_bx: bx, was_by: by,
             })
         }
         ti += 1

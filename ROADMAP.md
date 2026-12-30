@@ -339,11 +339,26 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
 
 ### Justesse des images
 
-- [ ] **Compter la caméra dans les vitesses (défaut).** `g3` ne décrit que le mouvement propre du spécimen, jamais le zoom, le
-  panoramique ni la rotation ; `fern` et `physarum` y écrivent zéro. Constaté à la lecture du shader, pas encore mesuré : un
-  mouvement de caméra rapide reste net, la passe EXR `velocity` est incomplète, et le critique temporel de M7 (§ 6) recalerait mal
-  ses images. Transmettre au shader la caméra de l’image précédente. Vérifier, sur un spécimen immobile et pour chacun des trois
-  mouvements, que l’image précédente recalée par `g3` retombe sur l’image courante ; puis réenregistrer `pblood golden`.
+- [x] **Caméra comptée dans les vitesses.** `g3` ne décrivait que le mouvement propre du spécimen, et `fern` et `physarum` y écrivaient
+  zéro : un mouvement de caméra rapide restait net. Chaque image connaît maintenant la caméra de la précédente, son compris.
+  - **Vérifié** en recalant la densité de l’image précédente avec `g3` (720p, `--strict`). Part de l’écart entre les deux images qui
+    reste ; 1 : pas mieux que d’ignorer le mouvement.
+
+    | Mouvement | Avant | Après |
+    |---|---|---|
+    | caméra (zoom, panoramique, rotation), `cells` | 1,00 | **0,01 à 0,18** |
+    | caméra, `voronoi`, `vogel`, `fern`, `venation`, `physarum` | 1,00 à 1,06 | **0,002 à 0,07** |
+    | caméra, `laminar` | 0,98 à 1,00 | **0,08 à 0,15** |
+    | fougère qui se déroule, caméra fixe | 1,00 | **0,06** |
+    | dérive de `cells` / `voronoi`, caméra fixe | 1,11 / 1,72 | **0,73 / 0,63** |
+
+  - **Trouvé par cette mesure** : `cells` et `voronoi` annonçaient leur dérive à l’envers, et `venation` donnait à ses nervures immobiles
+    le mouvement de leur halo (8,0 → 1,5, pour 0,1 px par image). Le flou décalait aussi l’image d’environ 7 % de sa longueur : il est centré.
+  - Densité, normales et profondeur identiques bit à bit sur les 81 images de l’essai. `pblood golden` réenregistré : l’ancien moteur
+    donnait encore les 66 images de référence, le nouveau en change 65.
+  - **Coût** en 4K, trois passes alternées, machine chargée : sous le bruit de mesure.
+  - Reste : sur une coupe, la vitesse est celle de l’image suivante ; `physarum` n’a que celle de la caméra ; le flou est borné à 24 px en
+    1080p, donc deux clés de caméra posées à moins d’une image d’écart font une image filée.
 - [ ] **Étendre `pblood golden` à la 4K et à l’EXR.** Ces sorties, celles du master et de l’archivage, ne sont pas couvertes (§ 5).
   Ajouter quelques images de chacune, passes du G-buffer comprises. Vérifier qu’une erreur volontaire propre à la 4K, puis une
   autre dans l’écriture EXR, sont toutes deux trouvées, et noter le temps ajouté au contrôle.

@@ -74,8 +74,12 @@ struct FrameU {
     float trail_drift_y;
     float trail_grow;
     float trail_spin;
+    float was_x;
+    float was_y;
+    float was_zoom;
+    float was_roll;
 };
-static_assert(sizeof(FrameU) == 288, "FrameU: size");
+static_assert(sizeof(FrameU) == 304, "FrameU: size");
 static_assert(alignof(FrameU) == 4, "FrameU: align");
 static_assert(__builtin_offsetof(FrameU, width) == 0, "FrameU.width: offset");
 static_assert(__builtin_offsetof(FrameU, height) == 4, "FrameU.height: offset");
@@ -149,6 +153,10 @@ static_assert(__builtin_offsetof(FrameU, trail_drift_x) == 272, "FrameU.trail_dr
 static_assert(__builtin_offsetof(FrameU, trail_drift_y) == 276, "FrameU.trail_drift_y: offset");
 static_assert(__builtin_offsetof(FrameU, trail_grow) == 280, "FrameU.trail_grow: offset");
 static_assert(__builtin_offsetof(FrameU, trail_spin) == 284, "FrameU.trail_spin: offset");
+static_assert(__builtin_offsetof(FrameU, was_x) == 288, "FrameU.was_x: offset");
+static_assert(__builtin_offsetof(FrameU, was_y) == 292, "FrameU.was_y: offset");
+static_assert(__builtin_offsetof(FrameU, was_zoom) == 296, "FrameU.was_zoom: offset");
+static_assert(__builtin_offsetof(FrameU, was_roll) == 300, "FrameU.was_roll: offset");
 
 struct CellInst {
     float x;
@@ -180,8 +188,12 @@ struct SegInst {
     float r1;
     float depth;
     float kind;
+    float was_ax;
+    float was_ay;
+    float was_bx;
+    float was_by;
 };
-static_assert(sizeof(SegInst) == 32, "SegInst: size");
+static_assert(sizeof(SegInst) == 48, "SegInst: size");
 static_assert(alignof(SegInst) == 4, "SegInst: align");
 static_assert(__builtin_offsetof(SegInst, ax) == 0, "SegInst.ax: offset");
 static_assert(__builtin_offsetof(SegInst, ay) == 4, "SegInst.ay: offset");
@@ -191,6 +203,10 @@ static_assert(__builtin_offsetof(SegInst, r0) == 16, "SegInst.r0: offset");
 static_assert(__builtin_offsetof(SegInst, r1) == 20, "SegInst.r1: offset");
 static_assert(__builtin_offsetof(SegInst, depth) == 24, "SegInst.depth: offset");
 static_assert(__builtin_offsetof(SegInst, kind) == 28, "SegInst.kind: offset");
+static_assert(__builtin_offsetof(SegInst, was_ax) == 32, "SegInst.was_ax: offset");
+static_assert(__builtin_offsetof(SegInst, was_ay) == 36, "SegInst.was_ay: offset");
+static_assert(__builtin_offsetof(SegInst, was_bx) == 40, "SegInst.was_bx: offset");
+static_assert(__builtin_offsetof(SegInst, was_by) == 44, "SegInst.was_by: offset");
 
 struct FieldInst {
     uint kind;

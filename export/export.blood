@@ -150,7 +150,7 @@ priv fn plane_note(p: pblood.contract.Plane) -> str {
         .Density => "RGB absorbance tint, premultiplied; A coverage",
         .Normal => "RGB view-space normal XYZ; A optical path difference in waves",
         .Depth => "R linear depth 0..1; G signed circle of confusion in px; B emission; A surface flag",
-        .Velocity => "RG screen-space velocity in px per frame; B zero",
+        .Velocity => "RG screen-space velocity in px per frame, y down, camera included; B zero",
     }
 }
 

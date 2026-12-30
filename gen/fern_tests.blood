@@ -11,3 +11,19 @@ test "fern morphogenesis is deterministic and unrolls with t" {
     let dy = (later[53].by - a[53].by).abs()
     assert dx + dy > 0.05
 }
+
+test "each segment knows where it was a frame earlier" {
+    let dt = 1.0 / 60.0
+    let now = moving(9, 2.0, dt, 1.0, 1.0, 0.3)
+    let was = at(9, 2.0 - dt, 1.0, 1.0, 0.3)
+    assert now.len() == was.len()
+    let far: f32 = 0.0
+    for i in 0..now.len() {
+        assert now[i].was_ax == was[i].ax && now[i].was_by == was[i].by
+        far = std.num.max(far, (now[i].bx - now[i].was_bx).abs())
+    }
+    // it unrolls, and by less than a segment
+    assert far > 0.001 && far < 0.02
+    // as many segments at any age
+    for t in [0.0f64, 0.5, 3.0, 9.0] { assert at(9, t, 1.0, 1.0, 0.3).len() == now.len() }
+}

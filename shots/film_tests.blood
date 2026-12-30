@@ -30,3 +30,26 @@ test "compose is pure across all generator families" {
     let ven = compose(f, Assets {}, 60, 640, 360, Overrides { generator: .Some(.Venation) })
     assert ven.segs.len() > 80 && ven.u.seg_count == ven.segs.len().to_u32()
 }
+
+test "each frame knows the camera of the one before, sound included" {
+    let f = decode_film("{ \"fps\": 60, \"shots\": [
+      { \"seconds\": 1, \"seed\": 5, \"zoom_to\": 1.5, \"pan_x\": 0.2, \"roll\": 0.3, \"audio\": [{ \"param\": \"zoom\", \"band\": \"bass\", \"amount\": 0.5 }],
+        \"tracks\": [{ \"param\": \"pan_y\", \"keys\": [{ \"t\": 0, \"v\": 0 }, { \"t\": 1, \"v\": 0.4 }] }] },
+      { \"generator\": \"fern\", \"seconds\": 1, \"seed\": 6, \"pan_x\": 0.6, \"transition\": { \"kind\": \"dissolve\", \"seconds\": 0.5 }, \"layers\": [{ \"generator\": \"vogel\" }] } ] }")?
+    let levels: Vec<f32> = []
+    for i in 0..120u64 { for _ in 0..5 { levels.push((i % 7).to_f32() / 7.0) } }
+    let a = Assets { sound: pblood.sound.Features { frames: 120, levels } }
+    for n in [1u64, 30, 59, 60, 61, 80, 100] {
+        let x = compose(f, a, n, 640, 360, Overrides {})
+        let y = compose(f, a, n - 1, 640, 360, Overrides {})
+        // the tail of the first shot goes on under the transition
+        assert (x.u.was_x - y.u.cam_x).abs() < 0.00001 && (x.u.was_y - y.u.cam_y).abs() < 0.00001
+        assert (x.u.was_zoom - y.u.cam_zoom).abs() < 0.00001 && (x.u.was_roll - y.u.cam_roll).abs() < 0.00001
+    }
+    // a shot opens at the pace it goes on at, whatever came before the cut
+    let first = compose(f, a, 60, 640, 360, Overrides {}).ub
+    assert (first.cam_x - first.was_x - 0.01).abs() < 0.002
+    // its layers move with it
+    let l = compose(f, a, 100, 640, 360, Overrides {})
+    assert l.layers[0].was_x == l.u.was_x && l.layers[0].was_zoom == l.u.was_zoom
+}

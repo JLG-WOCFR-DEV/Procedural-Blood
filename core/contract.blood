@@ -166,7 +166,7 @@ pub const MAX_OVERLAYS: u64 = 16
 pub const MAX_TEXTS: u64 = 32
 pub const MAX_LUTS: u64 = 8
 
-/// Per-frame uniforms (288 bytes, 16-byte aligned), bound at `buffer(0)` of every kernel.
+/// Per-frame uniforms (304 bytes, 16-byte aligned), bound at `buffer(0)` of every kernel.
 @repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
 pub struct FrameU {
     // resolution
@@ -259,6 +259,11 @@ pub struct FrameU {
     pub trail_drift_y: f32
     pub trail_grow: f32
     pub trail_spin: f32
+    /// The camera one frame earlier: what `g3` measures its motion from.
+    pub was_x: f32
+    pub was_y: f32
+    pub was_zoom: f32
+    pub was_roll: f32
 }
 
 /// One hero cell produced by Blood morphogenesis (`buffer(1)` for `Cells`).
@@ -285,6 +290,11 @@ pub struct SegInst {
     pub r1: f32
     pub depth: f32
     pub kind: f32
+    /// Its ends one frame earlier.
+    pub was_ax: f32
+    pub was_ay: f32
+    pub was_bx: f32
+    pub was_by: f32
 }
 
 /// One spatial falloff (`buffer(3)`), evaluated per instance. See `core/fields.blood`.
@@ -360,7 +370,7 @@ pub enum Plane {
     Normal
     /// rgba16f: linear depth in [0, 1] (x), signed CoC px (y), emission (z), surface flag (w).
     Depth
-    /// rg16f: screen-space velocity in px per frame.
+    /// rg16f: screen-space velocity in px per frame, camera included: what is at `x` was at `x - v` one frame earlier.
     Velocity
 }
 

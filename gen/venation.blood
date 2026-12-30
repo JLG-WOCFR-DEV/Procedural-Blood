@@ -154,6 +154,7 @@ pub fn build_skeleton(seed: u32, density: f32, scale: f32) -> Vec<pblood.contrac
         out.push(pblood.contract.SegInst {
             ax: a.x, ay: a.y, bx: b.x, by: b.y,
             r0, r1, depth, kind: birth_norm,
+            was_ax: a.x, was_ay: a.y, was_bx: b.x, was_by: b.y,
         })
     }
     out

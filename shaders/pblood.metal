@@ -17,7 +17,7 @@
 //   g0 rgba16f  absorbance tint rgb (premultiplied) + density a
 //   g1 rgba16f  normal xyz + optical path difference w
 //   g2 rgba16f  depth x, signed CoC px y, emission z, surface flag w
-//   g3 rg16f    velocity px/frame
+//   g3 rg16f    velocity px/frame, camera included
 
 constant float PI = 3.14159265358979;
 constant float TAU = 6.28318530717959;
@@ -101,6 +101,13 @@ inline float2 field_of(float2 px, constant FrameU &u) {
     return q + float2(u.cam_x, u.cam_y);
 }
 
+// Velocity in px per frame of the point `p` of a specimen that moved by `v` field units in the frame
+inline float2 velocity_px(float2 p, float2 v, constant FrameU &u) {
+    float2 now = rot((p - float2(u.cam_x, u.cam_y)) * max(u.cam_zoom, 1e-3), -u.cam_roll);
+    float2 was = rot((p - v - float2(u.was_x, u.was_y)) * max(u.was_zoom, 1e-3), -u.was_roll);
+    return (now - was) * u.height;
+}
+
 // Biases a membrane's noise `d` so that it opens first around a point: `v` is the way from it, in
 // picture heights. The disc grows at the pace of the opened share of the picture.
 inline float opened(float d, float2 v, constant FrameU &u) {
@@ -151,6 +158,11 @@ inline CapHit sd_tapered_capsule(float2 p, float2 a, float2 b, float r0, float r
     out.r = r;
     out.dp = dp;
     return out;
+}
+
+// How far the point at `h` along a segment moved in the frame, in field units
+inline float2 seg_motion(SegInst sg, float h) {
+    return mix(float2(sg.ax - sg.was_ax, sg.ay - sg.was_ay), float2(sg.bx - sg.was_bx, sg.by - sg.was_by), h);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -443,6 +455,7 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
     float3 normal = float3(0.0, 0.0, 1.0);
     float dsum = 0.0, wsum = 0.0;
     float2 vel = float2(0.0);
+    float seen = 0.0;
 
     uint heroes = atomic_load_explicit(&tg_heroes, memory_order_relaxed);
     for (int l = 0; l <= LAYERS; l++) {
@@ -459,6 +472,9 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
             opd += s.opd * h.alpha;
             emission += s.emission * a;
             if (a > 0.2) normal = s.normal;
+            // heroes barely drift: they hide the motion behind them
+            vel *= 1.0 - a;
+            seen = mix(seen, 1.0, a);
             dsum += h.depth * a * 2.0;
             wsum += a * 2.0;
         }
@@ -505,12 +521,14 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
             dsum += tc.depth * wl;
             wsum += wl;
         }
-        float2 vfield = float2(0.35, 0.12) * u.flow * par * (1.0 + 0.2 * float(l)) * inv_sc;
-        vel += vfield * layer_a;
+        // `drift` moves the lattice under the pixel: the cells go the other way
+        float2 vfield = -float2(0.35, 0.12) * u.flow * par * (1.0 + 0.2 * float(l)) * inv_sc / lsc;
+        vel = mix(vel, vfield, layer_a);
+        seen = mix(seen, 1.0, layer_a);
     }
 
     float depth = wsum > 1e-4 ? dsum / wsum : 1.0;
-    float2 vpx = vel * u.cam_zoom * u.height * u.dt;
+    float2 vpx = velocity_px(p, vel / max(seen, 1e-3) * u.dt, u);
     g0.write(half4(half3(tint * alpha), half(alpha)), gid);
     g1.write(half4(half3(normalize(normal)), half(opd)), gid);
     g2.write(half4(half(depth), half(coc_px(depth, u)), half(emission), half(0.0)), gid);
@@ -648,7 +666,7 @@ kernel void gen_laminar(constant FrameU &u [[buffer(0)]],
     // Depth varies smoothly across stream sheets so macro rack focus glides across ribbons
     float depth = clamp(0.48 + 0.32 * sin(psi * 3.1 + p.y * 1.4) - st.y * 0.14, 0.08, 0.92);
     float2 vfield = laminar_vel(psi_g, u.flow);
-    float2 vpx = vfield * u.cam_zoom * u.height * u.dt;
+    float2 vpx = velocity_px(p, vfield * u.dt, u);
 
     g0.write(half4(half3(tint * alpha), half(alpha)), gid);
     g1.write(half4(half3(n), half(opd)), gid);
@@ -796,6 +814,8 @@ kernel void gen_voronoi(constant FrameU &u [[buffer(0)]],
     float alpha = 0.0, opd = 0.0, emission = 0.0;
     float3 normal = float3(0.0, 0.0, 1.0);
     float dsum = 0.0, wsum = 0.0;
+    float2 vel = float2(0.0);
+    float seen = 0.0;
 
     for (int s = 0; s < SLABS; s++) {
         float z = slab_z[s];
@@ -843,6 +863,8 @@ kernel void gen_voronoi(constant FrameU &u [[buffer(0)]],
         // Front-to-back transmittance over far->near slab order
         tint = mix(tint, slab_tint, slab_a);
         alpha = alpha + slab_a * (1.0 - alpha);
+        vel = mix(vel, -float2(0.08, 0.03) * u.flow / par, slab_a);
+        seen = mix(seen, 1.0, slab_a);
         opd += (strut * 0.75 + rim_ridge * 0.45 + (1.0 - vh.f1) * 0.22) * (0.55 + 0.45 * (1.0 - z));
         emission += slab_em * (0.4 + 0.6 * slab_a);
         if (slab_a > 0.22) normal = normalize(mix(normal, n3, slab_a));
@@ -854,7 +876,7 @@ kernel void gen_voronoi(constant FrameU &u [[buffer(0)]],
     }
 
     float depth = wsum > 1e-4 ? dsum / wsum : clamp(0.5 + 0.6 * (p.y - u.cam_y), 0.05, 0.95);
-    float2 vpx = float2(0.08, 0.03) * u.flow * u.cam_zoom * u.height * u.dt;
+    float2 vpx = velocity_px(p, vel / max(seen, 1e-3) * u.dt, u);
     g0.write(half4(half3(tint * alpha), half(alpha)), gid);
     g1.write(half4(half3(normal), half(opd)), gid);
     g2.write(half4(half(depth), half(coc_px(depth, u)), half(emission), half(0.85)), gid);
@@ -999,7 +1021,7 @@ kernel void gen_vogel(constant FrameU &u [[buffer(0)]],
     float3 normal = normalize(float3(gnorm * 0.85, 1.0));
 
     float2 v_tang = float2(-p.y, p.x) * (0.12 + 0.28 * u.flow);
-    float2 vpx = v_tang * u.cam_zoom * u.height * u.dt;
+    float2 vpx = velocity_px(p, v_tang * u.dt, u);
 
     g0.write(half4(half3(tint * alpha), half(alpha)), gid);
     g1.write(half4(half3(normal), half(opd)), gid);
@@ -1047,6 +1069,7 @@ kernel void gen_fern(constant FrameU &u [[buffer(0)]],
 
     float hair_a = 0.0, hair_opd = 0.0, hair_em = 0.0;
     float hair_depth = 0.5;
+    float2 stem_v = float2(0.0), hair_v = float2(0.0);
 
     for (uint wi = 0; wi < SEG_WORDS; wi++)
     for (uint m = atomic_load_explicit(&tg_mask[wi], memory_order_relaxed); m != 0u; m &= m - 1u) {
@@ -1065,6 +1088,7 @@ kernel void gen_fern(constant FrameU &u [[buffer(0)]],
                 hair_opd += ha * 0.32;
                 hair_em += ha * 0.85;
                 hair_depth = sg.depth;
+                hair_v = seg_motion(sg, ch.t);
             }
         } else {
             // Smooth union of rachis (kind 0) and L-system pinnae (kind 1)
@@ -1077,6 +1101,7 @@ kernel void gen_fern(constant FrameU &u [[buffer(0)]],
                 stem_dp = ch.dp;
                 stem_t = ch.t;
                 stem_kind = sg.kind;
+                stem_v = seg_motion(sg, ch.t);
             }
         }
     }
@@ -1109,7 +1134,8 @@ kernel void gen_fern(constant FrameU &u [[buffer(0)]],
     g0.write(half4(half3(tint * alpha), half(alpha)), gid);
     g1.write(half4(half3(normal), half(opd)), gid);
     g2.write(half4(half(depth), half(coc_px(depth, u)), half(emission), half(0.15)), gid);
-    g3.write(half4(0.0h, 0.0h, 0.0h, 0.0h), gid);
+    float hair_w = hair_a / max(hair_a + inside * 0.68 + rim * 0.88, 1e-3);
+    g3.write(half4(half2(velocity_px(p, mix(stem_v, hair_v, hair_w), u)), 0.0h, 0.0h), gid);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1284,7 +1310,9 @@ kernel void gen_venation(constant FrameU &u [[buffer(0)]],
     float2 gn = (rr > 1e-3 && cyl > 1e-3) ? (v_dp / max(v_r, 1e-5)) / max(cyl, 0.2) : float2(0.0);
     float3 normal = normalize(float3(gn * 0.85, 1.0));
     float depth = (vein_a > 0.05) ? v_depth : clamp(0.38 + 0.52 * (p.y * p.y) / (sc * sc) + 0.14 * (p.x / sc), 0.12, 0.92);
-    float2 vpx = pst.zw * u.cam_zoom * u.height * u.dt * 0.15;
+    // the veins grow in place: only the halo around them drifts
+    float halo_w = phys * 0.28 / max(vein_a * 0.90 + phys * 0.28 + lamina, 1e-3);
+    float2 vpx = velocity_px(p, pst.zw * u.dt * 0.15 * halo_w, u);
 
     g0.write(half4(half3(tint * alpha), half(alpha)), gid);
     g1.write(half4(half3(normal), half(opd)), gid);
@@ -1473,7 +1501,8 @@ kernel void gen_physarum(constant FrameU &u [[buffer(0)]],
     g0.write(half4(half3(tint * alpha), half(alpha)), gid);
     g1.write(half4(half3(n), half(opd)), gid);
     g2.write(half4(half(depth), half(coc_px(depth, u)), half(emission), half(0.25)), gid);
-    g3.write(half4(0.0h), gid);
+    // the network grows and fades in place: only the camera moves it
+    g3.write(half4(half2(velocity_px(p, float2(0.0), u)), 0.0h, 0.0h), gid);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1997,7 +2026,8 @@ kernel void dof_comp(constant FrameU &u [[buffer(0)]],
             float3 acc = c;
             const int MB_TAPS = 6;
             for (int i = 1; i <= MB_TAPS; i++) {
-                float s = (float(i) / float(MB_TAPS) - 0.5);
+                // as far before as after, so that the picture blurs without shifting
+                float s = (float(i) - 0.5) / float(MB_TAPS) - 0.5;
                 acc += lens_at(uv + vel * s * inv, u, scene, dof_near, dof_far);
             }
             c = acc / float(MB_TAPS + 1);
