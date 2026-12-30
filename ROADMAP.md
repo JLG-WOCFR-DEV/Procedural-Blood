@@ -377,9 +377,12 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
     celles du film lu depuis le début, avec un ou deux pas de calcul à l'entrée.
   - **Limite** : changer pendant la lecture ce qui fait une traînée la recalcule en entier au tour suivant ; la dernière image reste
     affichée pendant ce temps.
-- [ ] **Isoler une couche.** Dans le graphe, afficher un spécimen seul ou le masquer le temps de régler la fusion.
-  Si sa forme alimente une autre traînée par `trail.of`, continuer à la calculer. En quittant ce mode à la même image,
-  retrouver le rendu initial bit à bit, sans toucher au JSON ni à l’historique d’annulation.
+- [x] **Isoler une couche.** Dans le graphe, sur un générateur ou une fusion, `A` affiche ce spécimen seul et `E` le masque ; la même touche
+  ramène tout. Il apparaît tel que sa fusion l'apporte (dosage, lumière, membrane). Ce qui est masqué reste calculé, simulation et traînée, et nourrit toujours les
+  traînées des autres (`trail.of`). Le JSON, l'annulation, l'export et les captures n'en savent rien.
+  - **Vérifié** sur [`layers_01`](films/layers_01.json) et [`wake_01`](films/wake_01.json), en 16 bits, en 720p : 24 images où une ou deux couches sont masquées, transitions
+    comprises, sont identiques bit à bit à celles du même film monté sans elles. Au retour, 8 images sur 8 sont celles du film, sans un pas de calcul à refaire.
+  - **Limite** : un plan à la fois ; ajouter ou retirer un plan ou une couche ramène tout.
 - [x] **Comparer deux variantes en mouvement.** `pblood view --film F --shot N --compare 3,7` joue le film avec l'une des deux variantes de
   `pblood vary` ; `B` passe à l'autre sur la même image, son et caméra compris, `Y` garde celle qui est affichée. Une retouche s'applique aux deux.
   Rien n'est écrit dans le film avant `Y` puis Cmd+S. La variante cachée a son propre moteur, qui avance avec le film.

@@ -27,6 +27,8 @@
 ///   S              snapshot (PNG16)
 ///   N              graph: the film as nodes and wires (see board.blood)
 ///   X              graph: remove the selected node
+///   A              graph: show the selected specimen alone, or all of them again
+///   E              graph: hide the selected specimen, or take it back
 ///   - / =          graph: zoom out / in, Shift+= back to following the playhead
 ///   Esc            quit
 namespace pblood.app
@@ -104,6 +106,9 @@ pub enum Msg {
     CutOut
     Sweep
     DropDraft
+    Alone
+    LeaveOut
+    ShowAll
 }
 
 pub struct State {
@@ -207,6 +212,8 @@ pub struct State {
     pub sound_cues: u64 = 0
     pub sound_since: u64 = 0
     pub board: Board = Board {}
+    /// The specimens kept out of the picture for a while.
+    pub aside: Aside = Aside {}
 }
 
 /// Delay without a new edit before an expensive change is shown.
@@ -237,6 +244,7 @@ priv fn follow(mut s: State) {
     s.shots = s.film.shots.len()
     if s.frame >= s.total { s.frame = s.total - 1 }
     if s.span is .Some(p) { s.span = p.within(s.total, s.fps) }
+    follow_aside(mut s)
 }
 
 /// Takes `s.doc.text` as the film. The text was checked when it was written.
@@ -421,6 +429,9 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.CutOut => { if on_board(s) { cut_out(mut s, now) } },
         Msg.Sweep => { sweep(mut s, now) },
         Msg.DropDraft => { show_net(mut s); s.status = "back to the film" },
+        Msg.Alone => { alone(mut s) },
+        Msg.LeaveOut => { leave_out(mut s) },
+        Msg.ShowAll => { show_all(mut s) },
     }
 }
 
@@ -436,7 +447,7 @@ pub fn overrides(s: State) -> pblood.shots.Overrides {
     let generator: Option<pblood.contract.Generator> = if s.gen_ov == 0 { .None } else { .Some(pblood.contract.Generator.from_id(s.gen_ov - 1)) }
     let focus: Option<f32> = if s.focus_ov < 0.0 { .None } else { .Some(s.focus_ov) }
     let debug_view = pblood.contract.DebugView.from_id(s.debug_ov)
-    pblood.shots.Overrides { mode, generator, focus, debug_view, trail_reach: TRAIL_REACH }
+    pblood.shots.Overrides { mode, generator, focus, debug_view, trail_reach: TRAIL_REACH, unseen: s.aside.unseen }
 }
 
 priv fn line(mut v: ui.View<Msg>, key: str, text: str, st: ui.StyleId) { v.text(key, text, st) }
@@ -494,6 +505,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char('y'), none, Msg.KeepSide)
     if on_board(s) {
         v.key(.Char('x'), none, Msg.CutOut)
+        v.key(.Char('a'), none, Msg.Alone)
+        v.key(.Char('e'), none, Msg.LeaveOut)
         v.key(.Delete, none, Msg.CutOut)
         v.key(.Char('-'), none, Msg.Zoom { k: 0.8 })
         v.key(.Char('='), none, Msg.Zoom { k: 1.25 })
@@ -554,6 +567,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     }
                 }
                 sides_row(s, mono, mut v)
+                aside_row(s, mono, mut v)
                 ui.kit.segments(mut v, "tabs", ["shot", "look", "stats", "graph"], s.tab.to_u64(), PANEL_W, .Dark, { i => Msg.Tab { i: i.to_u32() } })
                 if s.tab == 0 {
                     ui.kit.segments(mut v, "modes", ["bright", "phase", "dark", "dic"], s.film.shots[shot].mode.id().to_u64(), PANEL_W, .Dark, { i => Msg.SetMode { m: i.to_u32() } })
@@ -1140,7 +1154,7 @@ priv fn State.report(s: State) -> str {
         for k in shown_knobs(s) { if k.target == want { t = "${k.label}=${dec(k.value.to_f64())} ${k.mark}" } }
         t
     } else { "-" }
-    "studio: ${if s.sound_len > 0.0 { "sound at most ${dec(s.sound_off)} ms off, ${s.sound_cues} starts, " } else { "" }}frame ${s.frame}/${s.total - 1} ${if s.span is .Some(p) { "loop ${p.first}..${p.last} turns ${s.turns} at most ${dec(s.turn_ms)} ms at the turn and ${dec(s.wait_ms)} elsewhere, ${s.cut_short} short, ready in ${dec(s.ready_ms)} ms, " } else { "" }}${if paired(s) { "variation ${s.sides[s.shown].id} of ${s.sides[0].id} and ${s.sides[1].id}, ${s.flips} flips in at most ${dec(s.flip_ms)} ms, gpu ${pblood.stats.mib(s.gpu_mem)} MiB, " } else { "" }}shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered}${if s.rough { " rough" } else if s.readying { " ahead" } else { "" }} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
+    "studio: ${if s.sound_len > 0.0 { "sound at most ${dec(s.sound_off)} ms off, ${s.sound_cues} starts, " } else { "" }}frame ${s.frame}/${s.total - 1} ${if s.span is .Some(p) { "loop ${p.first}..${p.last} turns ${s.turns} at most ${dec(s.turn_ms)} ms at the turn and ${dec(s.wait_ms)} elsewhere, ${s.cut_short} short, ready in ${dec(s.ready_ms)} ms, " } else { "" }}${if paired(s) { "variation ${s.sides[s.shown].id} of ${s.sides[0].id} and ${s.sides[1].id}, ${s.flips} flips in at most ${dec(s.flip_ms)} ms, gpu ${pblood.stats.mib(s.gpu_mem)} MiB, " } else { "" }}shot ${c.shot + 1} ${if aside(s) { "(${aside_note(s)}) " } else { "" }}tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered}${if s.rough { " rough" } else if s.readying { " ahead" } else { "" }} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
 }
 
 /// The window closed on unsaved edits: keep them in a file of their own.

@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 196 tests
+blood test                                   # 201 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -334,6 +334,9 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
   is kept ready, so that every turn shows, bit for bit, the frames of the film played from its beginning; when an edit changes it, the last
   picture stays while it is redone. `C` copies the bounds as `--from A --to B`, which `pblood render` takes, and `pblood view` to open on the same loop.
   `P` copies the whole export command, and says so when the file does not hold yet what is on screen. The loop is not written to the film.
+- **One specimen alone**: in the graph (`N`), select a generator or a merge of a shot that has layers, then `A` shows its specimen alone and `E`
+  hides it; again, and it all comes back. It shows as its merge brings it: amount, light and membrane included. Only the picture on screen changes: the film, its undo steps, its
+  exports and its snapshots keep every layer. What is hidden is stepped all the same, simulation and trail, and still makes the trails of others (`of`).
 - **Two variations in motion**: `pblood view --film F --shot N --compare 3,7` plays the film over that shot with variation 3 or 7, as `pblood vary`
   numbers them for the same `--seed` and `--spread` (0 is the shot as it is). `B` shows the other on the same frame, while the film plays and the
   sound goes on. An edit goes to both, except on what tells them apart. `Y` keeps the one on screen, in one undo step; `neither` goes back to
@@ -447,6 +450,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `agent/server.blood`, `agent/edit.blood`, `agent/preview.blood` | `pblood mcp`: film tools for agents, validated JSON edits, strip and motion curve of a preview |
 | `app/viewer.blood`, `app/panel.blood` | `pkg/ui` window and its loop; knobs, timeline strip, histogram |
 | `app/looping.blood` | the loop: its bounds, its sound, what each turn starts from |
+| `app/isolate.blood` | a specimen shown alone or hidden while a merge is being set |
 | `app/versus.blood` | two variations compared in motion, each on its engine; the export command |
 | `app/studio.blood`, `app/replay.blood` | what a knob edits, undo and keyframes; event scripts for tests |
 | `app/nodes.blood`, `app/board.blood`, `app/board_view.blood` | graph editor: placement of the cards and hit tests; wiring, drafts and pieces; drawing |

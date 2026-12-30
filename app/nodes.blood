@@ -27,7 +27,7 @@ pub struct Sheet {
 priv fn card_h(n: pblood.graph.Node) -> f32 { HEAD_H + NOTE_H + 5.0 + n.kind.ports().len().to_f32() * PORT_H }
 
 /// Merges under `i`, down to the shot's own generator.
-priv fn depth(g: pblood.graph.Graph, i: u64) -> u64 {
+fn depth(g: pblood.graph.Graph, i: u64) -> u64 {
     let n: u64 = 0
     let at = i
     while g.nodes[at].kind == .Merge && n <= pblood.contract.MAX_LAYERS {

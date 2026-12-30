@@ -73,7 +73,7 @@ priv fn socket_dot(mut v: ui.View<Msg>, l: Lens, at: (f32, f32), color: ui.Color
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - r, y: y - r, w: 2.0 * r, h: 2.0 * r }, fill: if full || wanted { color } else { ink(10, 26, 28, 1.0) }, radius: r, border_w: 1.4, border_color: color })
 }
 
-priv fn card(s: State, i: u64, c: Card, l: Lens, here: bool, mut v: ui.View<Msg>) {
+priv fn card(s: State, i: u64, c: Card, l: Lens, here: bool, unseen: bool, mut v: ui.View<Msg>) {
     let n = s.board.net.nodes[i]
     let (x, y) = l.to_window((c.x, c.y))
     let z = l.z
@@ -83,9 +83,10 @@ priv fn card(s: State, i: u64, c: Card, l: Lens, here: bool, mut v: ui.View<Msg>
     let edge = if on { ink(255, 214, 120, 1.0) } else if loose { ink(232, 122, 98, 1.0) } else { tint.with_alpha(if here { 0.45 } else { 0.22 }) }
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: CARD_W * z, h: c.h * z }, fill: if here { ink(16, 40, 42, 1.0) } else { ink(11, 28, 30, 1.0) }, radius: 5.0 * z, border_w: if on { 2.0 } else { 1.0 }, border_color: edge })
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x + 1.0, y: y + 1.0, w: 3.0, h: 20.0 * z }, fill: tint, radius: 1.5 })
-    let bright = if here { ink(236, 251, 242, 1.0) } else { ink(170, 200, 188, 1.0) }
+    let bright = if unseen { ink(96, 122, 113, 1.0) } else if here { ink(236, 251, 242, 1.0) } else { ink(170, 200, 188, 1.0) }
     let dim = ink(120, 156, 143, 1.0)
-    word(mut v, short(title_of(n), 22), x + 9.0 * z, y + 4.0 * z, (CARD_W - 18.0) * z, 15.0 * z, bright, 11.5 * z)
+    word(mut v, short(title_of(n), if unseen { 14 } else { 22 }), x + 9.0 * z, y + 4.0 * z, (CARD_W - 18.0) * z, 15.0 * z, bright, 11.5 * z)
+    if unseen { word(mut v, "hidden", x + (CARD_W - 44.0) * z, y + 5.0 * z, 40.0 * z, 13.0 * z, ink(255, 214, 120, 1.0), 9.5 * z) }
     // below half size only the titles can be read
     if z >= 0.5 {
         word(mut v, short(note_of(n), 28), x + 9.0 * z, y + 21.0 * z, (CARD_W - 14.0) * z, 13.0 * z, dim, 9.0 * z)
@@ -121,11 +122,12 @@ fn board_view(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 let name = if k < s.film.shots.len() { "shot ${k + 1}   ${dec(s.film.shots[k].seconds)} s" } else { "shot ${k + 1}" }
                 word(mut v, name, 10.0, y + 3.0, 200.0, 14.0, if k == shot { ink(255, 214, 120, 1.0) } else { ink(96, 128, 118, 1.0) }, 10.5)
             }
+            let unseen = unseen_nodes(s)
             for i in 0..s.board.net.nodes.len() {
                 let c = sheet.cards[i]
                 let (x, y) = l.to_window((c.x, c.y))
                 if x > w || y > h || x + CARD_W * l.z < 0.0 || y + c.h * l.z < 0.0 { continue }
-                card(s, i, c, l, c.lane == shot, mut v)
+                card(s, i, c, l, c.lane == shot, unseen[i], mut v)
             }
         }
         let all = strands(s, sheet, l, w, h)
@@ -186,6 +188,7 @@ fn bench(s: State, w: f32, mut v: ui.View<Msg>) {
         } else {
             v.text("h1", "Drag from a plug, on the right of a card, to a socket or a card. Drag a socket to lift its wire.", text)
             v.text("h2", "Drag the background to move, scroll to pan, cmd+scroll or - = to zoom, x removes the selected node.", text)
+            v.text("h3", "In a shot with layers, a shows the selected specimen alone and e hides it, on screen only.", text)
         }
     }
 }
@@ -200,6 +203,7 @@ fn inspector(s: State, mut v: ui.View<Msg>) {
         v.text("id", "${n.id}   ${n.kind.label()}", head)
         v.button("cut_b", "remove", Msg.CutOut)
     }
+    aside_buttons(s, mut v)
     v.field("name", "name", s.board.typed ?? n.name(), ui.FieldSpec { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: 28.0 } }) { move t => Msg.Name { text: t } }
     let keys = n.kind.params()
     let side = v.style(ui.Style { color: .Some(ink(180, 220, 204, 1.0)), bg: .Some(ink(18, 44, 44, 1.0)), hover_bg: .Some(ink(30, 66, 64, 1.0)), radius: 3.0, font: ui.Font { size_pt: 12.0 }, pad: ui.Insets { left: 7.0, top: 0.0, right: 0.0, bottom: 0.0 } })

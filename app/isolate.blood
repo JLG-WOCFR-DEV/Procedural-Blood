@@ -1,0 +1,109 @@
+/// One specimen of a shot alone, or left out, while a merge is being set. Only the picture on screen
+/// changes: the film, its undo steps, its exports and its snapshots know nothing of it, and what is
+/// not seen is stepped all the same, so that it comes back as if it had never left.
+namespace pblood.app
+
+/// What is left out, and the film's shots and the shot's layers there were then.
+@derive(Copy)
+pub struct Aside { pub unseen: pblood.shots.Unseen = pblood.shots.Unseen {}, pub shots: u64 = 0, pub layers: u64 = 0 }
+
+fn aside(s: State) -> bool { s.aside.unseen.which != 0 }
+
+/// The shot and generator node `i` stands for, counted as in `TrailOf`: a merge stands for the layer
+/// it brings, a memory for the generator that has it.
+fn specimen_at(g: pblood.graph.Graph, i: u64) -> Option<(u64, u64)> {
+    let at = i
+    if g.nodes[at].kind == .Feedback { at = reader(g, g.nodes[at].id) ?? return .None }
+    if g.nodes[at].kind == .Generator {
+        for j in 0..g.nodes.len() { if g.nodes[j].kind == .Merge && g.nodes[j].one("over") == .Some(g.nodes[at].id.clone()) { at = j; break } }
+    }
+    let shot = g.shots_of()[at] ?? return .None
+    match g.nodes[at].kind { .Generator => .Some((shot, 0)), .Merge => .Some((shot, depth(g, at) + 1)), _ => .None }
+}
+
+/// The nodes whose specimen is left out of the picture.
+fn unseen_nodes(s: State) -> Vec<bool> {
+    let g = s.board.net
+    let out: Vec<bool> = Vec.filled(g.nodes.len(), false)
+    if !aside(s) || s.board.draft { return out }
+    for i in 0..g.nodes.len() { if specimen_at(g, i) is .Some((shot, on)) { out[i] = s.aside.unseen.has(shot, on) } }
+    out
+}
+
+/// The selected specimen, of a shot that has others.
+fn specimen_in_hand(s: State) -> Option<(u64, u64)> {
+    if !on_board(s) || s.board.draft { return .None }
+    let (shot, on) = specimen_at(s.board.net, s.board.picked() ?? return .None) ?? return .None
+    if shot >= s.film.shots.len() || s.film.shots[shot].layers.len() == 0 || on > s.film.shots[shot].layers.len() { return .None }
+    .Some((shot, on))
+}
+
+/// Shows the selected specimen alone, or all of them again when it already is.
+fn alone(mut s: State) { put_aside(mut s, true) }
+
+/// Leaves the selected specimen out, or takes it back.
+fn leave_out(mut s: State) { put_aside(mut s, false) }
+
+priv fn put_aside(mut s: State, others: bool) {
+    let (shot, on) = specimen_in_hand(s) ?? {
+        s.status = if s.board.draft { "finish the graph first: the picture shows the last complete film" } else { "select a generator or a merge of a shot that has layers" }
+        return
+    }
+    let n = s.film.shots[shot].layers.len()
+    let mine = 1u32 << on.to_u32()
+    let was: u32 = if s.aside.unseen.shot == shot { s.aside.unseen.which } else { 0 }
+    let rest = ((1u32 << (n + 1).to_u32()) - 1) ^ mine
+    let which = if !others { was ^ mine } else if was == rest { 0 } else { rest }
+    s.aside = Aside { unseen: pblood.shots.Unseen { shot, which }, shots: s.film.shots.len(), layers: n }
+    s.dirty = true
+    s.status = ""
+}
+
+fn show_all(mut s: State) {
+    if !aside(s) { return }
+    s.aside = Aside {}
+    s.dirty = true
+}
+
+/// Once shots or layers come or go, the numbers no longer say who is left out: everything shows again.
+fn follow_aside(mut s: State) {
+    if !aside(s) { return }
+    let q = s.aside
+    if s.film.shots.len() == q.shots && s.film.shots[q.unseen.shot].layers.len() == q.layers { return }
+    show_all(mut s)
+    s.status = "the layers changed: all of them show again"
+}
+
+/// What the picture lacks.
+fn aside_note(s: State) -> str {
+    let q = s.aside.unseen
+    let x = s.film.shots[q.shot]
+    let seen = ""
+    let out = ""
+    let shown: u64 = 0
+    for on in 0..x.layers.len() + 1 {
+        let name = if on == 0 { x.generator.label() } else { "${x.layers[on - 1].generator.label()} (layer $on)" }
+        if q.has(q.shot, on) { out.push(if out.is_empty() { name } else { " and $name" }) } else { shown += 1; seen.push(name) }
+    }
+    if shown == 0 { "shot ${q.shot + 1}: nothing" } else if shown == 1 { "shot ${q.shot + 1}: $seen alone" } else { "shot ${q.shot + 1}: without $out" }
+}
+
+/// Under the tabs' buttons, whatever the tab: the picture is not the film's.
+fn aside_row(s: State, mono: ui.StyleId, mut v: ui.View<Msg>) {
+    if !aside(s) { return }
+    v.row("aside", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+        v.button("all_b", "show all", Msg.ShowAll)
+        v.text("aside_t", aside_note(s), mono)
+    }
+}
+
+/// The two buttons of the selected specimen.
+fn aside_buttons(s: State, mut v: ui.View<Msg>) {
+    let (shot, on) = specimen_in_hand(s) ?? return
+    let q = s.aside.unseen
+    let rest = ((1u32 << (s.film.shots[shot].layers.len() + 1).to_u32()) - 1) ^ (1u32 << on.to_u32())
+    v.row("aside_two", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+        v.button("alone_b", if q.shot == shot && q.which == rest { "show all" } else { "show alone" }, Msg.Alone)
+        v.button("out_b", if q.has(shot, on) { "take back" } else { "hide" }, Msg.LeaveOut)
+    }
+}

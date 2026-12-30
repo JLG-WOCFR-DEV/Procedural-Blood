@@ -1,0 +1,93 @@
+namespace pblood.app
+
+/// Shot 1: a fern with two layers. Shot 0 has one specimen.
+priv fn layered() -> State fails { pblood.shots.SpecError } {
+    let text = "{ \"name\": \"t\", \"shots\": [
+      { \"generator\": \"cells\", \"seconds\": 2.0 },
+      { \"generator\": \"fern\", \"seconds\": 2.0, \"transition\": { \"kind\": \"noise\", \"seconds\": 0.5 }, \"trail\": { \"seconds\": 1.0 },
+        \"layers\": [{ \"generator\": \"physarum\", \"merge\": \"noise\" }, { \"generator\": \"cells\", \"merge\": \"depth\" }] } ] }"
+    let s = open_state(pblood.shots.decode_film(text)?, text)
+    s.frame = 200
+    update(mut s, Msg.Graph, 0)
+    s
+}
+
+priv fn pick(mut s: State, id: str) { s.board.pick = id.clone() }
+
+/// The names of the cards marked as hidden.
+priv fn marked(s: State) -> str {
+    let out = ""
+    let q = unseen_nodes(s)
+    for i in 0..q.len() { if q[i] { out.push("${s.board.net.nodes[i].id} ") } }
+    out
+}
+
+test "a generator, its merge and its memory stand for the same specimen" {
+    let g = layered()?.board.net
+    let of: Vec<(str, u64)> = [("s1.gen", 0), ("s1.merge1", 1), ("s1.merge2", 2)]
+    for (id, on) in of { assert specimen_at(g, g.find(id) ?? 999) == .Some((1, on)) }
+    let optics: Option<(u64, u64)> = .None
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].kind == .Optics { assert specimen_at(g, i) == optics }
+        if g.nodes[i].kind == .Feedback { assert specimen_at(g, i) == specimen_at(g, reader(g, g.nodes[i].id) ?? 999) }
+        if g.nodes[i].kind == .Merge { assert specimen_at(g, i) == specimen_at(g, g.find(g.nodes[i].one("over") ?? "") ?? 999) }
+    }
+}
+
+test "a specimen alone, then all of them, leaves the film and its undo steps as they were" {
+    let s = layered()?
+    let text = s.doc.text.clone()
+    pick(mut s, "s1.merge1")
+    update(mut s, Msg.Alone, 0)
+    assert s.aside.unseen == pblood.shots.Unseen { shot: 1, which: 5 }
+    assert overrides(s).unseen == s.aside.unseen && s.dirty && !s.pending
+    assert aside_note(s) == "shot 2: physarum (layer 1) alone"
+    // the export says that it is another picture
+    assert s.not_exported() == "   with every layer"
+    // the other way round, from its own generator
+    pick(mut s, s.board.net.nodes[s.board.net.find("s1.merge1") ?? 999].one("over") ?? "")
+    update(mut s, Msg.Alone, 0)
+    assert !aside(s) && s.doc.text == text && !s.doc.dirty() && s.doc.past.len() == 0
+    update(mut s, Msg.LeaveOut, 0)
+    pick(mut s, "s1.merge2")
+    update(mut s, Msg.LeaveOut, 0)
+    assert s.aside.unseen.which == 6 && aside_note(s) == "shot 2: fern alone"
+    pick(mut s, "s1.gen")
+    update(mut s, Msg.LeaveOut, 0)
+    assert aside_note(s) == "shot 2: nothing"
+    update(mut s, Msg.LeaveOut, 0)
+    pick(mut s, "s1.merge2")
+    update(mut s, Msg.LeaveOut, 0)
+    assert aside_note(s) == "shot 2: without physarum (layer 1)" && marked(s).contains("s1.merge1 ") && !marked(s).contains("s1.gen ")
+    // it stays while the merge is being set, whatever the tab
+    update(mut s, Msg.Tab { i: 0 }, 0)
+    update(mut s, Msg.Turn { target: Target.Plain { f: .ZoomTo }, v: 1.5 }, 0)
+    assert s.doc.dirty() && s.aside.unseen.which == 2
+    update(mut s, Msg.ShowAll, 0)
+    assert !aside(s) && marked(s).is_empty()
+}
+
+test "a shot with one specimen has none to set aside, nor has a draft" {
+    let s = layered()?
+    pick(mut s, "s0.gen")
+    update(mut s, Msg.Alone, 0)
+    assert !aside(s) && s.status.starts_with("select")
+    pick(mut s, "s1.gen")
+    s.board.draft = true
+    update(mut s, Msg.LeaveOut, 0)
+    assert !aside(s) && s.status.starts_with("finish")
+}
+
+test "everything shows again once layers or shots come or go" {
+    let s = layered()?
+    pick(mut s, "s1.merge1")
+    update(mut s, Msg.LeaveOut, 0)
+    pick(mut s, "s1.merge2")
+    update(mut s, Msg.CutOut, 0)
+    assert s.film.shots[1].layers.len() == 1 && !aside(s) && s.status.starts_with("the layers changed")
+    pick(mut s, "s1.merge1")
+    update(mut s, Msg.LeaveOut, 0)
+    assert aside(s)
+    update(mut s, Msg.Undo, 0)
+    assert s.film.shots[1].layers.len() == 2 && !aside(s)
+}

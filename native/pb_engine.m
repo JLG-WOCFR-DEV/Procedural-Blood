@@ -117,7 +117,7 @@ typedef struct {
     id<MTLComputePipelineState> sim_venation_step;
     id<MTLComputePipelineState> sim_copy, buffer_copy;
     id<MTLComputePipelineState> phys_init, phys_clear, phys_move, phys_diffuse;
-    id<MTLComputePipelineState> gbuffer_blend, layer_merge;
+    id<MTLComputePipelineState> gbuffer_blend, layer_merge, gen_none;
     id<MTLComputePipelineState> trail_step, trail_excess, trail_show, trail_copy;
     id<MTLComputePipelineState> opd_down, opd_blur, optics;
     id<MTLComputePipelineState> dof_pre, dof_blur, dof_comp;
@@ -305,6 +305,7 @@ static bool build_pipelines(id<MTLDevice> dev, const uint8_t *header, size_t hea
     if (!(tmp.sim_copy = make_pipe(dev, lib, @"sim_copy", err))) return false;
     if (!(tmp.gbuffer_blend = make_pipe(dev, lib, @"gbuffer_blend", err))) return false;
     if (!(tmp.layer_merge = make_pipe(dev, lib, @"layer_merge", err))) return false;
+    if (!(tmp.gen_none = make_pipe(dev, lib, @"gen_none", err))) return false;
     if (!(tmp.trail_step = make_pipe(dev, lib, @"trail_step", err))) return false;
     if (!(tmp.trail_excess = make_pipe(dev, lib, @"trail_excess", err))) return false;
     if (!(tmp.trail_show = make_pipe(dev, lib, @"trail_show", err))) return false;
@@ -1146,6 +1147,23 @@ static bool encode_trail(PbEngine *e, id<MTLComputeCommandEncoder> enc, const Pb
     return true;
 }
 
+// The generator of a frame is kept out of the picture (`UNSEEN`): it is stepped, not drawn.
+static bool unseen(const FrameU *u) { return (u->hidden & 4u) != 0u; }
+
+// Shot generator `i`, 0 for A and 1 for B, with its trail, or nothing at all when it is unseen.
+static bool encode_shot(PbEngine *e, id<MTLComputeCommandEncoder> enc, const PbFrame *f, size_t i, const FrameU *u, PbSource from,
+                        const FieldInst *fields, id<MTLTexture> sim, id<MTLTexture> __strong *g) {
+    if (!unseen(u)) {
+        encode_generator(e, enc, u, from, fields, sim, g);
+        return encode_trail(e, enc, f, i, u, g);
+    }
+    [enc setComputePipelineState:e->p.gen_none];
+    [enc setBytes:u length:sizeof *u atIndex:0];
+    for (int k = 0; k < 4; k++) [enc setTexture:g[k] atIndex:k];
+    dispatch2d(enc, e->p.gen_none, from.w, from.h);
+    return true;
+}
+
 static bool frame_ok(const PbFrame *f) {
     if (f->cell_n > PB_MAX_CELLS || f->seg_n > PB_MAX_SEGS || f->part_n > PB_MAX_PARTS) return false;
     if (f->field_n > PB_MAX_FIELDS || f->overlay_n > PB_MAX_OVERLAYS) return false;
@@ -1257,8 +1275,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     bool trails = true;
     if (see_a) {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_GEN, cslot);
-        encode_generator(e, enc, &u, from, fields, sims[0], e->g);
-        trails &= encode_trail(e, enc, f, 0, &u, e->g);
+        trails &= encode_shot(e, enc, f, 0, &u, from, fields, sims[0], e->g);
         [enc endEncoding];
     }
 
@@ -1267,16 +1284,17 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     if (blending || layers_a) {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_BLEND, cslot);
         for (size_t i = 0; see_a && i < layers_a; i++) {
+            if (unseen(&layers[i])) continue;
             encode_generator(e, enc, &layers[i], from, fields, sims[2 + i], e->gb);
             trails &= encode_trail(e, enc, f, 2 + i, &layers[i], e->gb);
             encode_merge(e, enc, &u, &layers[i], e->g, e->gb);
         }
         if (blending) {
             if (see_b) {
-                encode_generator(e, enc, &ub, from, fields, sims[1], e->gb);
-                trails &= encode_trail(e, enc, f, 1, &ub, e->gb);
+                trails &= encode_shot(e, enc, f, 1, &ub, from, fields, sims[1], e->gb);
             }
             for (size_t i = layers_a; see_b && i < f->layer_n; i++) {
+                if (unseen(&layers[i])) continue;
                 encode_generator(e, enc, &layers[i], from, fields, sims[2 + i], e->gc);
                 trails &= encode_trail(e, enc, f, 2 + i, &layers[i], e->gc);
                 encode_merge(e, enc, &ub, &layers[i], e->gb, e->gc);

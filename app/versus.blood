@@ -105,7 +105,7 @@ pub fn State.export_line(s: State) -> str {
 
 /// What the file does not hold yet, that the export would miss.
 fn State.not_exported(s: State) -> str {
-    if paired(s) && s.sides[s.shown].id != 0 { "   without variation ${s.sides[s.shown].id}: Y keeps it, then cmd+S" } else if s.doc.dirty() { "   without the unsaved edits: cmd+S writes them" } else { "" }
+    if paired(s) && s.sides[s.shown].id != 0 { "   without variation ${s.sides[s.shown].id}: Y keeps it, then cmd+S" } else if s.doc.dirty() { "   without the unsaved edits: cmd+S writes them" } else if aside(s) { "   with every layer" } else { "" }
 }
 
 /// `path` for a shell.

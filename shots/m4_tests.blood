@@ -308,3 +308,23 @@ test "the simulations of a film, with the frames of each it shows" {
     assert q.lo == [180, 0, 0] && q.us[1].seed == p.us[2].seed
     assert specimen_01().simulations(Assets {}, 0).us.len() == 0
 }
+
+test "what is left out of the picture is composed like the rest, and only marked" {
+    let f = decode_film("{ \"name\": \"t\", \"shots\": [
+      { \"generator\": \"cells\", \"seconds\": 2.0, \"layers\": [{ \"generator\": \"laminar\" }] },
+      { \"generator\": \"fern\", \"seconds\": 2.0, \"transition\": { \"kind\": \"transfer\", \"seconds\": 0.5 }, \"trail\": { \"seconds\": 1.0, \"of\": \"layer0\" },
+        \"layers\": [{ \"generator\": \"cells\", \"trail\": { \"seconds\": 1.0 } }, { \"generator\": \"physarum\" }] } ] }")?
+    let q = Overrides { unseen: Unseen { shot: 1, which: 3 } }
+    for n in [130u64, 200] {
+        let x = compose(f, Assets {}, n, 640, 360, Overrides {})
+        let y = compose(f, Assets {}, n, 640, 360, q)
+        let k = y.layers_a % 2
+        // the same trails, so that they are there when it comes back
+        assert x.trails.len() == 2 && y.trails.len() == 2
+        for i in 0..2 { assert x.trails[i].key_lo == y.trails[i].key_lo && x.trails[i].key_hi == y.trails[i].key_hi && x.trails[i].step == y.trails[i].step }
+        let own = if n == 130 { y.ub } else { y.u }
+        assert own.hidden & 3 == 0 && own.hidden == pblood.contract.UNSEEN && y.layers[k].hidden == pblood.contract.UNSEEN && y.layers[k + 1].hidden == 0
+        if n == 130 { assert x.parts.len() > 0 && y.parts.len() == 0 && y.u.part_count == 0 && y.u.hidden == x.u.hidden && y.layers[0].hidden == 0 }
+        for l in x.layers { assert l.hidden == 0 }
+    }
+}

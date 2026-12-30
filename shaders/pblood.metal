@@ -1585,6 +1585,20 @@ kernel void trail_show(constant FrameU &u [[buffer(0)]],
     a2.write(half4(half(mix(A2.x, E1.z, w)), half(mix(A2.y, coc_px(E1.z, u), w)), half(A2.z + E1.y), half(mix(A2.w, E1.w, w))), gid);
 }
 
+// Shot whose own generator is kept out of the picture: clear all the way down, as between two cells
+kernel void gen_none(constant FrameU &u [[buffer(0)]],
+                     texture2d<half, access::write> g0 [[texture(0)]],
+                     texture2d<half, access::write> g1 [[texture(1)]],
+                     texture2d<half, access::write> g2 [[texture(2)]],
+                     texture2d<half, access::write> g3 [[texture(3)]],
+                     uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= uint(u.width) || gid.y >= uint(u.height)) return;
+    g0.write(half4(0.0h), gid);
+    g1.write(half4(0.0h, 0.0h, 1.0h, 0.0h), gid);
+    g2.write(half4(1.0h, half(coc_px(1.0, u)), 0.0h, 0.0h), gid);
+    g3.write(half4(half2(velocity_px(field_of(float2(gid) + 0.5, u), float2(0.0), u)), 0.0h, 0.0h), gid);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Extra layer of a shot: folds it into the shot's G-buffer, in place
 // ---------------------------------------------------------------------------------------------
