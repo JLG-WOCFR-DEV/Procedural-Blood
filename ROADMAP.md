@@ -380,9 +380,16 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
 - [ ] **Isoler une couche.** Dans le graphe, afficher un spécimen seul ou le masquer le temps de régler la fusion.
   Si sa forme alimente une autre traînée par `trail.of`, continuer à la calculer. En quittant ce mode à la même image,
   retrouver le rendu initial bit à bit, sans toucher au JSON ni à l’historique d’annulation.
-- [ ] **Comparer deux variantes en mouvement.** Choisir deux vignettes de `pblood vary`, puis basculer de l’une à l’autre
-  au même instant, avec la caméra et le son du film. Vérifier sur un plan de `laminar` que chaque variante donne les mêmes
-  images au début, au milieu et à la fin que son propre export après `--pick`.
+- [x] **Comparer deux variantes en mouvement.** `pblood view --film F --shot N --compare 3,7` joue le film avec l'une des deux variantes de
+  `pblood vary` ; `B` passe à l'autre sur la même image, son et caméra compris, `Y` garde celle qui est affichée. Une retouche s'applique aux deux.
+  Rien n'est écrit dans le film avant `Y` puis Cmd+S. La variante cachée a son propre moteur, qui avance avec le film.
+  - **Vérifié** : images enregistrées depuis le studio, en pause et en lecture, puis comparées au rendu du film que `--pick` écrit. `laminar` de
+    [`launch_01`](films/launch_01.json) au début, au milieu, à la fin et après bascule en lecture, traînée de [`trail_01`](films/trail_01.json),
+    [`physarum_01`](films/physarum_01.json) : toutes identiques, bit à bit.
+  - **Mesuré** en 1080p, machine chargée : bascule en 29 à 93 ms sur `trail_01` ; pas d'image perdue de plus en lecture (281, 280 et 282 en 5 s,
+    contre 272, 275 et 293 sans comparaison) ; environ 1 s de préparation si l'on joue dès l'ouverture ; 1 Gio de mémoire GPU pour les deux moteurs.
+  - **Limite** : si la machine ne suit pas, la variante cachée prend du retard et la bascule attend qu'elle le rattrape.
+- [x] **Copier la commande d'export.** `P` copie `pblood render` avec le film, la LUT et la boucle, et dit ce que le fichier ne contient pas encore.
 
 ### Explorer le spécimen
 

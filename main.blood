@@ -1,6 +1,7 @@
 /// Procedural-Blood CLI.
 ///
 ///   pblood [view] [--film PATH] [--lut PATH] [--size WxH] [--frame N] [--fast] [--debug 0..5]
+///                 [--compare A,B] [--shot N] [--seed S] [--spread 0..1]    two variations of a shot, as `vary` numbers them
 ///                 [--replay PATH] [--headless]    test the studio: play an event script, without a window
 ///   pblood render [--film PATH] [--lut PATH] [--from A] [--to B] [--size WxH]
 ///                 [--format png16|exr|ffv1|prores|hevc|h264|draft] [--preset proxy|review|master]
@@ -60,6 +61,8 @@ pub struct Args {
     pub tags: Vec<str> = []
     pub pick: Option<u64> = .None
     pub sort: str = ""
+    /// Two variations for the studio.
+    pub compare: Vec<u64> = []
     pub like: Option<u64> = .None
     pub answers: str = ""
     pub format: pblood.export.Format = .Png16
@@ -102,6 +105,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
     let a = Args {}
     let i: u64 = 0
     let varies = ""
+    let draws = ""
     if argv.len() > 0 && !argv[0].starts_with("-") {
         a.cmd = argv[0].clone()
         i = 1
@@ -118,7 +122,8 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         if f == "--strict" { a.strict = true; i += 1; continue }
         if f == "--fast" { a.strict = false; i += 1; continue }
         if v.is_empty() { fail Usage { msg: "$f needs a value" } }
-        for x in ["--shot", "--count", "--seed", "--spread", "--tags", "--pick", "--sort", "--like"] { if f == x { varies = f.clone() } }
+        for x in ["--count", "--tags", "--pick", "--sort", "--like"] { if f == x { varies = f.clone() } }
+        for x in ["--shot", "--seed", "--spread"] { if f == x { draws = f.clone() } }
         if f == "--size" { parse_size(v, mut a)? }
         else if f == "--from" { a.first = num(v, f)? }
         else if f == "--to" { a.last = num(v, f)? }
@@ -139,6 +144,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         else if f == "--tags" { for t in v.split(",") { a.tags.push(t.trim().clone()) } }
         else if f == "--pick" { a.pick = .Some(num(v, f)?) }
         else if f == "--sort" { a.sort = v }
+        else if f == "--compare" { for x in v.split(",") { a.compare.push(num(x.trim().clone(), f)?) } }
         else if f == "--answers" { a.answers = v }
         else if f == "--like" { a.like = .Some(num(v, f)?) }
         else if f == "--format" {
@@ -153,6 +159,8 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
     if !a.shader.is_empty() && a.cmd != "bench" { fail Usage { msg: "--shader is for bench only" } }
     if a.bless && a.cmd != "golden" { fail Usage { msg: "--bless is for golden only" } }
     if a.cmd == "golden" && argv.len() > (if a.bless { 2 } else { 1 }) { fail Usage { msg: "golden takes no option but --bless: its film, sizes and precision are fixed" } }
+    if a.compare.len() > 0 && (a.cmd != "view" || a.compare.len() != 2) { fail Usage { msg: "--compare is for view, with two numbers: pblood view --film f.json --shot 0 --compare 3,7" } }
+    if !draws.is_empty() && a.cmd != "vary" && a.compare.len() == 0 { fail Usage { msg: "$draws is for vary, or for view with --compare" } }
     if !varies.is_empty() && a.cmd != "vary" { fail Usage { msg: "$varies is for vary only" } }
     if !a.answers.is_empty() && a.cmd != "triplets" { fail Usage { msg: "--answers is for triplets only" } }
     if a.cmd == "vary" && a.film.is_empty() { fail Usage { msg: "vary needs --film" } }
@@ -408,6 +416,7 @@ priv fn cmd_vary(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdi
     if xs.len() < a.count { say("only ${xs.len()} variations have these tags") }
     say("wrote $dir/sheet.jpg and $dir/variants.json")
     say("keep one: pblood vary --film ${a.film} --shot ${a.shot} --seed ${a.seed} --spread ${a.spread} --pick NUMBER --out FILM.json")
+    say("compare two in motion: pblood view --film ${a.film} --shot ${a.shot} --seed ${a.seed} --spread ${a.spread} --compare NUMBER,NUMBER")
 }
 
 priv fn cmd_triplets(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.trial.Bad, pblood.vary.Bad, pblood.engine.EngineError, pblood.shots.SpecError, color.CurveError, image.Error, std.sys.IoError, std.Malformed } {
@@ -455,6 +464,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
                 return pblood.app.run(pblood.app.ViewOptions {
                     width: a.width, height: a.height, frame: a.frame, quit_after: a.quit_after, strict: a.strict, film: a.film, lut: a.lut,
                     debug_view: a.debug_view, replay: a.replay, loops: a.first > 0 || a.last < std.u64.MAX, from: a.first, to: a.last, headless: a.headless,
+                    compare: pblood.app.Compare { ids: a.compare.clone(), shot: a.shot, seed: a.seed, spread: a.spread },
                 })
             }
             else { say("pblood: unknown command ${a.cmd}"); return 2 }

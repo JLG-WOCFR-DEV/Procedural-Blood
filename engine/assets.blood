@@ -119,16 +119,28 @@ pub fn skeleton_inputs(f: pblood.shots.Film) -> str {
     s
 }
 
+/// `film` made ready on another engine than `from`, for a film that sounds the same.
+pub fn mirror(e: pblood.engine.Engine, film: pblood.shots.Film, from: Prepared) -> Prepared needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError, color.CurveError } {
+    upload_luts(e, film)?
+    let texts = upload_texts(e, film)?
+    Prepared { assets: pblood.shots.Assets { texts, sound: from.assets.sound.clone(), skeletons: film.skeletons() }, sound: from.sound.clone() }
+}
+
 /// Brings what was prepared for `old` up to date with `film`, redoing only what an edit changed.
 /// Files that changed on disk under the same name are not seen: use `prepare`. Returns whether the
 /// soundtrack changed.
 pub fn refresh(e: pblood.engine.Engine, old: pblood.shots.Film, film: pblood.shots.Film, mut ready: Prepared) -> bool needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError, color.CurveError, audio.Error } {
-    if old.luts() != film.luts() { upload_luts(e, film)? }
-    if old.texts() != film.texts() { ready.assets.texts = upload_texts(e, film)? }
-    if skeleton_inputs(old) != skeleton_inputs(film) { ready.assets.skeletons = film.skeletons() }
+    refresh_picture(e, old, film, mut ready)?
     if sound_inputs(old) == sound_inputs(film) { return false }
     let sound = soundtrack(film)?
     ready.assets.sound = features(film, sound)
     ready.sound = sound
     true
+}
+
+/// The same, but for the soundtrack.
+pub fn refresh_picture(e: pblood.engine.Engine, old: pblood.shots.Film, film: pblood.shots.Film, mut ready: Prepared) needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, std.sys.IoError, std.Malformed, color.CubeError, color.CurveError } {
+    if old.luts() != film.luts() { upload_luts(e, film)? }
+    if old.texts() != film.texts() { ready.assets.texts = upload_texts(e, film)? }
+    if skeleton_inputs(old) != skeleton_inputs(film) { ready.assets.skeletons = film.skeletons() }
 }

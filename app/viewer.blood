@@ -10,6 +10,9 @@
 ///   I / O          the loop starts / ends here
 ///   L              loop over the nearest cut, or no loop any more
 ///   C              copy the loop's bounds, as options of `pblood render`
+///   P              copy the command that exports the loop, or the film without one
+///   B              the other variation, on the same frame (`--compare`)
+///   Y              keep the variation on screen
 ///   Up / Down      turn the selected knob one step (Shift: ten)
 ///   Backspace      selected knob back to its default
 ///   K              add or remove a keyframe of the selected knob
@@ -46,6 +49,12 @@ pub enum Msg {
     /// Loops over the nearest cut, or stops looping.
     Loop
     CopyLoop
+    CopyExport
+    /// Shows the other of the two variations compared, or number `i` of them.
+    Flip
+    Show { i: u64 }
+    KeepSide
+    EndCompare
     /// A hand on the loop's lane, at frame `f`, that was put on `from`; `near` is how many frames
     /// a press may miss an end by.
     Lane { f: u64, from: u64, near: u64 }
@@ -123,7 +132,19 @@ pub struct State {
     pub arm_t0: u64 = 0
     pub ready_ms: f64 = 0.0
     pub cut_short: u64 = 0
-    pub want_copy: bool = false
+    /// What goes to the clipboard next, and what to say about it.
+    pub to_copy: str = ""
+    pub copy_note: str = ""
+    /// The two variations compared, none otherwise, the one on screen, the shot they change and how
+    /// many there were then.
+    pub sides: Vec<Side> = []
+    pub shown: u64 = 0
+    pub sides_shot: u64 = 0
+    pub sides_of: u64 = 0
+    /// When the other one was last asked for, and the longest it took to come, in milliseconds.
+    pub flip_t0: u64 = 0
+    pub flips: u64 = 0
+    pub flip_ms: f64 = 0.0
     pub next_due: u64 = 0
     /// 0 = follow the film, 1..4 = brightfield / phase / dark field / DIC.
     pub mode_ov: u32 = 0
@@ -161,6 +182,8 @@ pub struct State {
     /// The film being edited; the engine shows it once `pending` is taken up.
     pub film: pblood.shots.Film
     pub doc: Doc = Doc {}
+    /// Its file, empty for the film built in.
+    pub path: str = ""
     /// `--lut`, applied on top of the film without being written to it.
     pub lut: str = ""
     pub tab: u32 = 0
@@ -221,6 +244,7 @@ fn adopt(mut s: State, wait: u64, now: u64) {
     let film = pblood.shots.decode_film(s.doc.text) catch { pblood.shots.SpecError { msg } => { s.status = msg; return } }
     if !s.lut.is_empty() { film.use_lut(s.lut) }
     s.film = film
+    follow_sides(mut s)
     follow(mut s)
     s.pending = true
     s.settle_at = now + wait
@@ -248,6 +272,7 @@ priv fn edit(mut s: State, move e: pblood.agent.Edit, by: Option<Target>, slow: 
 
 priv fn turn(mut s: State, target: Target, v: f32, now: u64) {
     if target is .Setting { node, key } { turn_setting(mut s, node, key, v, now); return }
+    if refused(mut s, target) { return }
     let c = s.film.cursor(s.frame)
     s.active = .Some(target)
     if target is .Track { p } {
@@ -256,6 +281,14 @@ priv fn turn(mut s: State, target: Target, v: f32, now: u64) {
     }
     let slow = heavy(s.film, c.shot, target)
     edit(mut s, turn_edit(s.film, c.shot, c.local_t, target, v), .Some(target), slow, now)
+}
+
+/// Whether the comparison sets this value, and says so.
+priv fn refused(mut s: State, target: Target) -> bool {
+    let .Plain { f } = target else { return false }
+    if !held(s, f.label()) { return false }
+    s.status = "the comparison sets ${f.label()}: Y keeps this variation first"
+    true
 }
 
 /// The knobs of the open tab, for the shot under the playhead.
@@ -306,7 +339,12 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
             if s.span is .Some(_) { s.span = .None; start_play(mut s, now) }
             else { let p = near_cut(s); loop_over(mut s, p.first, p.last, now) }
         },
-        Msg.CopyLoop => { s.want_copy = s.span is .Some(_) },
+        Msg.CopyLoop => { if s.span is .Some(p) { s.to_copy = "--from ${p.first} --to ${p.last}"; s.copy_note = "" } },
+        Msg.CopyExport => { s.to_copy = s.export_line(); s.copy_note = s.not_exported() },
+        Msg.Flip => { flip(mut s, now) },
+        Msg.Show { i } => { if i != s.shown { flip(mut s, now) } },
+        Msg.KeepSide => { end_compare(mut s, true, now) },
+        Msg.EndCompare => { end_compare(mut s, false, now) },
         Msg.Lane { f, from, near } => { slide(mut s, f, from, near, now) },
         Msg.LaneOff => { if s.grip is .Some(_) { s.grip = .None; start_play(mut s, now) } },
         Msg.Mode { m } => { s.mode_ov = m; s.dirty = true },
@@ -344,6 +382,7 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.Reset => {
             let target = s.active ?? return
             if target is .Setting { node, key } { reset_setting(mut s, node, key, now); return }
+            if refused(mut s, target) { return }
             let slow = heavy(s.film, s.film.cursor(s.frame).shot, target)
             edit(mut s, reset_edit(target), .None, slow, now)
         },
@@ -353,6 +392,7 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.Redo => { if s.doc.step(false) { s.status = "redone"; adopt(mut s, 0, now) } else { s.status = "nothing to redo" } },
         Msg.Save => { s.want_save = true },
         Msg.NextGen => {
+            if held(s, "seed") { s.status = "the comparison is about this generator: Y keeps a variation first"; return }
             let g = pblood.contract.Generator.from_id((s.film.shots[s.film.cursor(s.frame).shot].generator.id() + 1) % 7)
             edit(mut s, pblood.agent.Edit.Patch { json: "{\"generator\":\"${g.label()}\"}" }, .None, true, now)
         },
@@ -449,6 +489,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char('o'), none, Msg.LoopTo)
     v.key(.Char('l'), none, Msg.Loop)
     v.key(.Char('c'), none, Msg.CopyLoop)
+    v.key(.Char('p'), none, Msg.CopyExport)
+    v.key(.Char('b'), none, Msg.Flip)
+    v.key(.Char('y'), none, Msg.KeepSide)
     if on_board(s) {
         v.key(.Char('x'), none, Msg.CutOut)
         v.key(.Delete, none, Msg.CutOut)
@@ -506,10 +549,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 v.row("loop", ui.Box { gap: 5.0, align: .Center }) { mut v =>
                     v.button("loop_b", if s.span is .Some(_) { "no loop" } else { "loop the cut" }, Msg.Loop)
                     if s.span is .Some(p) {
-                        v.button("copy_b", "copy", Msg.CopyLoop)
+                        v.button("copy_b", "copy export", Msg.CopyExport)
                         line(mut v, "bounds", "${p.first} to ${p.last}   ${pblood.stats.f2(p.seconds(s.fps).to_f32())} s", mono)
                     }
                 }
+                sides_row(s, mono, mut v)
                 ui.kit.segments(mut v, "tabs", ["shot", "look", "stats", "graph"], s.tab.to_u64(), PANEL_W, .Dark, { i => Msg.Tab { i: i.to_u32() } })
                 if s.tab == 0 {
                     ui.kit.segments(mut v, "modes", ["bright", "phase", "dark", "dic"], s.film.shots[shot].mode.id().to_u64(), PANEL_W, .Dark, { i => Msg.SetMode { m: i.to_u32() } })
@@ -531,7 +575,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     line(mut v, "g5", "total     ${pblood.stats.f2(s.timings.gpu_total)} ms   cpu ${pblood.stats.f2(s.timings.cpu_encode)}", mono)
                     line(mut v, "mem", "rss ${pblood.stats.mib(s.rss)} MiB  gpu ${pblood.stats.mib(s.gpu_mem)} MiB", mono)
                     line(mut v, "keys", "space play   arrows step   [ ] focus   0..4 mode   v view", dim)
-                    line(mut v, "keys2", "i o loop from, to   l loop the cut   c copy   r reload", dim)
+                    line(mut v, "keys2", "i o loop from, to   l loop the cut   p copy export   r reload", dim)
                 }
                 if s.mode_ov != 0 || s.gen_ov != 0 || s.focus_ov >= 0.0 { line(mut v, "ov", "preview only: 0, g and f go back to the film", mono) }
                 line(mut v, "status", s.status.clone(), dim)
@@ -568,7 +612,7 @@ priv fn snapshot(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sho
         pblood.export.ExportError { msg } => { s.status = "snapshot failed: $msg"; return },
         err => { s.status = "snapshot failed: $err"; return },
     }
-    let path = "out/snapshots/frame_${s.frame}.png"
+    let path = "out/snapshots/frame_${s.frame}${if paired(s) { "_v${s.sides[s.shown].id}" } else { "" }}.png"
     let wrote = try {
         std.sys.Fs.make_dir_all("out/snapshots")?
         std.sys.Fs.write(path, png)?
@@ -691,32 +735,75 @@ priv fn hold_clip(ready: pblood.assets.Prepared, mut s: State) needs { pblood.en
     }
 }
 
-/// Brings what the loop goes back to, and starts the play clock once it is there.
-priv fn arm(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, mut s: State, mut at_once: u64) needs { pblood.engine.Native } {
+/// Works for a moment on what the loop goes back to. True once it is there, none when the engine failed.
+priv fn fetch(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, s: State, mut at_once: u64) -> Option<bool> needs { pblood.engine.Native } {
+    let p = s.span ?? return .Some(true)
     let t0 = std.perf.now_ns()
-    let left = if s.span is .Some(p) { e.pin(film, a, p.ways_in(film), overrides(s), at_once) } else { Option<pblood.engine.Missing>.Some(pblood.engine.Missing { trails: 0, sims: 0 }) }
-    let .Some(m) = left else { s.arming = false; s.playing = false; s.status = e.last_error(); return }
-    if m.trails > 0 { at_once = pace(at_once, std.perf.now_ns() - t0); return }
+    let m = e.pin(film, a, p.ways_in(film), overrides(s), at_once) ?? return .None
     // a simulation that is only previewed cannot be waited for
-    if m.sims > 0 && e.look_ahead(film.simulations(a, film.cursor(s.frame).shot), at_once) == .Some(false) { at_once = pace(at_once, std.perf.now_ns() - t0); return }
+    if m.trails == 0 && (m.sims == 0 || e.look_ahead(film.simulations(a, film.cursor(s.frame).shot), at_once) != .Some(false)) { return .Some(true) }
+    at_once = pace(at_once, std.perf.now_ns() - t0)
+    .Some(false)
+}
+
+/// Whether what the loop goes back to is still there.
+priv fn stands(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, s: State) -> bool needs { pblood.engine.Native } {
+    let p = s.span ?? return true
+    if e.pin(film, a, p.ways_in(film), overrides(s), 0) is .Some(m) { m.none() } else { false }
+}
+
+/// Brings what the loop goes back to, for the hidden variation too, and starts the play clock once
+/// it is there.
+priv fn arm(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, beside: [Stage], mut s: State, mut at_once: u64) needs { pblood.engine.Native } {
+    let there = fetch(e, film, a, s, mut at_once) ?? { s.arming = false; s.playing = false; s.status = e.last_error(); return }
+    if !there { return }
+    for b in beside { if fetch(b.e, b.film, b.ready.assets, s, mut at_once) == .Some(false) { return } }
     s.arming = false
     s.dirty = true
 }
 
-/// Hands the edited film to the engine, redoing only what the edit changed.
-priv fn take_up(e: pblood.engine.Engine, mut film: pblood.shots.Film, mut ready: pblood.assets.Prepared, mut s: State) needs { pblood.engine.Native, std.sys.Fs } {
+/// Gets ready for what may come next while nothing moves: a turn of the loop, then jumps. True once
+/// there is nothing left to do, none when the engine failed.
+priv fn look_out(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, s: State, sims: pblood.shots.Simulations, mut at_once: u64) -> Option<bool> needs { pblood.engine.Native } {
+    let t0 = std.perf.now_ns()
+    let trails = if s.span is .Some(p) { if e.pin(film, a, p.ways_in(film), overrides(s), at_once) is .Some(m) { m.trails } else { 0 } } else { 0 }
+    if trails > 0 { at_once = pace(at_once, std.perf.now_ns() - t0); return .Some(false) }
+    let done = e.look_ahead(sims, at_once) ?? return .None
+    at_once = pace(at_once, std.perf.now_ns() - t0)
+    .Some(done)
+}
+
+/// Hands the edited film to the engine, redoing only what the edit changed. Returns whether the
+/// soundtrack changed.
+priv fn take_up(e: pblood.engine.Engine, mut film: pblood.shots.Film, mut ready: pblood.assets.Prepared, mut s: State) -> bool needs { pblood.engine.Native, std.sys.Fs } {
     s.pending = false
     let sounds = pblood.assets.refresh(e, film, s.film, mut ready) catch {
-        pblood.engine.EngineError { msg } => { s.status = "cannot show this edit: $msg"; return },
-        std.sys.IoError { kind, path } => { s.status = "cannot show this edit: io $kind $path"; return },
-        audio.Error { detail } => { s.status = "cannot show this edit: $detail"; return },
-        color.CubeError { line, kind } => { s.status = "cannot show this edit: lut line $line: $kind"; return },
-        color.CurveError { .. } => { s.status = "cannot show this edit: lut curve"; return },
-        std.Malformed { .. } => { s.status = "cannot show this edit: lut invalid utf-8"; return },
+        pblood.engine.EngineError { msg } => { s.status = "cannot show this edit: $msg"; return false },
+        std.sys.IoError { kind, path } => { s.status = "cannot show this edit: io $kind $path"; return false },
+        audio.Error { detail } => { s.status = "cannot show this edit: $detail"; return false },
+        color.CubeError { line, kind } => { s.status = "cannot show this edit: lut line $line: $kind"; return false },
+        color.CurveError { .. } => { s.status = "cannot show this edit: lut curve"; return false },
+        std.Malformed { .. } => { s.status = "cannot show this edit: lut invalid utf-8"; return false },
     }
     if sounds { show_wave(ready, mut s) }
     film = s.film.clone()
     s.dirty = true
+    sounds
+}
+
+/// The same for the hidden variation, which sounds like the other: `ready` is what that one has.
+/// False when it failed: `seat` then starts over, and says why it cannot.
+priv fn take_up_beside(mut b: Stage, ready: pblood.assets.Prepared, sounds: bool, film: pblood.shots.Film) -> bool needs { pblood.engine.Native, std.sys.Fs } {
+    pblood.assets.refresh_picture(b.e, b.film, film, mut b.ready) catch {
+        pblood.engine.EngineError { .. } => { return false },
+        std.sys.IoError { .. } => { return false },
+        color.CubeError { .. } => { return false },
+        color.CurveError { .. } => { return false },
+        std.Malformed { .. } => { return false },
+    }
+    if sounds { b.ready.sound = ready.sound.clone(); b.ready.assets.sound = ready.assets.sound.clone() }
+    b.film = film.clone()
+    true
 }
 
 /// Writes the film, unless someone else changed the file since it was read: that takes a second
@@ -737,7 +824,7 @@ priv fn save(path: str, known: FileStamp, mut s: State) -> FileStamp needs { std
     stamp_of(path)
 }
 
-priv struct OpenError { msg: str }
+struct OpenError { msg: str }
 
 /// Reads and prepares a film and returns it with its text, folding every failure into one message for the status line.
 priv fn open_film(e: pblood.engine.Engine, film_path: str, lut_path: str) -> (pblood.shots.Film, pblood.assets.Prepared, str) needs { pblood.engine.Native, std.sys.Fs } fails { OpenError } {
@@ -808,6 +895,8 @@ pub struct ViewOptions {
     pub loops: bool = false
     pub from: u64 = 0
     pub to: u64 = 0
+    /// Two variations of a shot to compare.
+    pub compare: Compare = Compare {}
     /// Runs the same loop without a visible window.
     pub headless: bool = false
 }
@@ -824,10 +913,9 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
         pblood.engine.EngineError { msg } => { std.sys.Stdio.eprintln("pblood: engine: $msg"); return 1 },
         color.CurveError { .. } => { return 1 },
     }
-    defer e.close()
     e.set_output(.Display)
     let (film, ready, text) = open_film(e, o.film, o.lut) catch {
-        OpenError { msg } => { std.sys.Stdio.eprintln("pblood: film: $msg"); return 1 },
+        OpenError { msg } => { std.sys.Stdio.eprintln("pblood: film: $msg"); e.close(); return 1 },
     }
 
     let s = open_state(film, text)
@@ -835,16 +923,26 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
     s.width = o.width
     s.height = o.height
     s.lut = o.lut.clone()
+    s.path = o.film.clone()
     s.debug_ov = o.debug_view % 6
     s.frame = std.num.min(o.frame, s.total - 1)
     show_wave(ready, mut s)
     if o.loops { loop_over(mut s, o.from, std.num.min(o.to, s.total - 1), 0) }
+    if o.compare.ids.len() > 0 {
+        compare(mut s, o.compare, 0) catch { pblood.vary.Bad { msg } => { std.sys.Stdio.eprintln("pblood: view: $msg"); e.close(); return 1 } }
+    }
+    // the hidden variation, and which one `e` holds
+    let beside: Vec<Stage> = []
+    let face: u64 = 0
+    // the shader was read again: another engine must read it too
+    let own_shader = false
     let st_shader = stamp_of(SHADER_PATH)
     let st_film = stamp_of(o.film)
     let st_assets = asset_stamps(film)
     let last_poll: u64 = 0
     let sims = pblood.shots.Simulations {}
     let sims_of: u64 = 0
+    let sims_beside = pblood.shots.Simulations {}
     let at_once: u64 = 8
     let pinned = false
     let turned: u64 = 0
@@ -873,36 +971,61 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
     ) {
         if s.quit { r.request_quit() }
         let now = r.now_ns()
+        if !paired(s) && beside.len() > 0 { beside[0].e.close(); beside = [] }
+        if beside.len() > 0 && face != s.shown {
+            let was = std.mem.replace(mut beside[0], Stage { e, film: film.clone(), ready: ready.clone() })
+            e = was.e
+            film = was.film.clone()
+            ready = was.ready.clone()
+            face = s.shown
+        }
         if s.want_save { s.want_save = false; st_film = save(o.film, st_film, mut s); r.invalidate(ui.app.MAIN) }
         if s.want_reload {
             s.want_reload = false
+            own_shader = true
             reload_shader(e, mut s)
+            for b in beside { b.e.close() }
+            beside = []
             reload_film(e, o.film, mut film, mut ready, mut s, now)
+            if paired(s) { adopt(mut s, 0, now) }
             st_shader = stamp_of(SHADER_PATH)
             st_film = stamp_of(o.film)
             st_assets = asset_stamps(film)
         } else if o.quit_after == 0 && (last_poll == 0 || now >= last_poll + 250_000_000) {
             last_poll = now
             let ns_sh = stamp_of(SHADER_PATH)
-            if ns_sh != st_shader { st_shader = ns_sh; reload_shader(e, mut s) }
+            if ns_sh != st_shader { st_shader = ns_sh; own_shader = true; reload_shader(e, mut s); for b in beside { reload_shader(b.e, mut s) } }
             let ns_as = asset_stamps(film)
             if stamp_of(o.film) != st_film && s.doc.dirty() {
                 // never drop edits because the file moved: say so and let the user choose
                 if !s.conflict { s.conflict = true; s.status = "the file changed on disk: cmd+S overwrites it, R takes it"; r.invalidate(ui.app.MAIN) }
             } else if stamp_of(o.film) != st_film || (ns_as != st_assets && !s.doc.dirty()) {
                 st_film = stamp_of(o.film)
+                for b in beside { b.e.close() }
+                beside = []
                 reload_film(e, o.film, mut film, mut ready, mut s, now)
+                if paired(s) { adopt(mut s, 0, now) }
                 st_assets = asset_stamps(film)
             }
         }
         if s.pending && now >= s.settle_at {
-            take_up(e, mut film, mut ready, mut s)
+            let sounds = take_up(e, mut film, mut ready, mut s)
+            if paired(s) && beside.len() > 0 && !take_up_beside(mut beside[0], ready, sounds, s.sides[1 - s.shown].film) { beside[0].e.close(); beside = [] }
             st_assets = asset_stamps(film)
         }
-        if s.span is .None && pinned { pinned = false; let _ = e.pin(film, ready.assets, [], overrides(s), 0) }
+        if paired(s) && beside.len() == 0 && !s.pending {
+            face = s.shown
+            seat(s, e, ready, mut beside) catch { OpenError { msg } => { end_compare(mut s, false, now); s.status = "cannot compare: $msg" } }
+            if own_shader { for b in beside { reload_shader(b.e, mut s) } }
+        }
+        if s.span is .None && pinned {
+            pinned = false
+            let _ = e.pin(film, ready.assets, [], overrides(s), 0)
+            for b in beside { let _ = b.e.pin(b.film, b.ready.assets, [], overrides(s), 0) }
+        }
         if s.playing && s.arming && !s.pending {
             pinned = true
-            arm(e, film, ready.assets, mut s, mut at_once)
+            arm(e, film, ready.assets, beside, mut s, mut at_once)
             s.play_t0 = r.now_ns()
             s.play_f0 = s.frame
             s.next_due = s.play_t0 + 1_000_000
@@ -917,7 +1040,8 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
                 turned = s.last_present
                 // an edit may have changed what the loop starts from: wait for it, with the last picture
                 if s.span is .Some(p) {
-                    let ready_now = if e.pin(film, ready.assets, p.ways_in(film), overrides(s), 0) is .Some(m) { m.none() } else { false }
+                    let ready_now = stands(e, film, ready.assets, s)
+                    for b in beside { if !stands(b.e, b.film, b.ready.assets, s) { ready_now = false } }
                     if !ready_now { s.frame = p.first; start_play(mut s, now) }
                 }
             }
@@ -929,7 +1053,7 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
         }
         follow_sound(mut s, ui.WindowHost.now_ns(), volume)
         if s.snap { s.snap = false; snapshot(e, film, ready.assets, mut s) }
-        if s.want_copy { s.want_copy = false; copy_loop(mut s, r.window_handle(ui.app.MAIN), o.headless) }
+        if !s.to_copy.is_empty() { copy_text(mut s, r.window_handle(ui.app.MAIN), o.headless) }
         if s.dirty && !(s.playing && s.arming) {
             s.dirty = false
             let host = r.window_handle(ui.app.MAIN)
@@ -945,7 +1069,10 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
                 s.ahead_at = now + AHEAD_NS
                 s.rss = pblood.engine.Native.rss()
                 s.gpu_mem = pblood.engine.Native.gpu_allocated(e.handle)
+                if s.flip_t0 > 0 { s.flips += 1; let t = ui.WindowHost.now_ns(); s.flip_ms = std.num.max(s.flip_ms, (t - std.num.min(s.flip_t0, t)).to_f64() / 1000000.0); s.flip_t0 = 0 }
                 r.invalidate(ui.app.MAIN)
+                // the one on screen comes first: nothing for the other while it drops frames
+                if s.playing && s.rendered % KEEP_UP == 0 && ui.WindowHost.now_ns() < s.next_due + 1_000_000_000 / s.fps.to_u64() { for b in beside { if !b.keep_up(s) { s.status = b.e.last_error() } } }
             }
         } else if s.rough && !s.playing && !s.pending {
             match e.settle(film, ready.assets, s.frame, overrides(s)) {
@@ -954,14 +1081,18 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
             }
         } else if s.ahead && !s.playing && !s.pending && now >= s.ahead_at {
             // since the last picture, the film or the shot at hand may have changed
-            if sims_of != s.rendered { sims_of = s.rendered; sims = film.simulations(ready.assets, film.cursor(s.frame).shot) }
-            let t0 = std.perf.now_ns()
-            // a loop is ready to play before anything else
-            let trails = if s.span is .Some(p) { pinned = true; if e.pin(film, ready.assets, p.ways_in(film), overrides(s), at_once) is .Some(m) { m.trails } else { 0 } } else { 0 }
-            if trails > 0 { at_once = pace(at_once, std.perf.now_ns() - t0) } else { match e.look_ahead(sims, at_once) {
-                .Some(done) => { s.ahead = !done; at_once = pace(at_once, std.perf.now_ns() - t0) },
+            if sims_of != s.rendered { sims_of = s.rendered; sims = film.simulations(ready.assets, film.cursor(s.frame).shot); for b in beside { sims_beside = b.film.simulations(b.ready.assets, b.film.cursor(s.frame).shot) } }
+            if s.span is .Some(_) { pinned = true }
+            match look_out(e, film, ready.assets, s, sims, mut at_once) {
+                .Some(done) => { s.ahead = !done },
                 .None => { s.ahead = false; s.status = e.last_error() },
-            } }
+            }
+            // then the hidden variation: this frame first, for it to come on at once
+            for b in beside {
+                if s.ahead { break }
+                let at_frame = b.e.settle(b.film, b.ready.assets, s.frame, overrides(s)) ?? { s.status = b.e.last_error(); break }
+                s.ahead = !at_frame || look_out(b.e, b.film, b.ready.assets, s, sims_beside, mut at_once) == .Some(false)
+            }
             // a new time each time: an alarm rings once
             s.ahead_at = r.now_ns() + 1_000_000
             if s.readying != s.ahead { s.readying = s.ahead; r.invalidate(ui.app.MAIN) }
@@ -995,6 +1126,8 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
             }
         }
     }
+    for b in beside { b.e.close() }
+    e.close()
     if s.doc.dirty() { rescue(s) }
     0
 }
@@ -1007,7 +1140,7 @@ priv fn State.report(s: State) -> str {
         for k in shown_knobs(s) { if k.target == want { t = "${k.label}=${dec(k.value.to_f64())} ${k.mark}" } }
         t
     } else { "-" }
-    "studio: ${if s.sound_len > 0.0 { "sound at most ${dec(s.sound_off)} ms off, ${s.sound_cues} starts, " } else { "" }}frame ${s.frame}/${s.total - 1} ${if s.span is .Some(p) { "loop ${p.first}..${p.last} turns ${s.turns} at most ${dec(s.turn_ms)} ms at the turn and ${dec(s.wait_ms)} elsewhere, ${s.cut_short} short, ready in ${dec(s.ready_ms)} ms, " } else { "" }}shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered}${if s.rough { " rough" } else if s.readying { " ahead" } else { "" }} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
+    "studio: ${if s.sound_len > 0.0 { "sound at most ${dec(s.sound_off)} ms off, ${s.sound_cues} starts, " } else { "" }}frame ${s.frame}/${s.total - 1} ${if s.span is .Some(p) { "loop ${p.first}..${p.last} turns ${s.turns} at most ${dec(s.turn_ms)} ms at the turn and ${dec(s.wait_ms)} elsewhere, ${s.cut_short} short, ready in ${dec(s.ready_ms)} ms, " } else { "" }}${if paired(s) { "variation ${s.sides[s.shown].id} of ${s.sides[0].id} and ${s.sides[1].id}, ${s.flips} flips in at most ${dec(s.flip_ms)} ms, gpu ${pblood.stats.mib(s.gpu_mem)} MiB, " } else { "" }}shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered}${if s.rough { " rough" } else if s.readying { " ahead" } else { "" }} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
 }
 
 /// The window closed on unsaved edits: keep them in a file of their own.

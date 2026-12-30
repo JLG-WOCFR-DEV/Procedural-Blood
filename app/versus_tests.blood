@@ -1,0 +1,101 @@
+namespace pblood.app
+
+priv fn on_two(a: u64, b: u64) -> State fails { pblood.vary.Bad } {
+    let film = pblood.shots.specimen_01()
+    let s = open_state(film, pblood.shots.encode_film(film))
+    compare(mut s, Compare { ids: [a, b], shot: 1 }, 0)?
+    s
+}
+
+/// The film `pblood vary --shot 1 --pick id` writes.
+priv fn picked(s: State, id: u64) -> str fails { pblood.vary.Bad, pblood.agent.Refused, pblood.shots.SpecError } {
+    let film = pblood.shots.decode_film(s.doc.text)?
+    pblood.agent.apply(s.doc.text, 1, .Patch { json: pblood.vary.at(film.shots[1], 1, 1.0, id)?.patch() })?
+}
+
+test "each variation compared is the film that picking it writes" {
+    let s = on_two(3, 7)?
+    let first = (s.film.starts()[1] * s.fps.to_f64()).round().to_u64()
+    assert paired(s) && !s.doc.dirty() && s.pending
+    // over the shot, from its start
+    assert s.span is .Some(p) && p.first == first && p.last == first + s.film.clock().frames_for(s.film.shots[1].seconds) - 1 && s.frame == first
+    let a = pblood.shots.encode_film(s.film)
+    assert a == pblood.shots.encode_film(pblood.shots.decode_film(picked(s, 3)?)?)
+    s.playing = true
+    s.frame = first + 40
+    update(mut s, Msg.Flip, 5)
+    assert s.playing && s.frame == first + 40 && s.shown == 1 && !s.doc.dirty()
+    let b = pblood.shots.encode_film(s.film)
+    assert a != b && b == pblood.shots.encode_film(pblood.shots.decode_film(picked(s, 7)?)?)
+    // the button of the one on screen does nothing
+    update(mut s, Msg.Show { i: 1 }, 5)
+    assert s.shown == 1
+    update(mut s, Msg.Show { i: 0 }, 5)
+    assert pblood.shots.encode_film(s.film) == a
+}
+
+test "an edit goes to both variations, except on what tells them apart" {
+    let s = on_two(3, 7)?
+    update(mut s, Msg.Turn { target: Target.Plain { f: .ZoomTo }, v: 1.5 }, 0)
+    assert s.doc.dirty() && s.film.shots[1].zoom_to == 1.5 && s.sides[1].film.shots[1].zoom_to == 1.5
+    assert s.sides[0].film.shots[1].seed != s.sides[1].film.shots[1].seed
+    let text = s.doc.text.clone()
+    update(mut s, Msg.Turn { target: Target.Plain { f: .Seed }, v: 5.0 }, 0)
+    update(mut s, Msg.NextGen, 0)
+    assert s.doc.text == text && s.status.contains("Y keeps")
+    // the other shots are free
+    s.frame = 0
+    update(mut s, Msg.Turn { target: Target.Plain { f: .Seed }, v: 5.0 }, 0)
+    assert s.film.shots[0].seed == 5 && paired(s)
+    // a shot less: the numbers no longer mean the same shots
+    s.doc.put(pblood.shots.encode_film(pblood.shots.Film { shots: [s.film.shots[0].clone()], ..s.film.clone() }), .None, 0, 0)
+    adopt(mut s, 0, 0)
+    assert !paired(s) && s.film.shots.len() == 1
+}
+
+test "one variation is kept, in one undo step, or neither" {
+    let s = on_two(3, 7)?
+    let before = s.doc.text.clone()
+    let want = picked(s, 7)?
+    update(mut s, Msg.Flip, 0)
+    update(mut s, Msg.KeepSide, 0)
+    assert !paired(s) && s.doc.text == want && s.doc.dirty() && s.pending
+    update(mut s, Msg.Undo, 0)
+    assert s.doc.text == before && !s.doc.dirty()
+    let t = on_two(0, 7)?
+    update(mut t, Msg.KeepSide, 0)
+    assert !paired(t) && !t.doc.dirty()
+    let u = on_two(3, 7)?
+    update(mut u, Msg.EndCompare, 0)
+    assert !paired(u) && !u.doc.dirty() && pblood.shots.encode_film(u.film) == before
+    update(mut u, Msg.Flip, 0)
+    assert u.status.starts_with("nothing to compare")
+}
+
+test "a comparison takes two variations of a shot there is" {
+    let film = pblood.shots.specimen_01()
+    let s = open_state(film, pblood.shots.encode_film(film))
+    for c in [Compare { ids: [3, 3] }, Compare { ids: [3] }, Compare { ids: [3, 7], shot: 9 }, Compare { ids: [3, 999999] }, Compare { ids: [3, 7], spread: 2.0 }] {
+        let r = try compare(mut s, c, 0)
+        assert r.is_err() && !paired(s) && s.span is .None
+    }
+}
+
+test "the export command holds the file, the loop, and what it would miss" {
+    let s = on_two(3, 7)?
+    s.span = .Some(Span { first: 100, last: 160 })
+    assert s.export_line() == "./build/pblood render --from 100 --to 160"
+    s.path = "films/it's.json"
+    s.lut = "looks/a.cube"
+    update(mut s, Msg.CopyExport, 0)
+    assert s.to_copy == "./build/pblood render --film 'films/it'\\''s.json' --lut 'looks/a.cube' --from 100 --to 160"
+    assert s.copy_note.contains("without variation 3")
+    update(mut s, Msg.EndCompare, 0)
+    s.span = .None
+    s.lut = ""
+    update(mut s, Msg.CopyExport, 0)
+    assert s.to_copy == "./build/pblood render --film 'films/it'\\''s.json'" && s.copy_note.is_empty()
+    update(mut s, Msg.Turn { target: Target.Plain { f: .ZoomTo }, v: 1.5 }, 0)
+    update(mut s, Msg.CopyExport, 0)
+    assert s.copy_note.contains("unsaved edits")
+}

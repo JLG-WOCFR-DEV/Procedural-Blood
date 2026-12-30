@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 190 tests
+blood test                                   # 196 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -43,6 +43,7 @@ blood build pblood.main -o build/pblood      # binary in build/
 ./build/pblood vary --film films/launch_01.json --shot 0 --tags dense,fine         # only those; --spread 0.3 stays close, --seed 2 draws others
 ./build/pblood vary --film films/launch_01.json --shot 0 --like 7          # the closest to number 7 first; or --sort size
 ./build/pblood vary --film films/launch_01.json --shot 0 --pick 7 --out films/mine.json
+./build/pblood view --film films/launch_01.json --shot 0 --compare 3,7            # both in motion: B goes from one to the other, Y keeps one
 
 # Benchmarks & asset generation
 ./build/pblood suite --out bench/mine.json --baseline bench/launch_01_1080p.json  # every generator and transition
@@ -332,7 +333,12 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
   moved), or press `I` and `O` at the playhead. The sound goes round with the picture, without a gap. What each turn starts from (trails, simulations)
   is kept ready, so that every turn shows, bit for bit, the frames of the film played from its beginning; when an edit changes it, the last
   picture stays while it is redone. `C` copies the bounds as `--from A --to B`, which `pblood render` takes, and `pblood view` to open on the same loop.
-  The loop is not written to the film.
+  `P` copies the whole export command, and says so when the file does not hold yet what is on screen. The loop is not written to the film.
+- **Two variations in motion**: `pblood view --film F --shot N --compare 3,7` plays the film over that shot with variation 3 or 7, as `pblood vary`
+  numbers them for the same `--seed` and `--spread` (0 is the shot as it is). `B` shows the other on the same frame, while the film plays and the
+  sound goes on. An edit goes to both, except on what tells them apart. `Y` keeps the one on screen, in one undo step; `neither` goes back to
+  the film. The file only changes with Cmd+S, and the graph shows the film without the variation. The hidden one has an engine of its own, which keeps
+  its trails and simulations up with the film.
 - **Jumps in simulations**: while the film rests, the studio runs its simulations (`laminar`, `venation`, `physarum`) ahead and keeps up to
   16 of their states, spread over the film, so that a jump replays few steps. The stats tab says "getting ready for jumps" meanwhile.
   They take 17 MB each (21 for `physarum`), given back when the film has no simulation left. The picture is the same with or without them.
@@ -355,6 +361,8 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 | L | loop over the nearest cut, or no loop any more |
 | I / O | the loop starts / ends at the playhead |
 | C | copy the loop's bounds for `pblood render` |
+| P | copy the command that exports the loop, or the film without one |
+| B / Y | comparing two variations: show the other / keep this one |
 | 0 / 1 / 2 / 3 / 4 | preview: film / brightfield / phase contrast / dark field / DIC (Nomarski) |
 | F1..F6 or V | debug view: final / `g0` density / `g1` normal+OPD / `g2` depth+CoC / `g3` velocity / false-color |
 | G | preview another generator |
@@ -439,6 +447,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `agent/server.blood`, `agent/edit.blood`, `agent/preview.blood` | `pblood mcp`: film tools for agents, validated JSON edits, strip and motion curve of a preview |
 | `app/viewer.blood`, `app/panel.blood` | `pkg/ui` window and its loop; knobs, timeline strip, histogram |
 | `app/looping.blood` | the loop: its bounds, its sound, what each turn starts from |
+| `app/versus.blood` | two variations compared in motion, each on its engine; the export command |
 | `app/studio.blood`, `app/replay.blood` | what a knob edits, undo and keyframes; event scripts for tests |
 | `app/nodes.blood`, `app/board.blood`, `app/board_view.blood` | graph editor: placement of the cards and hit tests; wiring, drafts and pieces; drawing |
 | `native/pb_engine.m` | Metal engine (1 CB, `MTLCounterSampleBuffer`, atomic hot-reload, async readback ring) |

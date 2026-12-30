@@ -39,6 +39,16 @@ test "sequence options are refused where they mean nothing" {
     assert png.is_err()
 }
 
+test "the studio compares two variations" {
+    let a = parse_args(["view", "--film", "f.json", "--shot", "2", "--seed", "3", "--compare", "4, 7"])?
+    assert a.compare == [4, 7] && a.shot == 2 && a.seed == 3
+    let bads: Vec<Vec<str>> = [["view", "--compare", "4"], ["view", "--compare", "4,x"], ["render", "--compare", "4,7"], ["view", "--shot", "1"], ["view", "--compare", "4,7", "--tags", "fine"]]
+    for bad in bads {
+        let r = try parse_args(bad)
+        assert r.is_err()
+    }
+}
+
 test "variations take their own options" {
     let a = parse_args(["vary", "--film", "f.json", "--shot", "2", "--count", "8", "--spread", "0.3", "--tags", "dense, fine"])?
     assert a.shot == 2 && a.count == 8 && a.spread == 0.3 && a.tags.len() == 2 && a.tags[1] == "fine"

@@ -1,0 +1,161 @@
+/// Two variations of a shot compared in motion: the whole film plays with one of them, and a key
+/// changes for the other on the same frame. Each has an engine of its own, so that the trails and
+/// simulations of the hidden one keep up with the film. Nothing of it is written to the film until
+/// one is kept.
+namespace pblood.app
+
+/// One of the two: a variation, as `pblood vary` numbers them, and the film with it.
+pub struct Side { pub id: u64, pub tags: str, pub patch: str, pub film: pblood.shots.Film }
+
+/// A film made ready on an engine.
+struct Stage { e: pblood.engine.Engine, film: pblood.shots.Film, ready: pblood.assets.Prepared }
+
+/// The comparison to open the studio with.
+pub struct Compare { pub ids: Vec<u64> = [], pub shot: u64 = 0, pub seed: u32 = 1, pub spread: f32 = 1.0 }
+
+fn paired(s: State) -> bool { s.sides.len() == 2 }
+
+/// The film of the document with `patch` on the shot compared.
+priv fn patched(s: State, patch: str) -> pblood.shots.Film fails { pblood.agent.Refused, pblood.shots.SpecError } {
+    let film = pblood.shots.decode_film(pblood.agent.apply(s.doc.text, s.sides_shot, .Patch { json: patch.clone() })?)?
+    if !s.lut.is_empty() { film.use_lut(s.lut) }
+    film
+}
+
+/// Compares variations `c.ids` of a shot, over that shot unless there is a loop already.
+fn compare(mut s: State, c: Compare, now: u64) fails { pblood.vary.Bad } {
+    let n = s.film.shots.len()
+    if c.ids.len() != 2 || c.ids[0] == c.ids[1] { fail pblood.vary.Bad { msg: "a comparison takes two different variations" } }
+    if c.shot >= n { fail pblood.vary.Bad { msg: "no shot ${c.shot}: the film has $n, numbered from 0" } }
+    s.sides_shot = c.shot
+    s.sides_of = n
+    s.shown = 0
+    let sides: Vec<Side> = []
+    for id in c.ids {
+        let x = pblood.vary.at(s.film.shots[c.shot], c.seed, c.spread, id)?
+        let tags = ""
+        for t in x.tags { tags.push(if tags.is_empty() { "$t" } else { ", $t" }) }
+        let film = patched(s, x.patch()) catch {
+            pblood.agent.Refused { msg } => fail pblood.vary.Bad { msg: "variation $id: $msg" },
+            pblood.shots.SpecError { msg } => fail pblood.vary.Bad { msg: "variation $id: $msg" },
+        }
+        sides.push(Side { id, tags: if id == 0 { "the shot as it is" } else { tags }, patch: x.patch(), film })
+    }
+    s.sides = sides
+    if s.span is .None {
+        let first = (s.film.starts()[c.shot] * s.fps.to_f64()).round().to_u64()
+        loop_over(mut s, first, first + s.film.clock().frames_for(s.film.shots[c.shot].seconds) - 1, now)
+        if s.span is .Some(p) { if s.frame < p.first || s.frame > p.last { s.frame = p.first } }
+    }
+    s.film = s.sides[0].film.clone()
+    s.pending = true
+    s.settle_at = now
+}
+
+/// Both films again after the document changed. An edit that leaves nothing to compare ends it.
+fn follow_sides(mut s: State) {
+    if !paired(s) { return }
+    if s.film.shots.len() != s.sides_of { s.sides = []; s.status = "the shots changed: comparison over"; return }
+    for i in 0..2 {
+        let film = patched(s, s.sides[i].patch) catch {
+            pblood.agent.Refused { msg } => { s.sides = []; s.status = "comparison over: $msg"; return },
+            pblood.shots.SpecError { msg } => { s.sides = []; s.status = "comparison over: $msg"; return },
+        }
+        s.sides[i].film = film
+    }
+    s.film = s.sides[s.shown].film.clone()
+}
+
+/// Shows the other one, on the same frame.
+fn flip(mut s: State, now: u64) {
+    if !paired(s) { s.status = "nothing to compare: open the studio with --compare A,B"; return }
+    s.shown = 1 - s.shown
+    s.film = s.sides[s.shown].film.clone()
+    s.flip_t0 = now
+    s.dirty = true
+}
+
+/// Ends the comparison, with the variation on screen in the film or with the film as it was.
+fn end_compare(mut s: State, keep: bool, now: u64) {
+    if !paired(s) { return }
+    let id = s.sides[s.shown].id
+    // number 0 is the shot as it is: nothing to write
+    if keep && id != 0 {
+        let text = pblood.agent.apply(s.doc.text, s.sides_shot, .Patch { json: s.sides[s.shown].patch.clone() }) catch { pblood.agent.Refused { msg } => { s.status = msg; return } }
+        s.doc.put(text, .None, s.sides_shot, now)
+        s.leaving = false
+    }
+    s.sides = []
+    adopt(mut s, 0, now)
+    s.status = if keep { "variation $id kept${if s.doc.dirty() { ": cmd+S writes it" } else { "" }}" } else { "comparison over" }
+}
+
+/// Whether the comparison sets `key` of the shot under the playhead, which an edit cannot change then.
+fn held(s: State, key: str) -> bool {
+    paired(s) && s.film.cursor(s.frame).shot == s.sides_shot && s.sides[0].patch.contains("\"$key\":")
+}
+
+/// The command that exports what is played, the film without a loop.
+pub fn State.export_line(s: State) -> str {
+    let path = if s.path.is_empty() { "" } else { " --film ${quoted(s.path)}" }
+    let lut = if s.lut.is_empty() { "" } else { " --lut ${quoted(s.lut)}" }
+    let part = if s.span is .Some(p) { " --from ${p.first} --to ${p.last}" } else { "" }
+    "./build/pblood render$path$lut$part"
+}
+
+/// What the file does not hold yet, that the export would miss.
+fn State.not_exported(s: State) -> str {
+    if paired(s) && s.sides[s.shown].id != 0 { "   without variation ${s.sides[s.shown].id}: Y keeps it, then cmd+S" } else if s.doc.dirty() { "   without the unsaved edits: cmd+S writes them" } else { "" }
+}
+
+/// `path` for a shell.
+priv fn quoted(path: str) -> str { "'${path.replace("'", "'\\''")}'" }
+
+/// The two variations, the one on screen lit, over what tells them apart.
+fn sides_row(s: State, mono: ui.StyleId, mut v: ui.View<Msg>) {
+    if !paired(s) { return }
+    v.row("sides", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+        ui.kit.segments(mut v, "which", ["${s.sides[0].id}", "${s.sides[1].id}"], s.shown, 110.0, .Dark, { i => Msg.Show { i } })
+        v.button("keep_b", "keep ${s.sides[s.shown].id}", Msg.KeepSide)
+        v.button("stop_b", "neither", Msg.EndCompare)
+    }
+    v.text("tags", "shot ${s.sides_shot + 1}   ${s.sides[s.shown].tags}", mono)
+}
+
+/// The engine of the hidden one: opened with a comparison, closed with it. `e` is the engine of the
+/// other, and `ready` what does not differ between the two.
+fn seat(s: State, e: pblood.engine.Engine, ready: pblood.assets.Prepared, mut beside: Vec<Stage>) needs { pblood.engine.Native, std.sys.Fs } fails { OpenError } {
+    if !paired(s) {
+        for b in beside { b.e.close() }
+        beside = []
+        return
+    }
+    if beside.len() > 0 { return }
+    let b = pblood.assets.open_engine(e.width, e.height, e.strict) catch {
+        pblood.engine.EngineError { msg } => fail OpenError { msg },
+        color.CurveError { .. } => fail OpenError { msg: "built-in LUT" },
+    }
+    b.set_output(.Display)
+    let film = s.sides[1 - s.shown].film.clone()
+    let own = pblood.assets.mirror(b, film, ready) catch {
+        pblood.engine.EngineError { msg } => { b.close(); fail OpenError { msg } },
+        _ => { b.close(); fail OpenError { msg: "cannot read the LUTs" } },
+    }
+    beside.push(Stage { e: b, film, ready: own })
+}
+
+/// Pictures between two moments spent on the hidden variation while the film plays: it is never more
+/// than a few steps behind, and most of the time goes to the one on screen.
+const KEEP_UP: u64 = 4
+
+/// Brings the trails and simulations of the hidden one towards the frame on screen, a few steps at a
+/// time, so that it can come on at once.
+fn Stage.keep_up(b: Stage, s: State) -> bool needs { pblood.engine.Native } {
+    let x = pblood.shots.compose(b.film, b.ready.assets, s.frame, b.e.width, b.e.height, overrides(s))
+    let simulated = pblood.contract.Generator.from_id(x.u.gen_kind).simulated() || (x.u.trans_kind != 0 && pblood.contract.Generator.from_id(x.ub.gen_kind).simulated())
+    for l in x.layers { if pblood.contract.Generator.from_id(l.gen_kind).simulated() { simulated = true } }
+    if x.trails.len() == 0 && !simulated { return true }
+    let there = b.e.settle(b.film, b.ready.assets, s.frame, overrides(s)) ?? return false
+    // a simulation only advances on the way to a picture
+    !there || !simulated || (b.e.catch_up(b.film, b.ready.assets, overrides(s), mut x) && b.e.render(x))
+}

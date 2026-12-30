@@ -123,10 +123,9 @@ fn slide(mut s: State, f: u64, from: u64, near: u64, now: u64) {
     loop_over(mut s, s.grip ?? from, f, now)
 }
 
-/// Puts the bounds in the clipboard, as `pblood render` and `pblood view` take them.
-fn copy_loop(mut s: State, host: u64, headless: bool) needs { ui.WindowHost } {
-    let .Some(p) = s.span else { return }
-    let text = "--from ${p.first} --to ${p.last}"
+/// Puts `s.to_copy` in the clipboard.
+fn copy_text(mut s: State, host: u64, headless: bool) needs { ui.WindowHost } {
+    let text = std.mem.replace(mut s.to_copy, "")
     // a test must not take over the clipboard
-    s.status = if headless || ui.engine.host_clipboard_write(host, text) { "copied $text" } else { "cannot copy: $text" }
+    s.status = if headless || ui.engine.host_clipboard_write(host, text) { "copied $text${s.copy_note}" } else { "cannot copy: $text" }
 }
