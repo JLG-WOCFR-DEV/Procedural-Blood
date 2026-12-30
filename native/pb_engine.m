@@ -70,6 +70,13 @@ static const char kShaderSource[] = {
 enum { PB_PASS_SIM, PB_PASS_GEN, PB_PASS_BLEND, PB_PASS_OPTICS, PB_PASS_DOF, PB_PASS_HAL, PB_PASS_FINISH, PB_PASS_COUNT };
 // What the finish pass writes (see `OUT_DISPLAY` / `OUT_LINEAR` in the shader)
 enum { PB_OUT_EXPORT, PB_OUT_DISPLAY, PB_OUT_LINEAR, PB_OUT_COUNT };
+// Interactive display options (PB_OUT_DISPLAY only; ignored for export and linear outputs)
+enum {
+    PB_DISP_ASYNC  = 1u << 0, // pipeline display frames across the ring without blocking on the new frame
+    PB_DISP_HIST   = 1u << 1, // compute histogram in the same command buffer as finish
+    PB_DISP_NO_DOF = 1u << 2, // skip DoF prepass and blur during interactive preview
+    PB_DISP_NO_HAL = 1u << 3, // skip multi-octave halation during interactive preview
+};
 enum {
     PB_GEN_CELLS = 0,
     PB_GEN_LAMINAR = 1,
@@ -183,7 +190,16 @@ typedef struct {
     id<MTLTexture> hal_a, hal_b, hal_8a, hal_8b;
     id<MTLTexture> exportt;
     id<MTLTexture> disp[PB_DISPLAY_RING];
-    id<MTLBuffer> bins; // studio histogram
+    id<MTLBuffer> bins[PB_READBACK_SLOTS]; // studio histogram, one per display slot
+    uint32_t hist_cache[512];
+    bool hist_valid;
+    uint64_t hist_frame;
+    uint32_t disp_flags; // PB_DISP_* bits (applied only when output == PB_OUT_DISPLAY)
+    uint32_t disp_slot;
+    id<MTLCommandBuffer> disp_cb[PB_READBACK_SLOTS];
+    uint32_t disp_ring[PB_READBACK_SLOTS];
+    uint64_t disp_frame[PB_READBACK_SLOTS];
+    bool disp_has_hist[PB_READBACK_SLOTS];
     id<MTLTexture> lut[PB_MAX_LUTS], blue, text[PB_MAX_TEXTS];
     id<MTLTexture> gb[4], g3m, mask; // second G-buffer, merged velocity, A -> B mask
     id<MTLTexture> gc[4]; // G-buffer of shot B's extra layers
@@ -775,6 +791,9 @@ uint64_t pb_engine_create(uint64_t w, uint64_t h, const uint8_t *header, size_t 
     }
 }
 
+static bool finish_display_slot(PbEngine *e, uint32_t slot);
+static uint64_t flush_display(PbEngine *e);
+
 uint64_t pb_engine_reload(uint64_t h, const uint8_t *header, size_t header_len,
                           const uint8_t *source, size_t source_len, uint64_t strict,
                           uint8_t *err, size_t err_cap, uint64_t *err_len) {
@@ -782,6 +801,7 @@ uint64_t pb_engine_reload(uint64_t h, const uint8_t *header, size_t header_len,
     PbEngine *e = engine_of(h);
     if (!e) { copy_err(err, err_cap, @"invalid engine", err_len); return 0; }
     @autoreleasepool {
+        flush_display(e);
         NSError *ne = nil;
         PbPipelines next = {0};
         if (!build_pipelines(e->device, header, header_len, source, source_len, strict, &next, &ne)) {
@@ -802,6 +822,10 @@ void pb_engine_destroy(uint64_t h) {
             if (e->pending_cb[i]) {
                 [e->pending_cb[i] waitUntilCompleted];
                 e->pending_cb[i] = nil;
+            }
+            if (e->disp_cb[i]) {
+                [e->disp_cb[i] waitUntilCompleted];
+                e->disp_cb[i] = nil;
             }
         }
     }
@@ -1222,9 +1246,10 @@ static void encode_merge(PbEngine *e, id<MTLComputeCommandEncoder> enc, const Fr
     e->g3m = old;
 }
 
-static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit_slot) {
+static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit_slot, uint32_t cslot, bool with_hist) {
     if (!frame_ok(f) || !e->blue || !e->lut[f->u.lut_a] || !e->lut[f->u.lut_b]) return nil;
-    uint32_t cslot = (blit_slot >= 0) ? (uint32_t)(blit_slot % PB_READBACK_SLOTS) : 0u;
+    if (blit_slot >= 0) cslot = (uint32_t)(blit_slot % PB_READBACK_SLOTS);
+    cslot %= PB_READBACK_SLOTS;
     if (f->cell_n) memcpy(e->cells[cslot].contents, f->cells, f->cell_n * sizeof(CellInst));
     if (f->seg_n) memcpy(e->segs[cslot].contents, f->segs, f->seg_n * sizeof(SegInst));
     if (f->part_n) memcpy(e->parts[cslot].contents, f->parts, f->part_n * sizeof(CellInst));
@@ -1235,6 +1260,18 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     FrameU u = f->u, ub = f->ub, layers[PB_MAX_LAYERS];
     size_t layers_a = f->layers_a;
     if (f->layer_n) memcpy(layers, f->layers, f->layer_n * sizeof(FrameU));
+    bool disp_mode = e->output == PB_OUT_DISPLAY;
+    bool skip_dof = disp_mode && (e->disp_flags & PB_DISP_NO_DOF) != 0u;
+    bool skip_hal = disp_mode && (e->disp_flags & PB_DISP_NO_HAL) != 0u;
+    if (skip_dof) {
+        u.bokeh = 0.0f;
+        u.aperture = 0.0f;
+        u.max_coc = 0.0f;
+        u.focus_whip = 0.0f;
+    }
+    if (skip_hal) {
+        u.hal_gain = 0.0f;
+    }
     bool blending = u.trans_kind != 0u;
     if (!blending && f->layer_n > layers_a) return nil;
     // A shot the transition hides is not rendered. Once gone, A never comes back; B's simulations
@@ -1368,20 +1405,24 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     }
 
     // Pass 2: Half-res Bi-Field DoF (near/far + cat-eye bokeh) + g3 Vector Motion Blur composite
-    {
+    bool need_dof_comp = !skip_dof || u.motion_blur > 0.001f || u.overlay_count > 0u;
+    id<MTLTexture> post_dof = need_dof_comp ? e->dofc : e->scene;
+    if (need_dof_comp) {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_DOF, cslot);
-        [enc setComputePipelineState:e->p.dof_pre];
-        [enc setBytes:&u length:sizeof u atIndex:0];
-        [enc setTexture:e->scene atIndex:0];
-        [enc setTexture:e->dof_in atIndex:1];
-        dispatch2d(enc, e->p.dof_pre, hw, hh);
+        if (!skip_dof) {
+            [enc setComputePipelineState:e->p.dof_pre];
+            [enc setBytes:&u length:sizeof u atIndex:0];
+            [enc setTexture:e->scene atIndex:0];
+            [enc setTexture:e->dof_in atIndex:1];
+            dispatch2d(enc, e->p.dof_pre, hw, hh);
 
-        [enc setComputePipelineState:e->p.dof_blur];
-        [enc setBytes:&u length:sizeof u atIndex:0];
-        [enc setTexture:e->dof_in atIndex:0];
-        [enc setTexture:e->dof_near atIndex:1];
-        [enc setTexture:e->dof_far atIndex:2];
-        dispatch2d(enc, e->p.dof_blur, hw, hh);
+            [enc setComputePipelineState:e->p.dof_blur];
+            [enc setBytes:&u length:sizeof u atIndex:0];
+            [enc setTexture:e->dof_in atIndex:0];
+            [enc setTexture:e->dof_near atIndex:1];
+            [enc setTexture:e->dof_far atIndex:2];
+            dispatch2d(enc, e->p.dof_blur, hw, hh);
+        }
 
         [enc setComputePipelineState:e->p.dof_comp];
         [enc setBytes:&u length:sizeof u atIndex:0];
@@ -1396,11 +1437,11 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
     }
 
     // Pass 3: Multi-octave Halation (1/4 inner glow + 1/8 wide warm film veil)
-    {
+    if (!skip_hal) {
         id<MTLComputeCommandEncoder> enc = begin_pass(e, cb, PB_PASS_HAL, cslot);
         [enc setComputePipelineState:e->p.hal_down];
         [enc setBytes:&u length:sizeof u atIndex:0];
-        [enc setTexture:e->dofc atIndex:0];
+        [enc setTexture:post_dof atIndex:0];
         [enc setTexture:e->hal_a atIndex:1];
         dispatch2d(enc, e->p.hal_down, qw, qh);
 
@@ -1442,9 +1483,11 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
         id<MTLComputePipelineState> finish = e->p.finish[e->output];
         [enc setComputePipelineState:finish];
         [enc setBytes:&u length:sizeof u atIndex:0];
-        [enc setTexture:e->dofc atIndex:0];
-        [enc setTexture:e->hal_a atIndex:1];
-        [enc setTexture:e->hal_8a atIndex:2];
+        [enc setTexture:post_dof atIndex:0];
+        // When halation is skipped in light preview, bind the finite blue-noise texture (hal_gain is 0)
+        // so finish never samples uninitialized halation textures.
+        [enc setTexture:skip_hal ? e->blue : e->hal_a atIndex:1];
+        [enc setTexture:skip_hal ? e->blue : e->hal_8a atIndex:2];
         [enc setTexture:e->lut[u.lut_a] atIndex:3];
         [enc setTexture:e->blue atIndex:4];
         [enc setTexture:e->g[0] atIndex:5];
@@ -1457,6 +1500,23 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
         bind_overlays(e, enc, f, 12);
         dispatch2d(enc, finish, W, H);
         [enc endEncoding];
+    }
+
+    // Optional studio histogram folded into the same command buffer (zero second GPU roundtrip).
+    if (disp_mode && with_hist) {
+        size_t hbytes = 512u * sizeof(uint32_t);
+        if (!e->bins[cslot]) e->bins[cslot] = [e->device newBufferWithLength:hbytes options:MTLResourceStorageModeShared];
+        if (e->bins[cslot]) {
+            id<MTLBlitCommandEncoder> hb = [cb blitCommandEncoder];
+            [hb fillBuffer:e->bins[cslot] range:NSMakeRange(0, hbytes) value:0];
+            [hb endEncoding];
+            id<MTLComputeCommandEncoder> he = [cb computeCommandEncoder];
+            [he setComputePipelineState:e->p.histogram];
+            [he setTexture:e->disp[e->ring] atIndex:0];
+            [he setBuffer:e->bins[cslot] offset:0 atIndex:0];
+            dispatch2d(he, e->p.histogram, (W + 1) / 2, (H + 1) / 2);
+            [he endEncoding];
+        }
     }
 
     if (blit_slot >= 0) {
@@ -1791,6 +1851,47 @@ uint64_t pb_engine_trail_wait(uint64_t h) {
     return 0;
 }
 
+static bool finish_display_slot(PbEngine *e, uint32_t slot) {
+    if (slot >= PB_READBACK_SLOTS || !e->disp_cb[slot]) return true;
+    id<MTLCommandBuffer> cb = e->disp_cb[slot];
+    e->disp_cb[slot] = nil;
+    [cb waitUntilCompleted];
+    if (!finished_ok(e, cb, slot)) return false;
+    update_timings(e, cb, slot);
+    e->last_disp = e->disp_ring[slot];
+    if (e->disp_has_hist[slot] && e->bins[slot]) {
+        memcpy(e->hist_cache, e->bins[slot].contents, sizeof e->hist_cache);
+        e->hist_valid = true;
+        e->hist_frame = e->disp_frame[slot];
+    }
+    e->disp_has_hist[slot] = false;
+    return true;
+}
+
+static uint64_t flush_display(PbEngine *e) {
+    uint64_t advanced = 0;
+    for (uint32_t k = 0; k < PB_READBACK_SLOTS; k++) {
+        uint32_t slot = (e->disp_slot + k) % PB_READBACK_SLOTS;
+        if (!e->disp_cb[slot]) continue;
+        if (!finish_display_slot(e, slot)) return 0;
+        advanced = 1;
+    }
+    return advanced ? 2 : 1;
+}
+
+uint64_t pb_engine_set_display_flags(uint64_t h, uint64_t flags) {
+    PbEngine *e = engine_of(h);
+    if (!e) return 0;
+    e->disp_flags = (uint32_t)(flags & (PB_DISP_ASYNC | PB_DISP_HIST | PB_DISP_NO_DOF | PB_DISP_NO_HAL));
+    return 1;
+}
+
+uint64_t pb_engine_flush(uint64_t h) {
+    PbEngine *e = engine_of(h);
+    if (!e) return 0;
+    @autoreleasepool { return flush_display(e); }
+}
+
 uint64_t pb_engine_render(uint64_t h, const FrameU *u, const FrameU *ub, const FrameU *layers, size_t layer_n, uint64_t layers_a,
                           const CellInst *cells, size_t cell_n, const SegInst *segs, size_t seg_n,
                           const CellInst *parts, size_t part_n, const FieldInst *fields, size_t field_n,
@@ -1799,19 +1900,70 @@ uint64_t pb_engine_render(uint64_t h, const FrameU *u, const FrameU *ub, const F
     if (!e || !u || !ub) return 0;
     @autoreleasepool {
         PbFrame f = { *u, *ub, layers, layer_n, layers_a, cells, cell_n, segs, seg_n, parts, part_n, fields, field_n, overlays, overlay_n, trails, trail_n };
+        if (e->output != PB_OUT_DISPLAY) {
+            if (!flush_display(e)) return 0;
+            double t0 = now_ms();
+            id<MTLCommandBuffer> cb = encode_frame(e, &f, -1, 0u, false);
+            if (!cb) {
+                snprintf(e->last_error, sizeof e->last_error, "frame rejected: inconsistent inputs or missing LUT, noise, trail or texture memory");
+                return 0;
+            }
+            [cb commit];
+            e->cpu_encode_ms = now_ms() - t0;
+            [cb waitUntilCompleted];
+            if (!finished_ok(e, cb, 0)) return 0;
+            update_timings(e, cb, 0);
+            e->frames++;
+            return 1;
+        }
+
+        bool want_async = (e->disp_flags & PB_DISP_ASYNC) != 0u && e->frames > 0;
+        bool want_hist = (e->disp_flags & PB_DISP_HIST) != 0u;
+        if (!want_async) {
+            if (!flush_display(e)) return 0;
+            double t0 = now_ms();
+            id<MTLCommandBuffer> cb = encode_frame(e, &f, -1, 0u, want_hist);
+            if (!cb) {
+                snprintf(e->last_error, sizeof e->last_error, "frame rejected: inconsistent inputs or missing LUT, noise, trail or texture memory");
+                return 0;
+            }
+            [cb commit];
+            e->cpu_encode_ms = now_ms() - t0;
+            [cb waitUntilCompleted];
+            if (!finished_ok(e, cb, 0)) return 0;
+            update_timings(e, cb, 0);
+            e->last_disp = e->ring;
+            e->frames++;
+            if (want_hist && e->bins[0]) {
+                memcpy(e->hist_cache, e->bins[0].contents, sizeof e->hist_cache);
+                e->hist_valid = true;
+                e->hist_frame = e->frames;
+            }
+            return 1;
+        }
+
+        // Interactive pipelined playback: submit the new frame immediately into the oldest slot,
+        // and retire the previous in-flight frame so `present` always hands out a completed texture.
+        uint32_t cslot = e->disp_slot;
+        uint32_t prev = (cslot + PB_READBACK_SLOTS - 1u) % PB_READBACK_SLOTS;
+        if (!finish_display_slot(e, cslot)) return 0;
         double t0 = now_ms();
-        id<MTLCommandBuffer> cb = encode_frame(e, &f, -1);
+        id<MTLCommandBuffer> cb = encode_frame(e, &f, -1, cslot, want_hist);
         if (!cb) {
             snprintf(e->last_error, sizeof e->last_error, "frame rejected: inconsistent inputs or missing LUT, noise, trail or texture memory");
             return 0;
         }
         [cb commit];
         e->cpu_encode_ms = now_ms() - t0;
-        [cb waitUntilCompleted];
-        if (!finished_ok(e, cb, 0)) return 0;
-        update_timings(e, cb, 0);
-        e->last_disp = e->ring;
         e->frames++;
+        e->disp_cb[cslot] = cb;
+        e->disp_ring[cslot] = e->ring;
+        e->disp_frame[cslot] = e->frames;
+        e->disp_has_hist[cslot] = want_hist && e->bins[cslot] != nil;
+        e->disp_slot = (cslot + 1u) % PB_READBACK_SLOTS;
+        if (e->disp_cb[prev]) {
+            if (!finish_display_slot(e, prev)) return 0;
+        }
         return 1;
     }
 }
@@ -1823,13 +1975,14 @@ uint64_t pb_engine_render_async(uint64_t h, const FrameU *u, const FrameU *ub, c
     PbEngine *e = engine_of(h);
     if (!e || !u || !ub || slot >= PB_READBACK_SLOTS) return 0;
     @autoreleasepool {
+        if (!flush_display(e)) return 0;
         if (e->pending_cb[slot]) {
             [e->pending_cb[slot] waitUntilCompleted];
             e->pending_cb[slot] = nil;
         }
         PbFrame f = { *u, *ub, layers, layer_n, layers_a, cells, cell_n, segs, seg_n, parts, part_n, fields, field_n, overlays, overlay_n, trails, trail_n };
         double t0 = now_ms();
-        id<MTLCommandBuffer> cb = encode_frame(e, &f, (int)slot);
+        id<MTLCommandBuffer> cb = encode_frame(e, &f, (int)slot, (uint32_t)slot, false);
         if (!cb) {
             snprintf(e->last_error, sizeof e->last_error, "frame rejected: inconsistent inputs or missing LUT, noise, trail or texture memory");
             return 0;
@@ -1911,22 +2064,35 @@ uint64_t pb_engine_present(uint64_t h, uint64_t host, uint64_t slot) {
 uint64_t pb_engine_histogram(uint64_t h, uint32_t *out, size_t count) {
     PbEngine *e = engine_of(h);
     if (!e || count != 512 || e->output != PB_OUT_DISPLAY || !e->disp[e->last_disp]) return 0;
+    bool pipelined = e->disp_cb[0] != nil || e->disp_cb[1] != nil;
+    if (pipelined) {
+        if (!e->hist_valid) return 0;
+        memcpy(out, e->hist_cache, sizeof e->hist_cache);
+        return 1;
+    }
+    if (e->hist_valid && e->hist_frame == e->frames) {
+        memcpy(out, e->hist_cache, sizeof e->hist_cache);
+        return 1;
+    }
     @autoreleasepool {
         size_t bytes = count * sizeof(uint32_t);
-        if (!e->bins) e->bins = [e->device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-        if (!e->bins) return 0;
-        memset(e->bins.contents, 0, bytes);
+        if (!e->bins[0]) e->bins[0] = [e->device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        if (!e->bins[0]) return 0;
+        memset(e->bins[0].contents, 0, bytes);
         id<MTLCommandBuffer> cb = [e->queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setComputePipelineState:e->p.histogram];
         [enc setTexture:e->disp[e->last_disp] atIndex:0];
-        [enc setBuffer:e->bins offset:0 atIndex:0];
+        [enc setBuffer:e->bins[0] offset:0 atIndex:0];
         dispatch2d(enc, e->p.histogram, (e->width + 1) / 2, (e->height + 1) / 2);
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
         if (!finished_ok(e, cb, 0)) return 0;
-        memcpy(out, e->bins.contents, bytes);
+        memcpy(e->hist_cache, e->bins[0].contents, bytes);
+        e->hist_valid = true;
+        e->hist_frame = e->frames;
+        memcpy(out, e->hist_cache, bytes);
         return 1;
     }
 }
@@ -1973,6 +2139,7 @@ uint64_t pb_engine_readback_half(uint64_t h, uint64_t plane, uint16_t *dst, size
     size_t n = plane == 3 ? 2 : 4, px = (size_t)e->width * e->height;
     if (count != px * n) return 0;
     @autoreleasepool {
+        if (!flush_display(e)) return 0;
         id<MTLTexture> t = plane == 4 ? e->exportt : plane == 3 ? e->velocity : e->g[plane];
         const void *src = fetch(e, t, n * 2);
         if (!src) return 0;
@@ -1984,6 +2151,9 @@ uint64_t pb_engine_readback_half(uint64_t h, uint64_t plane, uint16_t *dst, size
 uint64_t pb_engine_set_output(uint64_t h, uint64_t kind) {
     PbEngine *e = engine_of(h);
     if (!e || kind >= PB_OUT_COUNT) return 0;
+    if (e->output == PB_OUT_DISPLAY && (int)kind != PB_OUT_DISPLAY) {
+        @autoreleasepool { flush_display(e); }
+    }
     e->output = (int)kind;
     return 1;
 }
@@ -2032,12 +2202,18 @@ uint64_t pb_sound_load(const uint8_t *wav, size_t n, uint64_t round) {
 // is given one, and the soundtrack enters that much later.
 uint64_t pb_sound_play(double at, float volume) {
     const double lead = 0.08;
-    if (!gSound || !(at >= 0.0)) return 0;
-    double from = gSound.numberOfLoops ? fmod(at + lead, gSound.duration) : at + lead;
-    if (from >= gSound.duration) return 0;
+    if (!gSound || !isfinite(at) || at < 0.0) return 0;
+    double dur = gSound.duration;
+    double from = 0.0;
+    if (dur > 0.0 && isfinite(dur)) {
+        from = gSound.numberOfLoops ? fmod(at + lead, dur) : at + lead;
+    } else {
+        return 0;
+    }
+    if (!isfinite(from) || from < 0.0 || from >= dur) return 0;
     // stopped and prepared again: a player that was only paused comes back some 60 ms off
     [gSound stop];
-    gSound.volume = volume;
+    gSound.volume = isfinite(volume) ? volume : 0.0f;
     gSound.currentTime = from;
     [gSound prepareToPlay];
     return [gSound playAtTime:gSound.deviceCurrentTime + lead] ? 1 : 0;

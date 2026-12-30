@@ -24,6 +24,7 @@
 ///   [ ] / F        preview another focus / back to the film's
 ///   R              reload shader + film + LUT from disk
 ///   H              show / hide the panel
+///   Q              proxy / lightweight preview (lower resolution, no DoF / halation / histogram)
 ///   S              snapshot (PNG16)
 ///   N              graph: the film as nodes and wires (see board.blood)
 ///   X              graph: remove the selected node
@@ -72,6 +73,8 @@ pub enum Msg {
     Reload
     Snap
     Hud
+    /// Toggle lightweight proxy preview (lower resolution, no DoF / halation / histogram).
+    Light
     /// The picture in another shape: number `i` of them, or the next one.
     Reshape { i: u64 }
     NextShape
@@ -164,6 +167,9 @@ pub struct State {
     pub debug_ov: u32 = 0
     pub focus_ov: f32 = -1.0
     pub hud: bool = true
+    /// Lightweight preview mode for modest GPUs: reduced internal resolution, no DoF / halation / histogram.
+    pub light: bool = false
+    pub want_light: bool = false
     pub dirty: bool = true
     pub snap: bool = false
     pub want_reload: bool = false
@@ -191,6 +197,9 @@ pub struct State {
     pub status: str = ""
     pub width: u64 = 0
     pub height: u64 = 0
+    /// Unscaled size of the current shape (kept so export commands stay full-resolution in proxy mode).
+    pub full_width: u64 = 0
+    pub full_height: u64 = 0
     /// The film being edited; the engine shows it once `pending` is taken up.
     pub film: pblood.shots.Film
     pub doc: Doc = Doc {}
@@ -383,7 +392,17 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.FocusAuto => { s.focus_ov = -1.0; s.dirty = true },
         Msg.Reload => { s.want_reload = true },
         Msg.Snap => { s.snap = true },
-        Msg.Hud => { s.hud = !s.hud },
+        Msg.Hud => {
+            s.hud = !s.hud
+            if s.hud && !s.light && !s.playing && s.hist.len() < 512 { s.dirty = true }
+        },
+        Msg.Light => {
+            s.light = !s.light
+            s.want_light = true
+            s.dirty = true
+            if s.light { s.hist = []; s.status = "proxy preview: lower res, no dof/hal/hist" }
+            else { s.status = "full preview" }
+        },
         Msg.Quit => {
             if (s.doc.dirty() || s.board.draft) && !s.leaving {
                 s.leaving = true
@@ -462,6 +481,32 @@ priv fn toggle_key(mut s: State, p: pblood.shots.Param, now: u64) {
     edit(mut s, key_edit(s.film, c.shot, c.local_t, p), .None, false, now)
 }
 
+/// Reduced internal preview resolution for proxy mode: half resolution (capped at 720p short side,
+/// floor 360px short side), even dimensions, preserving aspect ratio.
+pub fn light_size(w: u64, h: u64) -> (u64, u64) {
+    let short = std.num.min(w, h)
+    if short <= 360 { return (w, h) }
+    let target_short = std.num.max(std.num.min(short / 2, 720), 360)
+    let scale = target_short.to_f64() / short.to_f64()
+    let lw = std.num.max((w.to_f64() * scale / 2.0).round().to_u64() * 2, 2)
+    let lh = std.num.max((h.to_f64() * scale / 2.0).round().to_u64() * 2, 2)
+    (lw, lh)
+}
+
+/// Effective viewer render dimensions for the current shape and proxy setting.
+pub fn preview_size(full_w: u64, full_h: u64, light: bool) -> (u64, u64) {
+    if light { light_size(full_w, full_h) } else { (full_w, full_h) }
+}
+
+/// Interactive display flags (`pblood.engine.DISP_*`) for the current studio frame.
+pub fn display_flags(s: State, allow_async: bool) -> u64 {
+    let flags: u64 = 0
+    if allow_async && s.playing && s.flip_t0 == 0 { flags |= pblood.engine.DISP_ASYNC }
+    if s.hud && !s.light && (!s.playing || s.rendered % 6 == 0) { flags |= pblood.engine.DISP_HIST }
+    if s.light { flags |= pblood.engine.DISP_NO_DOF | pblood.engine.DISP_NO_HAL }
+    flags
+}
+
 pub fn overrides(s: State) -> pblood.shots.Overrides {
     let mode: Option<pblood.contract.Mode> = if s.mode_ov == 0 { .None } else { .Some(pblood.contract.Mode.from_id(s.mode_ov - 1)) }
     let generator: Option<pblood.contract.Generator> = if s.gen_ov == 0 { .None } else { .Some(pblood.contract.Generator.from_id(s.gen_ov - 1)) }
@@ -503,6 +548,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char('f'), none, Msg.FocusAuto)
     v.key(.Char('r'), none, Msg.Reload)
     v.key(.Char('h'), none, Msg.Hud)
+    v.key(.Char('q'), none, Msg.Light)
     v.key(.Char('w'), none, Msg.NextShape)
     v.key(.Char('t'), none, Msg.Magnet)
     v.key(.Char('s'), none, Msg.Snap)
@@ -585,6 +631,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     v.button("snap_b", "snap", Msg.Snap)
                     if s.sound_len > 0.0 { v.button("mute_b", if s.muted { "muted" } else { "sound" }, Msg.Mute) }
                 }
+                v.row("perf", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.button("light_b", if s.light { "proxy: on" } else { "proxy" }, Msg.Light)
+                    line(mut v, "perf_info", if s.light { "${s.width}x${s.height}  no dof/hal/hist" } else { "${s.width}x${s.height}  full ($prec)" }, dim)
+                }
                 v.row("loop", ui.Box { gap: 5.0, align: .Center }) { mut v =>
                     v.button("loop_b", if s.span is .Some(_) { "no loop" } else { "loop the cut" }, Msg.Loop)
                     if s.span is .Some(p) {
@@ -619,7 +669,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     line(mut v, "mem", "rss ${pblood.stats.mib(s.rss)} MiB  gpu ${pblood.stats.mib(s.gpu_mem)} MiB", mono)
                     line(mut v, "keys", "space play   arrows step   [ ] focus   0..5 mode   v view", dim)
                     line(mut v, "keys2", "i o loop from, to   l loop the cut   p copy export   r reload", dim)
-                    line(mut v, "keys3", "w wide, square, tall   t cuts on the beat", dim)
+                    line(mut v, "keys3", "w wide, square, tall   t cuts on the beat   q proxy", dim)
                 }
                 if s.mode_ov != 0 || s.gen_ov != 0 || s.focus_ov >= 0.0 { line(mut v, "ov", "preview only: 0, g and f go back to the film", mono) }
                 line(mut v, "status", s.status.clone(), dim)
@@ -628,8 +678,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, mut s: State, host: u64) -> bool needs { pblood.engine.Native } {
+priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, mut s: State, host: u64, allow_async: bool) -> bool needs { pblood.engine.Native } {
     let inp = pblood.shots.compose(film, a, s.frame, e.width, e.height, overrides(s))
+    e.set_display_flags(display_flags(s, allow_async))
     if !e.catch_up(film, a, overrides(s), mut inp) || !e.render(inp) { s.status = e.last_error(); return false }
     let _ = pblood.engine.Native.present(e.handle, host, SLOT.to_u64())
     s.timings = e.timings()
@@ -643,8 +694,12 @@ priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots
     }
     s.focus = inp.u.focus
     s.rendered += 1
-    // while playing, one histogram in three is enough for the eye
-    if s.hud && (!s.playing || s.rendered % 3 == 0) { s.hist = e.histogram() }
+    if s.hud && !s.light {
+        let h = e.histogram()
+        if h.len() == 512 { s.hist = h }
+    } else if s.light {
+        s.hist = []
+    }
     true
 }
 
@@ -891,9 +946,9 @@ priv fn open_film(e: pblood.engine.Engine, film_path: str, lut_path: str) -> (pb
     (film, ready, text)
 }
 
-/// The film of `e` made ready on a new engine of another size.
-priv fn reshape(e: pblood.engine.Engine, w: u64, h: u64, film: pblood.shots.Film, ready: pblood.assets.Prepared) -> (pblood.engine.Engine, pblood.assets.Prepared) needs { pblood.engine.Native, std.sys.Fs } fails { OpenError } {
-    let n = pblood.assets.open_engine(w, h, e.strict) catch {
+/// The film of `e` made ready on a new engine of another size or precision.
+priv fn reshape(w: u64, h: u64, strict: bool, film: pblood.shots.Film, ready: pblood.assets.Prepared) -> (pblood.engine.Engine, pblood.assets.Prepared) needs { pblood.engine.Native, std.sys.Fs } fails { OpenError } {
+    let n = pblood.assets.open_engine(w, h, strict) catch {
         pblood.engine.EngineError { msg } => fail OpenError { msg },
         color.CurveError { .. } => fail OpenError { msg: "built-in LUT" },
     }
@@ -987,6 +1042,8 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
     s.strict = o.strict
     s.width = o.width
     s.height = o.height
+    s.full_width = o.width
+    s.full_height = o.height
     s.lut = o.lut.clone()
     s.path = o.film.clone()
     s.debug_ov = o.debug_view % 6
@@ -1044,16 +1101,20 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
             ready = was.ready.clone()
             face = s.shown
         }
-        if s.want_shape is .Some(k) {
+        if s.want_shape is .Some(_) || s.want_light {
+            let next_shape = s.want_shape ?? shape_of(s)
             s.want_shape = .None
-            let (w, h) = k.size(o.width, o.height)
-            if w != e.width || h != e.height {
+            s.want_light = false
+            let (fw, fh) = next_shape.size(o.width, o.height)
+            let (w, h) = preview_size(fw, fh, s.light)
+            let want_strict = if s.light { false } else { o.strict }
+            if w != e.width || h != e.height || want_strict != e.strict {
                 // the hidden variation gets its own again from `seat`
                 for b in beside { b.e.close() }
                 beside = []
-                let next = try reshape(e, w, h, film, ready)
+                let next = try reshape(w, h, want_strict, film, ready)
                 match move next {
-                    .Err(OpenError { msg }) => { s.status = "cannot change the shape: $msg" },
+                    .Err(OpenError { msg }) => { s.status = "cannot change the preview: $msg" },
                     .Ok((ne, np)) => {
                         e.close()
                         e = ne
@@ -1061,7 +1122,10 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
                         if own_shader { reload_shader(e, mut s) }
                         s.width = w
                         s.height = h
-                        s.status = shape_note(film, ready, w, h)
+                        s.full_width = fw
+                        s.full_height = fh
+                        s.strict = want_strict
+                        s.status = if s.light { "proxy ${w}x$h (no dof/hal/hist)" } else { shape_note(film, ready, w, h) }
                         s.dirty = true
                         s.rough = false
                         s.ahead = false
@@ -1070,6 +1134,11 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
                         if s.playing { start_play(mut s, now) }
                     },
                 }
+                r.invalidate(ui.app.MAIN)
+            } else {
+                s.full_width = fw
+                s.full_height = fh
+                s.dirty = true
                 r.invalidate(ui.app.MAIN)
             }
         }
@@ -1146,12 +1215,25 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
             s.next_due = s.play_t0 + (k + 1) * step_ns
         }
         follow_sound(mut s, ui.WindowHost.now_ns(), volume)
+        if !s.playing && e.flush() {
+            let host = r.window_handle(ui.app.MAIN)
+            if host != 0 {
+                let _ = pblood.engine.Native.present(e.handle, host, SLOT.to_u64())
+                s.timings = e.timings()
+                if s.hud && !s.light {
+                    let h = e.histogram()
+                    if h.len() == 512 { s.hist = h }
+                }
+                r.invalidate(ui.app.MAIN)
+            }
+        }
         if s.snap { s.snap = false; snapshot(e, film, ready.assets, mut s) }
         if !s.to_copy.is_empty() { copy_text(mut s, r.window_handle(ui.app.MAIN), o.headless) }
         if s.dirty && !(s.playing && s.arming) {
             s.dirty = false
             let host = r.window_handle(ui.app.MAIN)
-            if host != 0 && render(e, film, ready.assets, mut s, host) {
+            let allow_async = o.quit_after == 0 || s.rendered + 1 < o.quit_after
+            if host != 0 && render(e, film, ready.assets, mut s, host, allow_async) {
                 if s.last_present > 0 && now > s.last_present {
                     let inst = 1000000000.0 / (now - s.last_present).to_f32()
                     s.fps_ema = if s.fps_ema == 0.0 { inst } else { s.fps_ema * 0.9 + inst * 0.1 }

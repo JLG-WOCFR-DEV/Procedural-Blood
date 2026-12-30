@@ -38,3 +38,40 @@ test "the soundtrack starts, stops and is put back on the play clock" {
     update(mut s, Msg.Mute, 0)
     assert sound_cue(s, 11.5, 11.5) == .Stop && s.playing
 }
+
+test "proxy preview mode lowers render size and disables heavy passes without altering export command" {
+    assert light_size(1920, 1080) == (960, 540)
+    assert light_size(1280, 720) == (640, 360)
+    assert light_size(3840, 2160) == (1280, 720)
+    assert light_size(1080, 1920) == (540, 960)
+    assert light_size(1080, 1080) == (540, 540)
+    assert light_size(320, 180) == (320, 180)
+
+    let s = open_state(pblood.shots.specimen_01(), pblood.shots.encode_film(pblood.shots.specimen_01()))
+    s.width = 1080
+    s.height = 1920
+    s.full_width = 1080
+    s.full_height = 1920
+    s.hist = [1, 2, 3]
+    // Full quality paused: histogram piggybacked in same command buffer, sync render
+    assert display_flags(s, true) == pblood.engine.DISP_HIST
+    // Playing on non-histogram frame: async pipelined, no histogram
+    s.playing = true
+    s.rendered = 1
+    assert display_flags(s, true) == pblood.engine.DISP_ASYNC
+    // Playing on every 6th frame: async pipelined + piggybacked histogram
+    s.rendered = 6
+    assert display_flags(s, true) == (pblood.engine.DISP_ASYNC | pblood.engine.DISP_HIST)
+    // Toggle proxy mode on: clears histogram, disables DoF + halation + histogram
+    update(mut s, Msg.Light, 0)
+    assert s.light && s.want_light && s.hist.len() == 0
+    assert display_flags(s, true) == (pblood.engine.DISP_ASYNC | pblood.engine.DISP_NO_DOF | pblood.engine.DISP_NO_HAL)
+    // Simulate resized proxy dimensions: export command still keeps the full-resolution shape flag
+    let (lw, lh) = preview_size(s.full_width, s.full_height, s.light)
+    s.width = lw
+    s.height = lh
+    assert s.export_line().ends_with("--shape tall")
+    // Toggle proxy mode off
+    update(mut s, Msg.Light, 0)
+    assert !s.light && s.want_light
+}

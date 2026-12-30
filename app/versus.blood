@@ -101,7 +101,9 @@ pub fn State.export_line(s: State) -> str {
     let lut = if s.lut.is_empty() { "" } else { " --lut ${quoted(s.lut)}" }
     let part = if s.span is .Some(p) { " --from ${p.first} --to ${p.last}" } else { "" }
     let shape = shape_of(s)
-    let size = if shape == .Wide { "" } else if shape.size(1920, 1080) == (s.width, s.height) { " --shape ${shape.label()}" } else { " --size ${s.width}x${s.height}" }
+    let w = if s.light && s.full_width > 0 { s.full_width } else { s.width }
+    let h = if s.light && s.full_height > 0 { s.full_height } else { s.height }
+    let size = if shape == .Wide { "" } else if shape.size(1920, 1080) == (w, h) { " --shape ${shape.label()}" } else { " --size ${w}x${h}" }
     "./build/pblood render$path$lut$size$part"
 }
 
@@ -159,5 +161,7 @@ fn Stage.keep_up(b: Stage, s: State) -> bool needs { pblood.engine.Native } {
     if x.trails.len() == 0 && !simulated { return true }
     let there = b.e.settle(b.film, b.ready.assets, s.frame, overrides(s)) ?? return false
     // a simulation only advances on the way to a picture
-    !there || !simulated || (b.e.catch_up(b.film, b.ready.assets, overrides(s), mut x) && b.e.render(x))
+    if !there || !simulated { return true }
+    b.e.set_display_flags(if s.light { pblood.engine.DISP_NO_DOF | pblood.engine.DISP_NO_HAL } else { 0 })
+    b.e.catch_up(b.film, b.ready.assets, overrides(s), mut x) && b.e.render(x)
 }
