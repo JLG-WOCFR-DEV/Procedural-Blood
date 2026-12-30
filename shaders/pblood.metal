@@ -11,6 +11,7 @@
 //   3: gen_vogel    (Class A) O(1) Fibonacci-lattice Vogel phyllotaxis -> double-spiral vortex
 //   4: gen_fern     (Class A) 16x16 tiled clothoid fern crozier + L-system pinnae + trichomes
 //   5: gen_venation (Class B) 16x16 tiled Space Colonization veins + advected trail feedback (a continuous field)
+//   7: gen_gel      (Class A) electrophoresis gels: ladders, flames, fronts, blots, grains, sequences
 //   6: gen_physarum (Class B) — Jones agents laying an integer-atomic trail
 //
 // G-buffer contract (`pblood.contract.Plane`):
@@ -1506,6 +1507,236 @@ kernel void gen_physarum(constant FrameU &u [[buffer(0)]],
 }
 
 // ---------------------------------------------------------------------------------------------
+// Generator 7: electrophoresis gels (Class A). An electric field sorts what sits in the wells of a gel
+// by size; dyes make it glow, a film keeps it. `q` is the point of the gel in its own units, y down
+// the way things run; `px` is a pixel there; `ahead` tells the first dye (0) from the second (1),
+// which ran `u.split` further. Each pattern answers how much of one dye shines at `q`.
+// ---------------------------------------------------------------------------------------------
+
+struct GelPoint { float2 q; float px, t, ahead; uint seed; };
+
+inline float gel_noise(float x, float y, uint seed) { return vnoise3(float3(x, y, 0.37), seed); }
+
+// 1 inside a lane of half width `hw`, `x` from its middle; its sides are never quite straight
+inline float gel_side(float x, float hw, float soft) { return 1.0 - smoothstep(hw - soft, hw + soft, abs(x)); }
+
+inline float gel_ladder(GelPoint g, constant FrameU &u) {
+    const float pitch = 0.19, rung = 0.074;
+    float lane = floor(g.q.x / pitch);
+    float lx = g.q.x / pitch - lane - 0.5;
+    int li = int(lane);
+    if (h2(int2(li, 71), g.seed) > 0.42 + 0.7 * u.density) return 0.0;
+    float hw = mix(0.26, 0.42, h2(int2(li, 3), g.seed)) + 0.02 * u.wobble * gel_noise(lane * 3.1, g.q.y * 7.0, g.seed);
+    float side = gel_side(lx, hw, 0.018 + g.px / pitch);
+    if (side <= 0.0) return 0.0;
+    // neighbours were often loaded with the same thing: their rungs line up
+    int kin = int(floor((lane + 40.0) / 3.0));
+    float lean = (h2(int2(li, 9), g.seed) - 0.5) * 0.05 * u.wobble;
+    float y = g.q.y + (lx * lx * 0.055 + lx * lean) * u.wobble - g.ahead * u.split * 0.20 - g.t * u.flow * 0.045;
+    float s = y / rung, sum = 0.0;
+    for (int j = int(floor(s)) - 1; j <= int(floor(s)) + 1; j++) {
+        if (h2(int2(j, kin), g.seed) > 0.30 + 0.62 * u.density || h2(int2(j * 7 + li, 23), g.seed) < 0.14) continue;
+        float at = (float(j) + 0.5 + 0.55 * (h2(int2(j, kin), g.seed ^ 0x51u) - 0.5)) * rung;
+        float r = h2(int2(j, kin), g.seed ^ 0xa3u), b = h2(int2(j, li), g.seed ^ 0x1fu);
+        float half_h = max(rung * mix(0.07, 0.36, r * r), 0.7 * g.px), d = y - at;
+        float core = 1.0 - smoothstep(half_h - max(0.0035, g.px), half_h + max(0.0055, g.px), abs(d));
+        // what lagged behind makes a tail above the rung
+        float tail = d < 0.0 ? exp(d / (rung * 0.55)) * 0.16 : exp(-d / (rung * 0.10)) * 0.16;
+        float pulse = 0.82 + 0.18 * sin(g.t * (0.5 + b) + 40.0 * r);
+        sum += (core + tail) * mix(0.16, 1.9, b * b * b) * pulse;
+    }
+    // overloaded lanes burn at their sides
+    return sum * side * (0.78 + 0.55 * smoothstep(0.62, 1.0, abs(lx) / hw));
+}
+
+inline float gel_smear(GelPoint g, constant FrameU &u) {
+    const float pitch = 0.088;
+    float lane = floor(g.q.x / pitch), out = 0.0;
+    // the two dyes run apart, each on its own side of the line they started from
+    float way = g.ahead > 0.5 ? 1.0 : -1.0, apart = clamp(u.split, 0.0, 1.0);
+    for (int i = -1; i <= 1; i++) {
+        float at = lane + float(i);
+        float level = smoothstep(-0.55, 0.42, gel_noise(at * 0.085 - g.t * u.flow * 0.22, 3.0, g.seed) + 1.2 * (u.density - 0.7));
+        float reach = (0.016 + 0.42 * level * level) * mix(0.8, 1.15, h2(int2(int(at), 5), g.seed));
+        float lx = g.q.x / pitch - at - 0.5, s = g.q.y * way;
+        float down = s > 0.0 ? s / reach : -s / (reach * mix(1.0, 0.10, apart) + 0.006);
+        if (down >= 1.6) continue;
+        // a flame: wide at its foot, closing as it runs out
+        float hw = mix(0.20, 0.62, level) * sqrt(max(1.0 - down * down * 0.62, 0.0)) * (1.0 + 0.10 * u.wobble * gel_noise(at * 2.0, g.q.y * 11.0 - g.t * 0.3, g.seed));
+        float soft = 0.06 + 0.26 * min(down, 1.0) + g.px / pitch;
+        out = max(out, gel_side(lx, hw, soft) * (1.0 - smoothstep(0.35, 1.45, down)) * mix(0.35, 1.25, level) * (1.0 - 0.45 * min(down, 1.0)));
+    }
+    float line = exp(-abs(g.q.y) / 0.007) * (0.55 + 0.45 * gel_noise(g.q.x * 9.0, g.t * 0.4, g.seed)) * (1.0 - 0.75 * g.ahead * apart);
+    float hair = 1.0 + 0.14 * gel_noise(g.q.x * 210.0, g.q.y * 4.0, g.seed);
+    return (out + max(line, 0.0) * 1.1) * hair;
+}
+
+// Height of the front over the axis at `x`: it climbs step after step, falls back, and touches it in places
+inline float gel_height(float x, GelPoint g) {
+    float s = x / 0.30, k = floor(s), f = s - k;
+    float a = h2(int2(int(k), 41), g.seed), b = h2(int2(int(k) + 1, 41), g.seed);
+    a = a < 0.24 ? 0.0 : 0.06 + 0.30 * a;
+    b = b < 0.24 ? 0.0 : 0.06 + 0.30 * b;
+    float climb = 0.055 * f * f * step(0.02, a);
+    return mix(a + climb, b, smoothstep(0.62, 1.0, f));
+}
+
+inline float gel_front(GelPoint g, constant FrameU &u) {
+    float x = g.q.x - g.t * u.flow * 0.07;
+    float h = gel_height(x, g) + 0.012 * u.wobble * gel_noise(x * 5.0, g.t * 0.25, g.seed);
+    // the way to the front, not the height over it: it stays as thin where it falls
+    float slope = (gel_height(x + 0.012, g) - gel_height(x - 0.012, g)) / 0.024;
+    float d = (abs(g.q.y) - h) / sqrt(1.0 + slope * slope);
+    float hair = 1.0 + 0.10 * gel_noise(g.q.y * 240.0, x * 3.0, g.seed);
+    float e = 0.010 + g.px;
+    if (g.ahead < 0.5) return smoothstep(-e, 0.5 * e, d) * exp(-max(d, 0.0) / 0.026) * 1.25 * hair;
+    float run = d - 0.10 * u.split;
+    return smoothstep(-0.03, 0.05, run) * exp(-max(run, 0.0) / (0.03 + 0.055 * u.density)) * 0.62 * hair;
+}
+
+inline float gel_blot(GelPoint g, constant FrameU &u) {
+    const float2 cell = float2(0.40, 0.46);
+    float2 at = float2(g.q.x, g.q.y - g.t * u.flow * 0.05) / cell;
+    int2 c = int2(floor(at));
+    float out = 0.0;
+    for (int k = 0; k < 9; k++) {
+        int2 id = c + int2(k % 3 - 1, k / 3 - 1);
+        if (h2(id, g.seed ^ 0x33u) > 0.25 + 0.75 * u.density) continue;
+        float2 r = h22(id, g.seed), z = h22(id, g.seed ^ 0x91u);
+        float2 d = (at - float2(id) - 0.5) * cell - (r - 0.5) * float2(0.05, 0.13);
+        d.y -= g.ahead * u.split * 0.10;
+        d += 0.012 * u.wobble * float2(gel_noise(d.y * 16.0, float(id.x), g.seed), gel_noise(d.x * 16.0, float(id.y) + 9.0, g.seed));
+        float2 half_s = float2(mix(0.065, 0.105, z.x), mix(0.05, 0.15, z.y));
+        float round_r = min(half_s.x, half_s.y) * 0.85;
+        float2 e = abs(d) - half_s + round_r;
+        float sd = length(max(e, 0.0)) + min(max(e.x, e.y), 0.0) - round_r;
+        float cloud = 0.55 + 0.75 * fbm3(float3(d * 11.0, float(id.x * 3 + id.y) + g.t * 0.05), g.seed, 3);
+        float soft = 0.016 + g.px, power = mix(0.22, 0.95, h2(id, g.seed ^ 0x77u));
+        float body = (1.0 - smoothstep(-soft, soft, sd)) * cloud * 0.75;
+        float rim = exp(-(sd + 0.012) * (sd + 0.012) / (0.011 * 0.011)) * 0.55 * (0.6 + 0.8 * smoothstep(-0.05, 0.08, d.y));
+        float grain = 0.72 + 0.56 * h2(int2(floor(g.q * 420.0)), g.seed);
+        float halo = exp(-max(sd, 0.0) / 0.034) * 0.46 * grain;
+        out += power * (g.ahead < 0.5 ? body + rim : 0.45 * body + halo);
+    }
+    return out;
+}
+
+inline float gel_speckle(GelPoint g, constant FrameU &u) {
+    const float pitch = 0.31;
+    float lane = floor(g.q.x / pitch), lx = g.q.x / pitch - lane - 0.5;
+    int li = int(lane);
+    float y = g.q.y - g.t * u.flow * 0.03 - g.ahead * u.split * 0.022;
+    float kind = h2(int2(li, 13), g.seed);
+    // how much silver there is: full in the middle of a lane, ragged where it runs out
+    float hw = mix(0.24, 0.40, h2(int2(li, 7), g.seed));
+    float ends = 0.95 * gel_noise(lane * 5.3, y * 2.1, g.seed) + 1.1 * u.density - 0.62;
+    float full = gel_side(lx + 0.03 * u.wobble * gel_noise(y * 6.0, lane, g.seed), hw, 0.05) * smoothstep(-0.30, 0.55, ends);
+    full = max(full, 0.75 * exp(-pow((abs(lx) - hw) / 0.022, 2.0)) * step(0.45, h2(int2(int(floor(y * 60.0)), li), g.seed)));
+    // where the two exposures differ, one dye wins over the other
+    float tide = 0.5 + 0.5 * gel_noise(g.q.x * 1.7 + 4.0 * u.split, y * 1.3, g.seed ^ 0x3bu);
+    float power = mix(0.12, 0.80, smoothstep(0.25, 0.70, g.ahead < 0.5 ? tide : 1.0 - tide)) * mix(0.55, 1.1, h2(int2(li, 31), g.seed));
+    if (kind < 0.55) {
+        // rows of dashes that break up into dots
+        float row = y / 0.0145 + 0.55 * gel_noise(g.q.x * 5.0, y * 9.0, g.seed) * u.wobble;
+        float n = 0.62 * cos(TAU * row) + 0.75 * gel_noise(g.q.x * 62.0, floor(row + 0.5) * 3.7, g.seed);
+        float need = mix(1.35, 0.10, full), soft = 0.24 + g.px * 60.0;
+        return smoothstep(need - soft, need + soft, n) * smoothstep(0.02, 0.18, full) * power;
+    }
+    // single grains, that touch where the film is well exposed
+    const float cell = 0.0125;
+    float2 at = float2(g.q.x, y) / cell, c = floor(at);
+    float dots = 0.0;
+    for (int k = 0; k < 9; k++) {
+        float2 id = c + float2(k % 3 - 1, k / 3 - 1), r = h22(int2(id), g.seed ^ 0x47u);
+        float size = mix(0.06, 0.62, full) * mix(0.55, 1.0, h2(int2(id), g.seed ^ 0x4bu));
+        float e = 0.10 + g.px / cell;
+        dots = max(dots, (1.0 - smoothstep(size - e, size + e, length((at - id - 0.5 - 0.62 * (r - 0.5)) * float2(1.0, 1.2)))) * mix(0.35, 1.0, r.x));
+    }
+    return dots * smoothstep(0.03, 0.22, full) * power;
+}
+
+inline float gel_sequence(GelPoint g, constant FrameU &u) {
+    const float strip = 0.36, pitch = 0.0215, dash = 0.0165;
+    float y = g.q.y + 0.5 * strip, k = floor(y / strip), fy = y / strip - k - 0.5;
+    float tall = mix(0.24, 0.42, h2(int2(int(k), 19), g.seed));
+    float in_strip = 1.0 - smoothstep(tall - 0.02, tall + 0.02, abs(fy + 0.03 * u.wobble * gel_noise(g.q.x * 2.2, k, g.seed)));
+    if (in_strip <= 0.0) return 0.0;
+    float x = (g.q.x - g.t * u.flow * 0.05 * (h2(int2(int(k), 29), g.seed) - 0.5) + g.ahead * u.split * 0.03) / pitch;
+    float lane = floor(x), lx = x - lane - 0.5;
+    int li = int(lane), ki = int(k);
+    if ((li & 7) == 7 && h2(int2(li >> 3, ki), g.seed) < 0.5) return 0.0; // gaps between the runs
+    float s = fy * strip / dash, sum = 0.0;
+    float swell = 0.5 + 0.5 * gel_noise(lane * 0.09, k * 7.0 + g.t * 0.12, g.seed);
+    for (int j = int(floor(s)) - 1; j <= int(floor(s)) + 1; j++) {
+        float r = h3(int3(li, j, ki), g.seed);
+        if (r > 0.18 + 0.55 * u.density * (0.35 + swell)) continue;
+        float d = abs(s - float(j) - 0.5) - mix(0.10, 0.42, h3(int3(li, j, ki), g.seed ^ 0x5u));
+        float b = h3(int3(li, j, ki), g.seed ^ 0x9u);
+        sum += (1.0 - smoothstep(-0.10 - g.px / dash, 0.10 + g.px / dash, d)) * mix(0.12, 2.1, b * b * b);
+    }
+    // the dyes tell the runs apart rather than sharing them
+    float mine = h2(int2(li >> 2, ki), g.seed ^ 0x61u);
+    float share = g.ahead < 0.5 ? smoothstep(0.35, 0.55, mine) + 0.12 : smoothstep(0.65, 0.45, mine) + 0.12;
+    return (sum + 0.10 * swell) * in_strip * gel_side(lx, 0.36, 0.10 + g.px / pitch) * min(share, 1.0);
+}
+
+inline float gel_light(GelPoint g, constant FrameU &u) {
+    switch (u.pattern) {
+        case 1u: return gel_smear(g, u);
+        case 2u: return gel_front(g, u);
+        case 3u: return gel_blot(g, u);
+        case 4u: return gel_speckle(g, u);
+        case 5u: return gel_sequence(g, u);
+        default: return gel_ladder(g, u);
+    }
+}
+
+kernel void gen_gel(constant FrameU &u [[buffer(0)]],
+                    constant FieldInst *fields [[buffer(3)]],
+                    texture2d<half, access::write> g0 [[texture(0)]],
+                    texture2d<half, access::write> g1 [[texture(1)]],
+                    texture2d<half, access::write> g2 [[texture(2)]],
+                    texture2d<half, access::write> g3 [[texture(3)]],
+                    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= uint(u.width) || gid.y >= uint(u.height)) return;
+    float2 p = field_of(float2(gid) + 0.5, u);
+    GelPoint g;
+    g.px = px_field(u) * u.scale;
+    g.t = u.t;
+    g.seed = u.seed;
+    g.ahead = 0.0;
+    float2 q = p * u.scale;
+    // the gel was never flat, and the field never even
+    g.q = q + u.wobble * float2(0.010 * gel_noise(q.y * 2.3, q.x * 0.8, u.seed ^ 0x21u), 0.022 * gel_noise(q.x * 1.4, 0.5, u.seed ^ 0x22u));
+
+    float3 dye = float3(u.dye_r, u.dye_g, u.dye_b), dye2 = float3(u.dye2_r, u.dye2_g, u.dye2_b);
+    float3 c = dye * gel_light(g, u);
+    if (any(dye2 > 0.0)) { g.ahead = 1.0; c += dye2 * gel_light(g, u); }
+    // the ground of the film: a veil, and dust that catches the light
+    c += (dye + dye2) * 0.0012;
+    float2 cell = floor(q / 0.055);
+    float2 r = h22(int2(cell), u.seed ^ 0xd5u);
+    if (h2(int2(cell), u.seed ^ 0xd6u) < 0.16) {
+        float speck = length(q - (cell + 0.1 + 0.8 * r) * 0.055) - 0.0009 * (0.5 + r.x);
+        c += mix(float3(luma(dye)), dye2 + 0.2 * dye, 0.6) * 0.45 * (1.0 - smoothstep(0.0, 1.5 * g.px, speck)) * r.y;
+    }
+
+    FieldFx fx = field_fx(fields, u, p);
+    c *= clamp(fx.size, 0.0, 1.5) * fx.alpha;
+    float em = max(max(c.r, c.g), max(c.b, 1e-5));
+    float a = 1.0 - exp(-2.2 * em);
+    // it lies askew under the lens: a focal plane cuts it along a line
+    float depth = clamp(0.5 + 0.24 * gel_noise(q.x * 0.9, q.y * 0.6, u.seed ^ 0x52u) + 0.16 * p.x, 0.02, 0.98);
+
+    g0.write(half4(half3(c / em * a), half(a)), gid);
+    g1.write(half4(0.0h, 0.0h, 1.0h, half(a * 0.35)), gid);
+    g2.write(half4(half(depth), half(coc_px(depth, u)), half(em), 0.0h), gid);
+    float run = u.pattern == 0u ? 0.045 : u.pattern == 3u ? 0.05 : u.pattern == 4u ? 0.03 : 0.0;
+    float2 v = u.pattern == 2u ? float2(0.07, 0.0) : float2(0.0, run);
+    g3.write(half4(half2(velocity_px(p, v * u.flow * u.dt / max(u.scale, 1e-3), u)), 0.0h, 0.0h), gid);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Trail of a generator: its last picture, faded and moved, under the new one. The state lives on a
 // grid of fixed height that follows the camera, `margin` wider than the picture.
 // Slice 0 is g0; slice 1 is OPD, emission, depth, surface.
@@ -1841,6 +2072,8 @@ struct OpticsIn {
     float2 grad;    // OPD gradient, resolution independent
     float4 g2;
     float3 normal;
+    float3 dye;     // colour of the stain, and density
+    float dens;
 };
 
 // Radiance of one microscope illumination mode
@@ -1862,6 +2095,8 @@ inline float3 illuminate(uint mode, thread const OpticsIn &x, constant FrameU &u
         float raw = scat * scat * 0.34 + x.hp * x.hp * 0.75 + em * mix(0.35, 0.62, surface);
         return lamp * 0.62 * (1.0 - exp(-raw * 1.15)) * u.dark_gain;
     }
+    // the lamp is out: what the specimen gives off, in the colour of its stain
+    if (mode == 4u) return x.dye * (em * 1.4 + x.dens * 0.10) * u.dark_gain;
     float2 shear = float2(cos(u.dic_angle), sin(u.dic_angle));
     float2 sh = shear * (1.8 * u.height / 1080.0) * float2(u.inv_width, u.inv_height);
     float dphi = float(g1.sample(lin_clamp, uv + sh).w) - float(g1.sample(lin_clamp, uv - sh).w);
@@ -1892,6 +2127,8 @@ kernel void optics(constant FrameU &u [[buffer(0)]],
     x.hp = max(d0.a - lp.y, 0.0);
     x.g2 = float4(g2.read(gid));
     x.normal = d1.xyz;
+    x.dye = d0.rgb / max(d0.a, 1e-3);
+    x.dens = d0.a;
     x.grad = float2(0.0);
     if (u.mode == 2u || u.mode_b == 2u) {
         // Sobel footprint through four bilinear taps: a 2-tap difference turns antialiased
@@ -2018,7 +2255,36 @@ inline float3 lens_at(float2 uv, constant FrameU &u, texture2d<half, access::sam
     return mix(c, near_s.rgb, near_s.a > 0.01 ? near_blend : 0.0);
 }
 
+// Light of the texts that are lamps rather than ink, at pixel `px`. Made of bands, a text forms as a
+// gel does: each band runs in from its own side, brighter while it moves, and the gaps close last.
+inline float3 lamp_texts(constant OverlayInst *ov, constant FrameU &u, array<texture2d<half, access::sample>, 16> texts, float2 px) {
+    constexpr sampler mip(coord::normalized, address::clamp_to_zero, filter::linear, mip_filter::linear);
+    float3 out = float3(0.0);
+    for (uint i = 0; i < min(u.overlay_count, 16u); i++) {
+        OverlayInst o = ov[i];
+        float3 light = float3(o.r, o.g, o.b);
+        if (all(light == 0.0)) continue;
+        float2 q = px - float2(o.x, o.y);
+        if (q.y < 0.0 || q.y > o.h) continue;
+        float k = 1.0;
+        if (o.bands > 0.5) {
+            float y = q.y / o.h * o.bands, s = floor(y), f = abs(fract(y) - 0.5);
+            float run = clamp(o.form * 1.9 - 0.9 * h2(int2(int(s), 5), o.slot), 0.0, 1.0);
+            float left = (1.0 - run) * (1.0 - run) * (1.0 - run);
+            q.x += (h2(int2(int(s), 11), o.slot) - 0.5) * 2.2 * left * o.w;
+            float open = 0.5 - 0.34 * (1.0 - smoothstep(0.55, 1.0, o.form)), e = o.bands / o.h;
+            k = (1.0 - smoothstep(open - e, open + e, f)) * smoothstep(0.0, 0.25, run) * (1.0 + 2.5 * left);
+            if (open >= 0.5) k = 1.0;
+        }
+        if (q.x < 0.0 || q.x > o.w) continue;
+        out += light * float(texts[i].sample(mip, q / float2(o.w, o.h), level(o.blur)).r) * o.opacity * k;
+    }
+    return out;
+}
+
 kernel void dof_comp(constant FrameU &u [[buffer(0)]],
+                     constant OverlayInst *overlays [[buffer(1)]],
+                     array<texture2d<half, access::sample>, 16> texts [[texture(5)]],
                      texture2d<half, access::sample> scene [[texture(0)]],
                      texture2d<half, access::sample> dof_near [[texture(1)]],
                      texture2d<half, access::sample> dof_far [[texture(2)]],
@@ -2047,6 +2313,7 @@ kernel void dof_comp(constant FrameU &u [[buffer(0)]],
             c = acc / float(MB_TAPS + 1);
         }
     }
+    if (u.overlay_count > 0u) c += lamp_texts(overlays, u, texts, float2(gid) + 0.5);
     out.write(half4(half3(c), half(sharp.w)), gid);
 }
 
@@ -2105,8 +2372,8 @@ kernel void hal_blur(constant FrameU &u [[buffer(0)]],
     float2 uv = (float2(gid) + 0.5) / size;
     // True Gaussian: taps two texels apart, each centred between two texels, so the bilinear fetch
     // covers every texel (wider spacing prints a grid around bright shapes)
-    float sigma = max(u.hal_radius * u.height / 1080.0 / 4.0, 0.5);
-    int taps = clamp(int(ceil(sigma * 1.3)), 1, 24);
+    float sigma = max(u.hal_radius * u.height / 1080.0 / 4.0, 0.5) * (1.0 + u.hal_streak * float(dir.x));
+    int taps = clamp(int(ceil(sigma * 1.3)), 1, u.hal_streak > 0.0 ? 64 : 24);
     float2 texel = float2(dir) / size;
     float3 c = float3(src.sample(lin_clamp, uv).rgb);
     float wsum = 1.0;
@@ -2160,6 +2427,7 @@ inline float2 overlay_cover(constant OverlayInst *ov, constant FrameU &u,
     float k = u.height / 1080.0, out = 0.0, plate = 0.0;
     for (uint i = 0; i < min(u.overlay_count, 16u); i++) {
         OverlayInst o = ov[i];
+        if (o.r + o.g + o.b > 0.0) continue; // a lamp: `lamp_texts`
         float2 q = px - float2(o.x, o.y);
         if (o.kind == 0u) {
             float2 e = max(abs(q - 0.5 * float2(o.w, o.h)) - float2(0.5 * o.w - 0.3 * o.h, 0.1 * o.h), 0.0);
@@ -2277,14 +2545,16 @@ kernel void finish(constant FrameU &u [[buffer(0)]],
     // Titles and measuring marks are printed on the film: under the vignette and the grain. Their
     // ink comes out of the LUT too, so it always belongs to the stock.
     if (u.overlay_count > 0u) {
+        // over what glows in its own colours, titles keep theirs and need no plate
+        float stock = u.mode == 4u ? u.lut_mix : 1.0;
         float2 cover = overlay_cover(overlays, u, texts, float2(gid) + 0.5);
-        if (cover.y > 0.0) {
+        if (cover.y > 0.0 && stock > 0.0) {
             float3 paper = float3(mix(0.05, 0.86, u.ink));
-            enc = mix(enc, mix(lut_at(lut, paper), lut_at(lut_b, paper), u.lut_b_mix), cover.y * 0.62);
+            enc = mix(enc, mix(lut_at(lut, paper), lut_at(lut_b, paper), u.lut_b_mix), cover.y * 0.62 * stock);
         }
         if (cover.x > 0.0) {
             float3 tone = float3(mix(0.96, 0.10, u.ink));
-            enc = mix(enc, mix(lut_at(lut, tone), lut_at(lut_b, tone), u.lut_b_mix), cover.x);
+            enc = mix(enc, mix(tone, mix(lut_at(lut, tone), lut_at(lut_b, tone), u.lut_b_mix), stock), cover.x);
         }
     }
 

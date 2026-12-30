@@ -31,6 +31,7 @@ pub fn bounds(g: pblood.contract.Generator) -> Vec<Bound> {
     let shape = Bound { setting: .Wobble, lo: 0.0, hi: 2.0, low: "regular", high: "irregular" }
     let flow = Bound { setting: .Flow, lo: 0.05, hi: 1.0, low: "slow", high: "fast" }
     match g {
+        .Gel => [density, grain, shape],
         .Cells | .Physarum => [density, grain, shape, flow],
         .Laminar => [grain, shape, flow],
         .Voronoi => [grain, Bound { low: "thin", high: "thick", ..shape }, flow],

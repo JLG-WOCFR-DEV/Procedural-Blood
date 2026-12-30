@@ -180,6 +180,11 @@ fn unquoted(json: str) -> str {
 
 /// The value the engine uses when a setting is absent, as JSON; "" when there is none.
 pub fn fallback(k: pblood.graph.Kind, key: str) -> str {
+    // films leave these out, for they only mean something to a gel
+    let gel = pblood.shots.Gel {}
+    if k == .Generator && key == "pattern" { return "\"${gel.pattern.label()}\"" }
+    if k == .Generator && key == "dye" { return "\"${gel.dye.text()}\"" }
+    if k == .Generator && key == "split" { return "0" }
     let all = match k {
         .Clock | .Generator | .Optics | .Overlay => std.json.encode(pblood.shots.ShotSpec {}),
         .Field => std.json.encode(pblood.shots.FieldSpec { kind: "radial" }),
@@ -242,8 +247,8 @@ pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
     match key {
         "tempo" => dial(pblood.sound.TEMPO_MIN.to_f32(), pblood.sound.TEMPO_MAX.to_f32(), 1.0),
         "key" => { let of: Vec<str> = []; for q in pblood.sound.Key.all() { of.push(q.label()) }; Control.Choice { of } },
-        "generator" => { let of: Vec<str> = []; for q in 0u32..7 { of.push(pblood.contract.Generator.from_id(q).label()) }; Control.Choice { of } },
-        "mode" => { let of: Vec<str> = []; for q in 0u32..4 { of.push(pblood.contract.Mode.from_id(q).label()) }; Control.Choice { of } },
+        "generator" => Control.Choice { of: pblood.contract.Generator.all().map({ g => g.label() }) },
+        "mode" => Control.Choice { of: pblood.contract.Mode.all().map({ m => m.label() }) },
         "merge" => Control.Choice { of: ["stack", "depth", "noise"] },
         "kind" => Control.Choice { of: if k == .Field { ["radial", "linear", "wave", "noise"] } else { ["dissolve", "depth", "noise", "focus_whip", "transfer"] } },
         "target" => Control.Choice { of: ["size", "opacity", "reveal"] },
@@ -251,7 +256,7 @@ pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
         "param" => Control.Choice { of: drivable(g, i) },
         "ease" | "rack_ease" => Control.Choice { of: eases() },
         "invert" | "reticle" => Control.Choice { of: ["false", "true"] },
-        "caption" | "lut" | "name" | "source" => Control.Words,
+        "dye" | "second" | "caption" | "lut" | "name" | "source" => Control.Words,
         "keys" => Control.Keys { range: named_range(g.nodes[i].word("param", "")) },
         "speed" => if k == .Field { dial(-2.0, 2.0, 0.05) } else { Control.Fixed },
         "titles" | "fps" => Control.Fixed,
@@ -264,6 +269,8 @@ pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
         "density" => dial(0.1, 1.0, 0.01),
         "scale" => dial(0.4, 2.0, 0.01),
         "wobble" => dial(0.0, 2.0, 0.01),
+        "split" => dial(-1.0, 1.0, 0.01),
+        "pattern" => Control.Choice { of: pblood.contract.Pattern.all().map({ p => p.label() }) },
         "flow" => dial(0.0, 1.5, 0.01),
         "x" | "y" => dial(-1.0, 1.0, 0.01),
         "radius" => dial(0.0, 1.5, 0.01),
@@ -293,7 +300,13 @@ pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
 pub fn current(n: pblood.graph.Node, key: str) -> str { n.get(key) ?? fallback(n.kind, key) }
 
 /// Settings without effect: a sound file keeps its own tempo, key and notes.
-fn idle(n: pblood.graph.Node, key: str) -> bool { n.kind == .Soundtrack && key != "source" && n.word("source", "synth") != "synth" }
+fn idle(n: pblood.graph.Node, key: str) -> bool {
+    (n.kind == .Soundtrack && key != "source" && n.word("source", "synth") != "synth")
+        || (n.kind == .Generator && key is "pattern" | "dye" | "second" | "split" && n.word("generator", "cells") != pblood.contract.Generator.Gel.label())
+}
+
+/// The settings only a gel has: a film that gives them to another generator is refused.
+const GEL_KEYS: [str; 4] = ["pattern", "dye", "second", "split"]
 
 /// The dials of node `i`, `t` seconds into its shot, for a picture of this shape.
 pub fn node_knobs(g: pblood.graph.Graph, i: u64, t: f64, fps: u32, shape: pblood.shots.Shape) -> Vec<Knob> {

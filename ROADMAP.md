@@ -426,11 +426,35 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
     coupe tombe à moins d'une demi-image du temps. Un tempo tourné puis remis retrouve les mêmes coupes.
   - **Limites** : le rythme et les timbres restent les mêmes d'un film à l'autre ; un fichier son n'a pas de temps connus, l'aimant ne le suit pas.
 
+### Un générique fait de gels
+
+- [x] **Un générique à la manière de l'électrophorèse.** Demandé d'après le générique d'une série (gels d'ADN filmés comme sur pellicule). Nouveau générateur `gel` à six motifs, deux
+  colorants et leur décalage ; mode `fluorescence`, où seuls les colorants éclairent ; halo étiré (`hal_streak`) ; titres en `serif` ou `mono`, ou faits de lumière
+  dans la scène, en bandes qui migrent jusqu'à leur place. Film : [`migration_01`](films/migration_01.json), 52 s en 2,39:1, avec son propre titre et sa propre musique.
+  - **Vérifié** : avec l'ancien film de référence, les 85 images sont identiques bit à bit. Il a reçu six plans (gels, fluorescence, titre de lumière) et compte maintenant 116 images ;
+    ses plans menés par le son ont changé, car la bande-son dépend de la durée. Trois retouches du film (graine, titre de lumière, coupe déplacée) reprises en EXR sont identiques à un export
+    neuf : 4 680 fichiers. Les coupes tombent sur les temps. Images et mouvements contrôlés à l'œil.
+  - **Limites** : le gel est dessiné d'après l'aspect d'une plaque, ce n'est pas une simulation de la migration. Les titres du générique vont mieux en 2,39:1 qu'en vertical. Dans le studio, `face`,
+    `light` et `bands` se règlent dans le fichier.
+
 ### Préparer et reprendre un export
 
-- [ ] **Voir ce qu’une retouche oblige à recalculer.** Avant de reprendre une séquence EXR, indiquer les plages touchées
-  et pourquoi, en tenant compte des transitions, de `continues` et du son. Tester une légende, une graine et une coupe
-  déplacée. Pour chaque retouche, comparer toutes les passes reprises à un export neuf et compter les images épargnées.
+- [x] **Voir ce qu’une retouche oblige à recalculer.** `render --resume --plan` donne les plages à refaire et pourquoi : spécimen, caméra, optique,
+  traînée, transition, son, textes, grain. `--resume` affiche ce plan, puis ne calcule que ces images. Une image est reconnue à tout ce dont elle est tirée, d'où que cela
+  vienne dans le film : les transitions, `continues` et le son comptent sans règle à part ([`export/redo.blood`](export/redo.blood)).
+  - **Constaté** : `--resume` refusait tout le travail dès que le film changeait. Les EXR sortent avant les légendes, la LUT et le grain : ces retouches n'en refont aucune. Une coupe
+    déplacée décale les images suivantes sans les changer : elles sont renommées, sans être recalculées.
+  - **Vérifié** : huit retouches sur quatre films, toutes les passes comparées à un export neuf (240×136, 12 images/s) : environ 10 000 fichiers, aucun différent.
+
+    | Images épargnées | Légende | Graine | Coupe déplacée |
+    |---|---|---|---|
+    | [`launch_01`](films/launch_01.json) | 306 sur 306 | 243 sur 306 | 178 sur 312 |
+    | [`germination_02`](films/germination_02.json) | | 154 sur 275 | 98 sur 281 |
+    | [`wake_01`](films/wake_01.json) | | | 55 sur 268 |
+    | [`physarum_01`](films/physarum_01.json) | | 72 sur 108 | 72 sur 114 |
+
+  - **Limites** : PNG16 et EXR seulement, une vidéo se refait en entier. En PNG16, le grain suit le numéro de l'image : une coupe déplacée refait la suite. Dans `wake_01`, les
+    traînées écoutent la bande-son, écrite d'après les coupes : en déplacer une refait presque tout.
 - [ ] **Emporter un film avec ses sources.** Rassembler dans un dossier le JSON, les LUT et le son externe, avec leurs
   empreintes et la version du moteur. Déplacer le dossier, rendre sans accès aux originaux sur la même machine et comparer
   les images et le son décodé. Retirer ensuite une LUT et vérifier que le contrôle la nomme avant la première image.

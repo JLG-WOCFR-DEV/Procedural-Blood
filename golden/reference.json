@@ -145,6 +145,12 @@
             { "param": "trail_spin", "keys": [{ "t": 0.0, "v": -0.5 }, { "t": 1.4, "v": 0.5 }] }
           ] }
       ]
-    }
+    },
+    {"generator": "gel", "mode": "fluorescence", "pattern": "ladder", "dye": "#2f7dff", "second": "#9fe4ff", "split": 0.2, "seconds": 1.5, "seed": 107, "start": 1.0, "density": 0.85, "flow": 0.6, "transition": {"kind": "dissolve", "seconds": 0.8}},
+    {"generator": "gel", "mode": "fluorescence", "pattern": "front", "dye": "#ffb52e", "second": "#1fae58", "split": 0.5, "seconds": 1.5, "seed": 108, "start": 1.0, "density": 0.85, "flow": 0.6, "transition": {"kind": "dissolve", "seconds": 0.8}},
+    {"generator": "gel", "mode": "fluorescence", "pattern": "speckle", "dye": "#58c8ff", "second": "#ff5a7a", "split": 0.5, "seconds": 1.5, "seed": 109, "start": 1.0, "density": 0.85, "flow": 0.6, "transition": {"kind": "dissolve", "seconds": 0.8}},
+    {"generator": "gel", "mode": "fluorescence", "pattern": "sequence", "dye": "#ff8f2c", "second": "#5aa4ff", "split": 0.2, "seconds": 1.5, "seed": 110, "start": 1.0, "density": 0.85, "flow": 0.6, "transition": {"kind": "dissolve", "seconds": 0.8}},
+    {"generator": "cells", "mode": "fluorescence", "seconds": 1.5, "seed": 113, "transition": {"kind": "dissolve", "seconds": 0.8}},
+    {"generator": "gel", "mode": "fluorescence", "pattern": "smear", "dye": "#ff2f16", "second": "#2a86ff", "split": 0.8, "seconds": 1.5, "seed": 101, "start": 1.0, "density": 0.8, "flow": 0.6, "wobble": 1.2, "transition": {"kind": "dissolve", "seconds": 0.8}, "layers": [{"generator": "gel", "pattern": "blot", "dye": "#ffe23a", "seed": 103, "density": 0.5, "merge": "stack", "plane": 0.1}], "tracks": [{"param": "hal_streak", "keys": [{"t": 0.0, "v": 0.0}, {"t": 1.4, "v": 3.0}]}], "titles": [{"text": "MIGRATION", "at": 0.7, "hold": 2.0, "size": 90, "light": "#ff7a1c", "bands": 12}, {"text": "agarose", "at": 0.0, "hold": 3.0, "y": 0.8, "size": 36, "face": "serif"}, {"text": "5666", "at": 0.0, "hold": 3.0, "x": 0.1, "y": 0.9, "size": 28, "face": "mono", "light": "#8a3208"}]}
   ]
 }

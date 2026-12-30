@@ -1,11 +1,11 @@
 namespace pblood.contract
 
-test "uniform, cell, and segment layouts are flat and 16-byte multiples" {
-    assert std.mem.size_of<FrameU>() == 304
+test "uniform, cell, and segment layouts hold nothing but their fields" {
+    assert std.mem.size_of<FrameU>() == 340
     assert std.mem.size_of<CellInst>() == 32
     assert std.mem.size_of<SegInst>() == 48
     assert std.mem.size_of<FieldInst>() == 48
-    assert std.mem.size_of<OverlayInst>() == 32
+    assert std.mem.size_of<OverlayInst>() == 52
     assert std.mem.size_of<TrailU>() == 64
 }
 
@@ -21,14 +21,17 @@ test "metal header declares all three structs" {
     assert h.contains("struct FrameU")
     assert h.contains("struct CellInst")
     assert h.contains("struct SegInst")
-    assert h.contains("static_assert(sizeof(FrameU) == 304")
+    assert h.contains("static_assert(sizeof(FrameU) == 340")
 }
 
-test "ids and labels round-trip for all 7 generators and 4 modes" {
+test "ids and labels round-trip for every generator and mode" {
     assert Mode.from_id(Mode.DarkField.id()) == .DarkField
     assert Mode.from_id(Mode.Dic.id()) == .Dic
     assert Mode.parse("dic") == .Some(.Dic)
-    for g in [Generator.Cells, .Laminar, .Voronoi, .Vogel, .Fern, .Venation, .Physarum] {
+    assert Generator.all().len() == 8 && Mode.all().len() == 5
+    for m in Mode.all() { assert Mode.from_id(m.id()) == m && Mode.parse(m.label()) == .Some(m) }
+    for p in Pattern.all() { assert Pattern.parse(p.label()) == .Some(p) }
+    for g in Generator.all() {
         assert Generator.from_id(g.id()) == g
         assert Generator.parse(g.label()) == .Some(g)
     }

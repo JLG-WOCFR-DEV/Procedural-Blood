@@ -81,8 +81,17 @@ typedef struct FrameU {
     float was_y;
     float was_zoom;
     float was_roll;
+    float hal_streak;
+    uint32_t pattern;
+    float split;
+    float dye_r;
+    float dye_g;
+    float dye_b;
+    float dye2_r;
+    float dye2_g;
+    float dye2_b;
 } FrameU;
-_Static_assert(sizeof(FrameU) == 304, "FrameU: size");
+_Static_assert(sizeof(FrameU) == 340, "FrameU: size");
 _Static_assert(_Alignof(FrameU) == 4, "FrameU: align");
 _Static_assert(offsetof(FrameU, width) == 0, "FrameU.width: offset");
 _Static_assert(offsetof(FrameU, height) == 4, "FrameU.height: offset");
@@ -160,6 +169,15 @@ _Static_assert(offsetof(FrameU, was_x) == 288, "FrameU.was_x: offset");
 _Static_assert(offsetof(FrameU, was_y) == 292, "FrameU.was_y: offset");
 _Static_assert(offsetof(FrameU, was_zoom) == 296, "FrameU.was_zoom: offset");
 _Static_assert(offsetof(FrameU, was_roll) == 300, "FrameU.was_roll: offset");
+_Static_assert(offsetof(FrameU, hal_streak) == 304, "FrameU.hal_streak: offset");
+_Static_assert(offsetof(FrameU, pattern) == 308, "FrameU.pattern: offset");
+_Static_assert(offsetof(FrameU, split) == 312, "FrameU.split: offset");
+_Static_assert(offsetof(FrameU, dye_r) == 316, "FrameU.dye_r: offset");
+_Static_assert(offsetof(FrameU, dye_g) == 320, "FrameU.dye_g: offset");
+_Static_assert(offsetof(FrameU, dye_b) == 324, "FrameU.dye_b: offset");
+_Static_assert(offsetof(FrameU, dye2_r) == 328, "FrameU.dye2_r: offset");
+_Static_assert(offsetof(FrameU, dye2_g) == 332, "FrameU.dye2_g: offset");
+_Static_assert(offsetof(FrameU, dye2_b) == 336, "FrameU.dye2_b: offset");
 
 typedef struct CellInst {
     float x;
@@ -249,8 +267,13 @@ typedef struct OverlayInst {
     uint32_t slot;
     float opacity;
     float blur;
+    float r;
+    float g;
+    float b;
+    float bands;
+    float form;
 } OverlayInst;
-_Static_assert(sizeof(OverlayInst) == 32, "OverlayInst: size");
+_Static_assert(sizeof(OverlayInst) == 52, "OverlayInst: size");
 _Static_assert(_Alignof(OverlayInst) == 4, "OverlayInst: align");
 _Static_assert(offsetof(OverlayInst, x) == 0, "OverlayInst.x: offset");
 _Static_assert(offsetof(OverlayInst, y) == 4, "OverlayInst.y: offset");
@@ -260,6 +283,11 @@ _Static_assert(offsetof(OverlayInst, kind) == 16, "OverlayInst.kind: offset");
 _Static_assert(offsetof(OverlayInst, slot) == 20, "OverlayInst.slot: offset");
 _Static_assert(offsetof(OverlayInst, opacity) == 24, "OverlayInst.opacity: offset");
 _Static_assert(offsetof(OverlayInst, blur) == 28, "OverlayInst.blur: offset");
+_Static_assert(offsetof(OverlayInst, r) == 32, "OverlayInst.r: offset");
+_Static_assert(offsetof(OverlayInst, g) == 36, "OverlayInst.g: offset");
+_Static_assert(offsetof(OverlayInst, b) == 40, "OverlayInst.b: offset");
+_Static_assert(offsetof(OverlayInst, bands) == 44, "OverlayInst.bands: offset");
+_Static_assert(offsetof(OverlayInst, form) == 48, "OverlayInst.form: offset");
 
 typedef struct TrailU {
     uint32_t layer;

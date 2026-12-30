@@ -373,7 +373,7 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.Mode { m } => { s.mode_ov = m; s.dirty = true },
         Msg.Debug { d } => { s.debug_ov = d % 6; s.dirty = true },
         Msg.DebugNext => { s.debug_ov = (s.debug_ov + 1) % 6; s.dirty = true },
-        Msg.Gen => { s.gen_ov = (s.gen_ov + 1) % 8; s.dirty = true },
+        Msg.Gen => { s.gen_ov = (s.gen_ov + 1) % 9; s.dirty = true },
         Msg.Focus { d } => {
             let base = if s.focus_ov < 0.0 { s.focus } else { s.focus_ov }
             s.focus_ov = std.num.clamp(base + d, 0.0, 1.0)
@@ -417,8 +417,10 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.Save => { s.want_save = true },
         Msg.NextGen => {
             if held(s, "seed") { s.status = "the comparison is about this generator: Y keeps a variation first"; return }
-            let g = pblood.contract.Generator.from_id((s.film.shots[s.film.cursor(s.frame).shot].generator.id() + 1) % 7)
-            edit(mut s, pblood.agent.Edit.Patch { json: "{\"generator\":\"${g.label()}\"}" }, .None, true, now)
+            let g = pblood.contract.Generator.from_id((s.film.shots[s.film.cursor(s.frame).shot].generator.id() + 1) % 8)
+            let clean = ""
+            if g != .Gel { for k in GEL_KEYS { clean.push(",\"$k\":null") } }
+            edit(mut s, pblood.agent.Edit.Patch { json: "{\"generator\":\"${g.label()}\"$clean}" }, .None, true, now)
         },
         Msg.SetMode { m } => {
             s.mode_ov = 0
@@ -487,6 +489,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char('2'), none, Msg.Mode { m: 2 })
     v.key(.Char('3'), none, Msg.Mode { m: 3 })
     v.key(.Char('4'), none, Msg.Mode { m: 4 })
+    v.key(.Char('5'), none, Msg.Mode { m: 5 })
     v.key(.F { n: 1 }, none, Msg.Debug { d: 0 })
     v.key(.F { n: 2 }, none, Msg.Debug { d: 1 })
     v.key(.F { n: 3 }, none, Msg.Debug { d: 2 })
@@ -596,7 +599,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 aside_row(s, mono, mut v)
                 ui.kit.segments(mut v, "tabs", ["shot", "look", "stats", "graph"], s.tab.to_u64(), PANEL_W, .Dark, { i => Msg.Tab { i: i.to_u32() } })
                 if s.tab == 0 {
-                    ui.kit.segments(mut v, "modes", ["bright", "phase", "dark", "dic"], s.film.shots[shot].mode.id().to_u64(), PANEL_W, .Dark, { i => Msg.SetMode { m: i.to_u32() } })
+                    ui.kit.segments(mut v, "modes", ["bright", "phase", "dark", "dic", "fluo"], s.film.shots[shot].mode.id().to_u64(), PANEL_W, .Dark, { i => Msg.SetMode { m: i.to_u32() } })
                     v.row("kinds", ui.Box { gap: 5.0 }) { mut v =>
                         v.button("gen_b", "${shot + 1}: ${s.film.shots[shot].generator.label()}", Msg.NextGen)
                         if shot > 0 { v.button("tr_b", "from ${shot}: ${s.film.shots[shot].transition.kind.label()}", Msg.NextTransition) }
@@ -614,7 +617,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     line(mut v, "g4", "finish    ${pblood.stats.f2(s.timings.finish)}", mono)
                     line(mut v, "g5", "total     ${pblood.stats.f2(s.timings.gpu_total)} ms   cpu ${pblood.stats.f2(s.timings.cpu_encode)}", mono)
                     line(mut v, "mem", "rss ${pblood.stats.mib(s.rss)} MiB  gpu ${pblood.stats.mib(s.gpu_mem)} MiB", mono)
-                    line(mut v, "keys", "space play   arrows step   [ ] focus   0..4 mode   v view", dim)
+                    line(mut v, "keys", "space play   arrows step   [ ] focus   0..5 mode   v view", dim)
                     line(mut v, "keys2", "i o loop from, to   l loop the cut   p copy export   r reload", dim)
                     line(mut v, "keys3", "w wide, square, tall   t cuts on the beat", dim)
                 }

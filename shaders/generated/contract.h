@@ -78,8 +78,17 @@ struct FrameU {
     float was_y;
     float was_zoom;
     float was_roll;
+    float hal_streak;
+    uint pattern;
+    float split;
+    float dye_r;
+    float dye_g;
+    float dye_b;
+    float dye2_r;
+    float dye2_g;
+    float dye2_b;
 };
-static_assert(sizeof(FrameU) == 304, "FrameU: size");
+static_assert(sizeof(FrameU) == 340, "FrameU: size");
 static_assert(alignof(FrameU) == 4, "FrameU: align");
 static_assert(__builtin_offsetof(FrameU, width) == 0, "FrameU.width: offset");
 static_assert(__builtin_offsetof(FrameU, height) == 4, "FrameU.height: offset");
@@ -157,6 +166,15 @@ static_assert(__builtin_offsetof(FrameU, was_x) == 288, "FrameU.was_x: offset");
 static_assert(__builtin_offsetof(FrameU, was_y) == 292, "FrameU.was_y: offset");
 static_assert(__builtin_offsetof(FrameU, was_zoom) == 296, "FrameU.was_zoom: offset");
 static_assert(__builtin_offsetof(FrameU, was_roll) == 300, "FrameU.was_roll: offset");
+static_assert(__builtin_offsetof(FrameU, hal_streak) == 304, "FrameU.hal_streak: offset");
+static_assert(__builtin_offsetof(FrameU, pattern) == 308, "FrameU.pattern: offset");
+static_assert(__builtin_offsetof(FrameU, split) == 312, "FrameU.split: offset");
+static_assert(__builtin_offsetof(FrameU, dye_r) == 316, "FrameU.dye_r: offset");
+static_assert(__builtin_offsetof(FrameU, dye_g) == 320, "FrameU.dye_g: offset");
+static_assert(__builtin_offsetof(FrameU, dye_b) == 324, "FrameU.dye_b: offset");
+static_assert(__builtin_offsetof(FrameU, dye2_r) == 328, "FrameU.dye2_r: offset");
+static_assert(__builtin_offsetof(FrameU, dye2_g) == 332, "FrameU.dye2_g: offset");
+static_assert(__builtin_offsetof(FrameU, dye2_b) == 336, "FrameU.dye2_b: offset");
 
 struct CellInst {
     float x;
@@ -246,8 +264,13 @@ struct OverlayInst {
     uint slot;
     float opacity;
     float blur;
+    float r;
+    float g;
+    float b;
+    float bands;
+    float form;
 };
-static_assert(sizeof(OverlayInst) == 32, "OverlayInst: size");
+static_assert(sizeof(OverlayInst) == 52, "OverlayInst: size");
 static_assert(alignof(OverlayInst) == 4, "OverlayInst: align");
 static_assert(__builtin_offsetof(OverlayInst, x) == 0, "OverlayInst.x: offset");
 static_assert(__builtin_offsetof(OverlayInst, y) == 4, "OverlayInst.y: offset");
@@ -257,6 +280,11 @@ static_assert(__builtin_offsetof(OverlayInst, kind) == 16, "OverlayInst.kind: of
 static_assert(__builtin_offsetof(OverlayInst, slot) == 20, "OverlayInst.slot: offset");
 static_assert(__builtin_offsetof(OverlayInst, opacity) == 24, "OverlayInst.opacity: offset");
 static_assert(__builtin_offsetof(OverlayInst, blur) == 28, "OverlayInst.blur: offset");
+static_assert(__builtin_offsetof(OverlayInst, r) == 32, "OverlayInst.r: offset");
+static_assert(__builtin_offsetof(OverlayInst, g) == 36, "OverlayInst.g: offset");
+static_assert(__builtin_offsetof(OverlayInst, b) == 40, "OverlayInst.b: offset");
+static_assert(__builtin_offsetof(OverlayInst, bands) == 44, "OverlayInst.bands: offset");
+static_assert(__builtin_offsetof(OverlayInst, form) == 48, "OverlayInst.form: offset");
 
 struct TrailU {
     uint layer;

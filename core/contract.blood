@@ -3,11 +3,13 @@
 /// `@derive(abi.Metal)` emits the MSL structs from these exact definitions.
 namespace pblood.contract
 
-/// The 7 organic generators (`gen_kind` in `FrameU`).
-/// Class A (O(1) pure parametric): Cells, Voronoi, Vogel, Fern.
+/// The 8 organic generators (`gen_kind` in `FrameU`).
+/// Class A (O(1) pure parametric): Cells, Voronoi, Vogel, Fern, Gel.
 /// Class B (deterministic checkpointed simulation): Laminar, Venation, Physarum.
 @derive(Copy, Eq, Show)
-pub enum Generator { Cells, Laminar, Voronoi, Vogel, Fern, Venation, Physarum }
+pub enum Generator { Cells, Laminar, Voronoi, Vogel, Fern, Venation, Physarum, Gel }
+
+pub fn Generator.all() -> Vec<Generator> { [.Cells, .Laminar, .Voronoi, .Vogel, .Fern, .Venation, .Physarum, .Gel] }
 
 pub fn Generator.id(g: Generator) -> u32 {
     match g {
@@ -18,6 +20,7 @@ pub fn Generator.id(g: Generator) -> u32 {
         .Fern => 4,
         .Venation => 5,
         .Physarum => 6,
+        .Gel => 7,
     }
 }
 
@@ -30,17 +33,19 @@ pub fn Generator.label(g: Generator) -> str {
         .Fern => "fern",
         .Venation => "venation",
         .Physarum => "physarum",
+        .Gel => "gel",
     }
 }
 
 pub fn Generator.from_id(id: u32) -> Generator {
-    match id % 7 {
+    match id % 8 {
         1 => .Laminar,
         2 => .Voronoi,
         3 => .Vogel,
         4 => .Fern,
         5 => .Venation,
         6 => .Physarum,
+        7 => .Gel,
         _ => .Cells,
     }
 }
@@ -53,6 +58,7 @@ pub fn Generator.parse(s: str) -> Option<Generator> {
     else if s == "fern" || s == "crozier" { .Some(.Fern) }
     else if s == "venation" || s == "leaf" { .Some(.Venation) }
     else if s == "physarum" || s == "slime" { .Some(.Physarum) }
+    else if s == "gel" || s == "electrophoresis" { .Some(.Gel) }
     else { .None }
 }
 
@@ -60,24 +66,54 @@ pub fn Generator.parse(s: str) -> Option<Generator> {
 /// can be animated.
 pub fn Generator.simulated(g: Generator) -> bool { g is .Laminar | .Venation | .Physarum }
 
-/// Microscope illumination modes (`mode` in `FrameU`).
+/// What a gel shows (`pattern` in `FrameU`): what an electric field sorts in its lanes, as an exposed
+/// film keeps it.
 @derive(Copy, Eq, Show)
-pub enum Mode { Brightfield, PhaseContrast, DarkField, Dic }
+pub enum Pattern {
+    /// Rungs of light down each lane.
+    Ladder
+    /// Flames on both sides of the line they started from.
+    Smear
+    /// Two fronts that mirror each other and close up in places.
+    Front
+    /// Overloaded spots, with a rim and a halo.
+    Blot
+    /// Lanes made of silver grains, in rows or in dots.
+    Speckle
+    /// Strips of many thin lanes and short dashes.
+    Sequence
+}
+
+pub fn Pattern.all() -> Vec<Pattern> { [.Ladder, .Smear, .Front, .Blot, .Speckle, .Sequence] }
+pub fn Pattern.id(p: Pattern) -> u32 { match p { .Ladder => 0, .Smear => 1, .Front => 2, .Blot => 3, .Speckle => 4, .Sequence => 5 } }
+pub fn Pattern.label(p: Pattern) -> str { match p { .Ladder => "ladder", .Smear => "smear", .Front => "front", .Blot => "blot", .Speckle => "speckle", .Sequence => "sequence" } }
+pub fn Pattern.parse(s: str) -> Option<Pattern> {
+    for p in Pattern.all() { if p.label() == s { return .Some(p) } }
+    .None
+}
+
+/// Microscope illumination modes (`mode` in `FrameU`). In fluorescence the lamp is out: only what the
+/// specimen gives off is seen, in its own colour.
+@derive(Copy, Eq, Show)
+pub enum Mode { Brightfield, PhaseContrast, DarkField, Dic, Fluorescence }
+
+pub fn Mode.all() -> Vec<Mode> { [.Brightfield, .PhaseContrast, .DarkField, .Dic, .Fluorescence] }
 
 pub fn Mode.id(m: Mode) -> u32 {
-    match m { .Brightfield => 0, .PhaseContrast => 1, .DarkField => 2, .Dic => 3 }
+    match m { .Brightfield => 0, .PhaseContrast => 1, .DarkField => 2, .Dic => 3, .Fluorescence => 4 }
 }
 pub fn Mode.label(m: Mode) -> str {
-    match m { .Brightfield => "brightfield", .PhaseContrast => "phase", .DarkField => "darkfield", .Dic => "dic" }
+    match m { .Brightfield => "brightfield", .PhaseContrast => "phase", .DarkField => "darkfield", .Dic => "dic", .Fluorescence => "fluorescence" }
 }
 pub fn Mode.from_id(id: u32) -> Mode {
-    match id { 0 => .Brightfield, 2 => .DarkField, 3 => .Dic, _ => .PhaseContrast }
+    match id { 0 => .Brightfield, 2 => .DarkField, 3 => .Dic, 4 => .Fluorescence, _ => .PhaseContrast }
 }
 pub fn Mode.parse(s: str) -> Option<Mode> {
     if s == "brightfield" || s == "bright" { .Some(.Brightfield) }
     else if s == "phase" || s == "phase_contrast" { .Some(.PhaseContrast) }
     else if s == "darkfield" || s == "dark" { .Some(.DarkField) }
     else if s == "dic" || s == "nomarski" { .Some(.Dic) }
+    else if s == "fluorescence" || s == "fluo" { .Some(.Fluorescence) }
     else { .None }
 }
 
@@ -269,6 +305,18 @@ pub struct FrameU {
     pub was_y: f32
     pub was_zoom: f32
     pub was_roll: f32
+    /// How much wider the halation is than high.
+    pub hal_streak: f32
+    /// `Gel`: what it shows (`Pattern`), its two dyes in linear light, and how far the second one ran
+    /// ahead of the first.
+    pub pattern: u32
+    pub split: f32
+    pub dye_r: f32
+    pub dye_g: f32
+    pub dye_b: f32
+    pub dye2_r: f32
+    pub dye2_g: f32
+    pub dye2_b: f32
 }
 
 /// One hero cell produced by Blood morphogenesis (`buffer(1)` for `Cells`).
@@ -331,6 +379,13 @@ pub struct OverlayInst {
     pub slot: u32
     pub opacity: f32
     pub blur: f32
+    /// Not black: the text is a light of that colour in the scene, instead of ink on the film.
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    /// A text of light made of that many bands that run into place, `form` going from 0 to 1.
+    pub bands: f32
+    pub form: f32
 }
 
 /// The trail one generator of a frame leaves, for one step of it: `trail_step` adds the generator's

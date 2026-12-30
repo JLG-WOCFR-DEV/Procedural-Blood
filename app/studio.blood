@@ -81,6 +81,7 @@ fn param_range(p: pblood.shots.Param) -> Range {
         .Contrast => Range { lo: 0.5, hi: 1.8, step: 0.01 },
         .Grain => Range { lo: 0.0, hi: 0.25, step: 0.005 },
         .HalRadius => Range { lo: 2.0, hi: 80.0, step: 0.5 },
+        .HalStreak => Range { lo: 0.0, hi: 4.0, step: 0.02 },
         .HalGain | .Bokeh | .Vignette | .LutMix | .HalThreshold | .Focus | .Density | .Trail => Range { lo: 0.0, hi: if p == .HalGain { 2.0 } else { 1.0 }, step: 0.01 },
         .PhaseGain | .DarkGain | .Absorb => Range { lo: 0.0, hi: 4.0, step: 0.02 },
         .DicAngle => Range { lo: 0.0, hi: 6.28, step: 0.02 },
@@ -180,9 +181,9 @@ pub fn shot_knobs(film: pblood.shots.Film, i: u64, t: f64, shape: pblood.shots.S
 priv fn acts(p: pblood.shots.Param, m: pblood.contract.Mode) -> bool {
     match p {
         .PhaseGain => m is .PhaseContrast | .Dic,
-        .DarkGain => m is .DarkField,
+        .DarkGain => m is .DarkField | .Fluorescence,
         .DicAngle => m is .Dic,
-        .Absorb => !(m is .DarkField),
+        .Absorb => !(m is .DarkField | .Fluorescence),
         _ => true,
     }
 }

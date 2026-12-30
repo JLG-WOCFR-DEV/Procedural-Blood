@@ -23,8 +23,8 @@ test "the reference film covers everything the shaders can draw" {
             }
         }
         seen.push(" ")
-        for g in [pblood.contract.Generator.Cells, .Laminar, .Voronoi, .Vogel, .Fern, .Venation, .Physarum] { assert seen.contains(" gen:${g.label()} ") }
-        for m in [pblood.contract.Mode.Brightfield, .PhaseContrast, .DarkField, .Dic] { assert seen.contains(" mode:${m.label()} ") }
+        for g in pblood.contract.Generator.all() { assert seen.contains(" gen:${g.label()} ") }
+        for m in pblood.contract.Mode.all() { assert seen.contains(" mode:${m.label()} ") }
         for t in [pblood.contract.TransitionKind.Dissolve, .DepthMask, .NoiseDissolve, .FocusWhip, .Transfer] { assert seen.contains(" trans:${t.label()} ") }
         for k in [pblood.contract.MergeKind.Stack, .Depth, .Noise] { assert seen.contains(" merge:${k.label()} ") }
         for k in [pblood.fields.Kind.Radial, .Linear, .Wave, .Noise] { assert seen.contains(" field:${k.label()} ") }
@@ -71,8 +71,8 @@ test "the 4K and EXR sets are few and cover what depends on size" {
             if s.trail is .Some(_) { seen.push(" trail ") }
             if !s.titles.is_empty() { seen.push(" title ") }
         }
-        for g in [pblood.contract.Generator.Cells, .Laminar, .Voronoi, .Vogel, .Fern, .Venation, .Physarum] { assert seen.contains(" gen:${g.label()} ") }
-        for m in [pblood.contract.Mode.Brightfield, .PhaseContrast, .DarkField, .Dic] { assert seen.contains(" mode:${m.label()} ") }
+        for g in pblood.contract.Generator.all() { assert seen.contains(" gen:${g.label()} ") }
+        for m in pblood.contract.Mode.all() { assert seen.contains(" mode:${m.label()} ") }
         for t in [pblood.contract.TransitionKind.Dissolve, .DepthMask, .NoiseDissolve, .FocusWhip, .Transfer] { assert seen.contains(" trans:${t.label()} ") }
         assert seen.contains(" layers:${pblood.contract.MAX_LAYERS} ") && seen.contains(" trail ") && seen.contains(" title ")
         // each EXR frame is in the 1080p set, which tells the writer from the scene

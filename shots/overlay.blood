@@ -4,7 +4,7 @@ namespace pblood.shots
 
 /// A string to rasterise once per film; `size` is in pixels at 1080p.
 @derive(Eq)
-pub struct TextSpec { pub text: str, pub size: f32, pub weight: u32, pub tracking: f32 }
+pub struct TextSpec { pub text: str, pub size: f32, pub weight: u32, pub tracking: f32, pub face: Face = .Sans }
 
 /// Pixel size of a rasterised string, `pad` being the empty edge around the letters and `kept` the part
 /// of its size it was left with to fit in the picture.
@@ -12,6 +12,13 @@ pub struct TextSpec { pub text: str, pub size: f32, pub weight: u32, pub trackin
 pub struct TextBox { pub w: f32 = 0.0, pub h: f32 = 0.0, pub pad: f32 = 0.0, pub kept: f32 = 1.0 }
 
 priv const MARGIN: f32 = 64.0
+
+/// Light of a title that is a lamp, and the seconds its bands take to run into place.
+priv const LAMP: f32 = 2.4
+priv const FORMING: f64 = 2.2
+
+/// Printed on the film: no light, no bands.
+priv const INK: pblood.contract.OverlayInst = pblood.contract.OverlayInst { x: 0.0, y: 0.0, w: 0.0, h: 0.0, kind: 0, slot: 0, opacity: 0.0, blur: 0.0, r: 0.0, g: 0.0, b: 0.0, bands: 0.0, form: 1.0 }
 
 /// Room under the caption and the scale bar of a tall picture, of its height: the apps such films are
 /// watched in write over the bottom of the picture.
@@ -46,7 +53,11 @@ pub fn Film.texts(f: Film, w: f32, h: f32) -> Vec<TextSpec> {
     let out: Vec<TextSpec> = []
     for i in 0..f.shots.len() {
         let s = f.shots[i].clone()
-        for t in s.titles { out.push(TextSpec { text: t.text.clone(), size: t.size, weight: if t.size >= 40.0 { 200 } else { 400 }, tracking: if t.size >= 40.0 { 0.10 } else { 0.16 } }) }
+        for t in s.titles {
+            // the serif is set close, as credits are; the others are spread out
+            let tracking: f32 = if t.face == .Serif { 0.03 } else if t.size >= 40.0 { 0.10 } else { 0.16 }
+            out.push(TextSpec { text: t.text.clone(), size: t.size, weight: if t.light is .Some(_) && t.face == .Sans { 600 } else if t.size >= 40.0 && t.face == .Sans { 200 } else { 400 }, tracking, face: t.face })
+        }
         if !s.caption.is_empty() { out.push(TextSpec { text: s.caption.clone(), size: 21.0, weight: 400, tracking: 0.14 }) }
         if s.scale_bar > 0 { out.push(TextSpec { text: "${f.bar(i, w, h)} \u{b5}m", size: 21.0, weight: 400, tracking: 0.08 }) }
     }
@@ -91,11 +102,20 @@ pub fn Film.overlays(f: Film, shot: u64, t: f64, alpha: f32, zoom: f32, w: f32, 
         let anchor = match f.shots[shot].titles[i].align { 0 => 0.0, 2 => 1.0, _ => 0.5 }
         let x = f.shots[shot].titles[i].x * w - anchor * b.w
         if narrow(w, h) { x = std.num.max(std.num.min(x, w - edge - b.w + b.pad), edge - b.pad) }
+        let lamp = f.shots[shot].titles[i].light
+        let bands = f.shots[shot].titles[i].bands
+        let (r, g, blue) = if lamp is .Some(c) { c.linear() } else { (0.0f32, 0.0f32, 0.0f32) }
+        // a lamp shines at more than the white of the picture, or nothing would glow around it
+        r *= LAMP
+        g *= LAMP
+        blue *= LAMP
         out.push(pblood.contract.OverlayInst {
             x, y: f.shots[shot].titles[i].y * h - 0.5 * b.h, w: b.w, h: b.h,
             kind: 0, slot: tx.to_u32(), opacity: a,
             // the title racks into focus with the picture
-            blur: 4.5 * (1.0 - up) + 3.0 * down,
+            blur: if lamp is .Some(_) && bands > 0 { 2.0 * down } else { 4.5 * (1.0 - up) + 3.0 * down },
+            r, g, b: blue, bands: bands.to_f32(),
+            form: motion.curve_window(timeline.sec(t), timeline.sec(at), timeline.sec(FORMING), .CubicOut),
         })
     }
     slot += f.shots[shot].titles.len()
@@ -110,7 +130,7 @@ pub fn Film.overlays(f: Film, shot: u64, t: f64, alpha: f32, zoom: f32, w: f32, 
             if left + b.w - b.pad + 24.0 * k > w - edge - widest { above = b.h - b.pad + 14.0 * k }
         }
         let shown = f.shots[shot].caption_shown(t) * alpha
-        if shown > 0.002 { out.push(pblood.contract.OverlayInst { x: left, y: h - foot - b.h, w: b.w, h: b.h, kind: 0, slot: slot.to_u32(), opacity: 0.85 * shown, blur: 0.0 }) }
+        if shown > 0.002 { out.push(pblood.contract.OverlayInst { x: left, y: h - foot - b.h, w: b.w, h: b.h, kind: 0, slot: slot.to_u32(), opacity: 0.85 * shown, blur: 0.0, ..INK }) }
         slot += 1
     }
     if settle <= 0.002 { return }
@@ -119,13 +139,13 @@ pub fn Film.overlays(f: Film, shot: u64, t: f64, alpha: f32, zoom: f32, w: f32, 
         let len = bar.to_f32() / f.um_per_unit * zoom * h
         let x1 = w - edge
         let y = h - foot - 4.0 * k - above
-        out.push(pblood.contract.OverlayInst { x: x1 - len * settle, y, w: len * settle, h: 3.0 * k, kind: 1, slot: 0, opacity: 0.9 * settle, blur: 0.0 })
-        out.push(pblood.contract.OverlayInst { x: x1 - b.w, y: y - b.h - 6.0 * k, w: b.w, h: b.h, kind: 0, slot: slot.to_u32(), opacity: 0.85 * settle, blur: 0.0 })
+        out.push(pblood.contract.OverlayInst { x: x1 - len * settle, y, w: len * settle, h: 3.0 * k, kind: 1, slot: 0, opacity: 0.9 * settle, blur: 0.0, ..INK })
+        out.push(pblood.contract.OverlayInst { x: x1 - b.w, y: y - b.h - 6.0 * k, w: b.w, h: b.h, kind: 0, slot: slot.to_u32(), opacity: 0.85 * settle, blur: 0.0, ..INK })
     }
     if f.shots[shot].reticle {
         let r = std.num.min(0.30 * h, 0.42 * w)
-        out.push(pblood.contract.OverlayInst { x: 0.5 * w - r, y: 0.5 * h - r, w: 2.0 * r, h: 2.0 * r, kind: 2, slot: 0, opacity: 0.45 * settle, blur: 0.0 })
-        out.push(pblood.contract.OverlayInst { x: 0.5 * w - 0.055 * h, y: 0.5 * h - 0.055 * h, w: 0.11 * h, h: 0.11 * h, kind: 3, slot: 0, opacity: 0.6 * settle, blur: 0.0 })
+        out.push(pblood.contract.OverlayInst { x: 0.5 * w - r, y: 0.5 * h - r, w: 2.0 * r, h: 2.0 * r, kind: 2, slot: 0, opacity: 0.45 * settle, blur: 0.0, ..INK })
+        out.push(pblood.contract.OverlayInst { x: 0.5 * w - 0.055 * h, y: 0.5 * h - 0.055 * h, w: 0.11 * h, h: 0.11 * h, kind: 3, slot: 0, opacity: 0.6 * settle, blur: 0.0, ..INK })
     }
 }
 

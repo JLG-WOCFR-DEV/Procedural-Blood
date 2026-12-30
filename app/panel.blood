@@ -113,7 +113,7 @@ fn knobs(s: State, ks: [Knob], mut v: ui.View<Msg>) {
 priv fn block_color(g: pblood.contract.Generator) -> ui.Color {
     match g {
         .Cells => ink(34, 104, 96, 1.0), .Laminar => ink(38, 84, 122, 1.0), .Voronoi => ink(92, 82, 128, 1.0),
-        .Vogel => ink(138, 98, 46, 1.0), .Fern => ink(66, 112, 58, 1.0), .Venation => ink(128, 66, 66, 1.0),
+        .Vogel => ink(138, 98, 46, 1.0), .Fern => ink(66, 112, 58, 1.0), .Venation => ink(128, 66, 66, 1.0), .Gel => ink(150, 84, 44, 1.0),
         .Physarum => ink(140, 118, 40, 1.0),
     }
 }

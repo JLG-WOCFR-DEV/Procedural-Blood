@@ -9,6 +9,8 @@ test "scrub clamps and overrides map to modes and debug views" {
     assert s.frame == 99
     update(mut s, Msg.Mode { m: 4 }, 0)
     assert overrides(s).mode == .Some(pblood.contract.Mode.Dic)
+    update(mut s, Msg.Mode { m: 5 }, 0)
+    assert overrides(s).mode == .Some(pblood.contract.Mode.Fluorescence)
     update(mut s, Msg.Debug { d: 3 }, 0)
     assert overrides(s).debug_view == .DepthCoc
     update(mut s, Msg.DebugNext, 0)

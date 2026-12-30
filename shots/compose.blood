@@ -90,6 +90,7 @@ pub fn blank_frame() -> pblood.contract.FrameU {
         part_count: 0, overlay_count: 0, focus_whip: 0.0, ink: 1.0,
         open_x: 0.0, open_y: 0.0, open_pull: 0.0, trail: 0.0, trail_drift_x: 0.0, trail_drift_y: 0.0, trail_grow: 0.0, trail_spin: 0.0,
         was_x: 0.0, was_y: 0.0, was_zoom: 1.0, was_roll: 0.0,
+        hal_streak: 0.0, pattern: 0, split: 0.0, dye_r: 0.0, dye_g: 0.0, dye_b: 0.0, dye2_r: 0.0, dye2_g: 0.0, dye2_b: 0.0,
     }
 }
 
@@ -242,6 +243,7 @@ fn Film.layer(f: Film, shot: u64, local: u64, before: u64, frame: u64, w: u64, h
     u.scale = f.shots[shot].scale
     u.wobble = f.shots[shot].wobble
     u.flow = f.shots[shot].flow
+    if generator == .Gel { f.shots[shot].gel.write(mut u) }
     let simulated = generator.simulated()
     for tr in f.shots[shot].tracks {
         // a generator override in the viewer can bring a simulated generator onto these tracks
@@ -290,7 +292,7 @@ fn Film.layer(f: Film, shot: u64, local: u64, before: u64, frame: u64, w: u64, h
     u.mode_b = u.mode
     u.lut_a = f.lut_slot(shot)
     u.lut_b = u.lut_a
-    u.ink = if mode == .DarkField { 0.0 } else { 1.0 }
+    u.ink = if mode is .DarkField | .Fluorescence { 0.0 } else { 1.0 }
 
     let cells: Vec<pblood.contract.CellInst> = []
     let segs: Vec<pblood.contract.SegInst> = []
@@ -375,6 +377,7 @@ fn Film.extra(f: Film, shot: u64, i: u64, t: f64, u: pblood.contract.FrameU, a: 
     l.scale = now.scale
     l.wobble = now.wobble
     l.flow = f.shots[shot].layers[i].flow
+    if g == .Gel { f.shots[shot].layers[i].gel.write(mut l) } else { Gel {}.write(mut l) }
     l.focus = u.focus - now.plane
     l.focus_whip = 0.0
     l.hidden = 0

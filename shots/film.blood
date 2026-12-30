@@ -29,6 +29,66 @@ pub struct Title {
     /// Cap size in pixels at 1080p.
     pub size: f32 = 64.0
     pub align: u32 = 1
+    pub face: Face = .Sans
+    /// A lamp of that colour in the scene, that glows and goes out of focus with it, instead of ink on the film.
+    pub light: Option<Ink> = .None
+    /// Of a lamp: made of that many bands that run into place.
+    pub bands: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Face { Sans, Serif, Mono }
+
+pub fn Face.id(f: Face) -> u64 { match f { .Sans => 0, .Serif => 1, .Mono => 2 } }
+pub fn Face.label(f: Face) -> str { match f { .Sans => "sans", .Serif => "serif", .Mono => "mono" } }
+pub fn Face.parse(s: str) -> Option<Face> { if s.is_empty() || s == "sans" { .Some(.Sans) } else if s == "serif" { .Some(.Serif) } else if s == "mono" { .Some(.Mono) } else { .None } }
+
+/// A colour as films write it, `#rrggbb`.
+@derive(Copy, Eq, Show)
+pub struct Ink { pub rgb: u32 }
+
+pub fn Ink.parse(s: str) -> Option<Ink> {
+    if s.len() != 7 || !s.starts_with("#") { return .None }
+    let v: Option<u64> = try std.num.parse_u64_radix(s[1..], 16)
+    if v is .Some(x) { .Some(Ink { rgb: x.to_u32() }) } else { .None }
+}
+
+pub fn Ink.text(i: Ink) -> str {
+    let out = "#"
+    for k in [20u32, 16, 12, 8, 4, 0] { out.push("0123456789abcdef"[((i.rgb >> k) & 15).to_u64()..((i.rgb >> k) & 15).to_u64() + 1]) }
+    out
+}
+
+/// Red, green and blue, in linear light.
+pub fn Ink.linear(i: Ink) -> (f32, f32, f32) {
+    (channel(i.rgb >> 16), channel(i.rgb >> 8), channel(i.rgb))
+}
+
+priv fn channel(v: u32) -> f32 {
+    let e = (v & 255).to_f32() / 255.0
+    if e <= 0.04045 { e / 12.92 } else { ((e + 0.055) / 1.055).pow(2.4) }
+}
+
+/// What a gel shows, and its dyes. `second` runs ahead of the first by `split`; without it the gel has one dye.
+@derive(Copy, Eq, Show)
+pub struct Gel {
+    pub pattern: pblood.contract.Pattern = .Ladder
+    pub dye: Ink = Ink { rgb: 0xff7a2e }
+    pub second: Option<Ink> = .None
+    pub split: f32 = 0.0
+}
+
+pub fn Gel.write(g: Gel, mut u: pblood.contract.FrameU) {
+    let (r, v, b) = g.dye.linear()
+    let (r2, v2, b2) = if g.second is .Some(i) { i.linear() } else { (0.0f32, 0.0f32, 0.0f32) }
+    u.pattern = g.pattern.id()
+    u.split = g.split
+    u.dye_r = r
+    u.dye_g = v
+    u.dye_b = b
+    u.dye2_r = r2
+    u.dye2_g = v2
+    u.dye2_b = b2
 }
 
 /// The trail a generator leaves behind: each frame shows what the one before held, a little fainter
@@ -71,6 +131,7 @@ pub struct Layer {
     pub scale: f32 = 1.0
     pub wobble: f32 = 1.0
     pub flow: f32 = 0.25
+    pub gel: Gel = Gel {}
     pub fields: Vec<pblood.fields.Field> = []
     pub merge: pblood.contract.MergeKind = .Stack
     pub amount: f32 = 1.0
@@ -139,6 +200,8 @@ pub struct Shot {
     pub scale: f32 = 1.0
     pub wobble: f32 = 1.0
     pub flow: f32 = 0.25
+    /// Of the generator `Gel`.
+    pub gel: Gel = Gel {}
     // edit, animation and graphics
     pub transition: Transition = Transition {}
     pub tracks: Vec<Track> = []

@@ -81,7 +81,7 @@ priv fn upload_texts(e: pblood.engine.Engine, film: pblood.shots.Film) -> Vec<pb
         let px = full
         let pad: f32 = 0.0
         loop {
-            if pblood.engine.Native.set_text(e.handle, i, std.bytes.of_str(specs[i].text), px, specs[i].weight.to_u64(), specs[i].tracking, mut bw, mut bh) == 0 {
+            if pblood.engine.Native.set_text(e.handle, i, std.bytes.of_str(specs[i].text), px, specs[i].weight.to_u64(), specs[i].face.id(), specs[i].tracking, mut bw, mut bh) == 0 {
                 fail pblood.engine.EngineError { msg: "cannot rasterise title '${specs[i].text}'" }
             }
             pad = (px * 0.5).ceil()

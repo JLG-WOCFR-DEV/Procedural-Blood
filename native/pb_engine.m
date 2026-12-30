@@ -78,7 +78,8 @@ enum {
     PB_GEN_FERN = 4,
     PB_GEN_VENATION = 5,
     PB_GEN_PHYSARUM = 6,
-    PB_GEN_COUNT = 7,
+    PB_GEN_GEL = 7,
+    PB_GEN_COUNT = 8,
     PB_AGENTS = 1 << 18,
     PB_PHYS_HZ = 120, // simulation steps per second of film, whatever its frame rate
     PB_DISPLAY_RING = 3,
@@ -297,6 +298,7 @@ static bool build_pipelines(id<MTLDevice> dev, const uint8_t *header, size_t hea
     if (!(tmp.sim_laminar_step = make_pipe(dev, lib, @"sim_laminar_step", err))) return false;
     if (!(tmp.sim_venation_step = make_pipe(dev, lib, @"sim_venation_step", err))) return false;
     if (!(tmp.gen[PB_GEN_PHYSARUM] = make_pipe(dev, lib, @"gen_physarum", err))) return false;
+    if (!(tmp.gen[PB_GEN_GEL] = make_pipe(dev, lib, @"gen_gel", err))) return false;
     if (!(tmp.phys_init = make_pipe(dev, lib, @"phys_init", err))) return false;
     if (!(tmp.phys_clear = make_pipe(dev, lib, @"phys_clear", err))) return false;
     if (!(tmp.phys_move = make_pipe(dev, lib, @"phys_move", err))) return false;
@@ -853,7 +855,7 @@ uint64_t pb_engine_set_blue_noise(uint64_t h, const float *v, size_t count, uint
 // Rasterises one line of text to a mipmapped coverage texture (the mips serve the title's rack
 // focus). `tracking` is in em. Returns the padded pixel size through `w_out` / `h_out`.
 uint64_t pb_engine_set_text(uint64_t h, uint64_t slot, const uint8_t *utf8, size_t len, float px, uint64_t weight,
-                            float tracking, float *w_out, float *h_out) {
+                            uint64_t face, float tracking, float *w_out, float *h_out) {
     PbEngine *e = engine_of(h);
     if (!e || slot >= PB_MAX_TEXTS || !utf8 || !len || !(px >= 4.0f) || px > 2048.0f) return 0;
     @autoreleasepool {
@@ -862,7 +864,7 @@ uint64_t pb_engine_set_text(uint64_t h, uint64_t slot, const uint8_t *utf8, size
         // CSS-like weight -> CoreText trait in [-1, 1]
         CGFloat trait = weight <= 200 ? -0.6 : weight <= 300 ? -0.4 : weight <= 450 ? 0.0 : weight <= 600 ? 0.3 : 0.4;
         NSDictionary *attrs = @{
-            (id)kCTFontFamilyNameAttribute: @"Helvetica Neue",
+            (id)kCTFontFamilyNameAttribute: face == 1 ? @"Baskerville" : face == 2 ? @"Menlo" : @"Helvetica Neue",
             (id)kCTFontTraitsAttribute: @{ (id)kCTFontWeightTrait: @(trait) },
         };
         CTFontDescriptorRef desc = CTFontDescriptorCreateWithAttributes((CFDictionaryRef)attrs);
@@ -1086,6 +1088,16 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> __strong
     m->frame = target;
     m->valid = true;
     return e->sim_a[slot];
+}
+
+// Film graphics at buffer 1, and their texts from texture `first` on: each element's texture sits at its
+// own index, the shader never sees film slots.
+static void bind_overlays(PbEngine *e, id<MTLComputeCommandEncoder> enc, const PbFrame *f, NSUInteger first) {
+    static const OverlayInst none = {0};
+    [enc setBytes:f->overlay_n ? f->overlays : &none length:(f->overlay_n ? f->overlay_n : 1) * sizeof(OverlayInst) atIndex:1];
+    for (size_t i = 0; i < f->overlay_n; i++) {
+        if (f->overlays[i].kind == 0u && f->overlays[i].slot < PB_MAX_TEXTS) [enc setTexture:e->text[f->overlays[i].slot] atIndex:first + i];
+    }
 }
 
 // Encodes one shot's generator into the G-buffer `g`.
@@ -1378,6 +1390,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
         [enc setTexture:e->dof_far atIndex:2];
         [enc setTexture:velocity atIndex:3];
         [enc setTexture:e->dofc atIndex:4];
+        bind_overlays(e, enc, f, 5);
         dispatch2d(enc, e->p.dof_comp, W, H);
         [enc endEncoding];
     }
@@ -1441,13 +1454,7 @@ static id<MTLCommandBuffer> encode_frame(PbEngine *e, const PbFrame *f, int blit
         if (e->output == PB_OUT_DISPLAY) [enc setTexture:e->disp[e->ring] atIndex:9];
         else [enc setTexture:e->exportt atIndex:10];
         [enc setTexture:e->lut[u.lut_b] atIndex:11];
-        OverlayInst no_overlay = {0};
-        if (f->overlay_n) [enc setBytes:f->overlays length:f->overlay_n * sizeof(OverlayInst) atIndex:1];
-        else [enc setBytes:&no_overlay length:sizeof no_overlay atIndex:1];
-        for (size_t i = 0; i < f->overlay_n; i++) {
-            // each element's texture sits at its own index: the shader never sees film slots
-            if (f->overlays[i].kind == 0u && f->overlays[i].slot < PB_MAX_TEXTS) [enc setTexture:e->text[f->overlays[i].slot] atIndex:12 + i];
-        }
+        bind_overlays(e, enc, f, 12);
         dispatch2d(enc, finish, W, H);
         [enc endEncoding];
     }

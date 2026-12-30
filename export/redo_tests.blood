@@ -143,3 +143,19 @@ test "an export that stopped among its moves loses none of them, and damaged fil
         assert plan(f, boxes(f), Ground { engine: "two", ..ground.clone() }, g).steps[3].fate == Fate.Drawn { why: [.Engine] }
     }
 }
+
+test "a title made of light is in the EXR, unlike one printed on the film" {
+    let f = piece(["a"], .Cut)
+    f.shots[0].titles = [pblood.shots.Title { text: "T", at: 0.1, hold: 0.8 }]
+    let (ground, _) = exr(0)
+    let key = key_at(f, ground)
+    f.shots[0].titles[0].x = 0.3
+    assert key_at(f, ground) == key
+    f.shots[0].titles[0].light = .Some(pblood.shots.Ink { rgb: 0xff9040 })
+    let lit = key_at(f, ground)
+    assert lit != key
+    f.shots[0].titles[0].x = 0.4
+    assert key_at(f, ground) != lit
+}
+
+priv fn key_at(f: pblood.shots.Film, ground: Ground) -> str { key_of(f, boxes(f), ground, 14).key }

@@ -220,6 +220,7 @@ priv fn write_setting(mut s: State, i: u64, key: str, json: Option<str>, by: Opt
     g.nodes[i].put(key, json)
     let slow = costly(s.board.net, i, key) || key == "generator" || key is "caption" | "lut" | "source"
     if key == "generator" {
+        for k in GEL_KEYS { if idle(g.nodes[i], k) { g.nodes[i].put(k, .None) } }
         let id = g.nodes[i].id.clone()
         g.fit_memory(id, s.board.net.nodes[i].simulated()) catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
     }

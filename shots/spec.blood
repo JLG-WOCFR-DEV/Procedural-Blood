@@ -66,6 +66,12 @@ pub struct TitleSpec {
     pub y: f32 = 0.5
     pub size: f32 = 64.0
     pub align: str = "center"
+    /// sans, serif or mono.
+    @std.Json(omit_empty) pub face: str = ""
+    /// `#rrggbb`: the title is a lamp of that colour in the scene, not ink on the film.
+    @std.Json(omit_empty) pub light: str = ""
+    /// Of a lamp: made of that many bands that run into place.
+    @std.Json(omit_empty) pub bands: Option<u32> = .None
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -88,6 +94,12 @@ pub struct LayerSpec {
     pub scale: f32 = 1.0
     pub wobble: f32 = 1.0
     pub flow: f32 = 0.25
+    /// Of the generator `gel`: ladder, smear, front, blot, speckle or sequence; its two dyes as #rrggbb, and
+    /// how far the second one ran ahead (-1 to 1).
+    @std.Json(omit_empty) pub pattern: str = ""
+    @std.Json(omit_empty) pub dye: str = ""
+    @std.Json(omit_empty) pub second: str = ""
+    @std.Json(omit_empty) pub split: Option<f32> = .None
     pub fields: Vec<FieldSpec> = []
     pub merge: str = "stack"
     pub amount: f32 = 1.0
@@ -134,6 +146,12 @@ pub struct ShotSpec {
     pub scale: f32 = 1.0
     pub wobble: f32 = 1.0
     pub flow: f32 = 0.25
+    /// Of the generator `gel`: ladder, smear, front, blot, speckle or sequence; its two dyes as #rrggbb, and
+    /// how far the second one ran ahead (-1 to 1).
+    @std.Json(omit_empty) pub pattern: str = ""
+    @std.Json(omit_empty) pub dye: str = ""
+    @std.Json(omit_empty) pub second: str = ""
+    @std.Json(omit_empty) pub split: Option<f32> = .None
     pub transition: TransitionSpec = TransitionSpec {}
     pub tracks: Vec<TrackSpec> = []
     pub audio: Vec<AudioSpec> = []
@@ -316,6 +334,30 @@ priv fn trail_spec(x: Option<Trail>) -> Option<TrailSpec> {
     if x is .Some(t) { .Some(TrailSpec { seconds: t.seconds, amount: t.amount, drift_x: t.drift_x, drift_y: t.drift_y, grow: t.grow, spin: t.spin, of: if t.of is .Some(k) { generator_word(k) } else { "" } }) } else { .None }
 }
 
+priv fn parse_gel(g: pblood.contract.Generator, pattern: str, dye: str, second: str, split: Option<f32>, i: u64) -> Gel fails { SpecError } {
+    if g != .Gel {
+        if !pattern.is_empty() || !dye.is_empty() || !second.is_empty() || split is .Some(_) { fail SpecError { msg: "shot $i: pattern, dye, second and split are settings of a gel, not of ${g.label()}" } }
+        return Gel {}
+    }
+    let out = Gel {}
+    if !pattern.is_empty() { out.pattern = pblood.contract.Pattern.parse(pattern) ?? fail SpecError { msg: "shot $i: unknown gel pattern '$pattern' (ladder|smear|front|blot|speckle|sequence)" } }
+    if !dye.is_empty() { out.dye = Ink.parse(dye) ?? fail SpecError { msg: "shot $i: dye '$dye' is not a colour like #ff7a2e" } }
+    if !second.is_empty() { out.second = .Some(Ink.parse(second) ?? fail SpecError { msg: "shot $i: second dye '$second' is not a colour like #2f7dff" }) }
+    if split is .Some(x) {
+        if !(x >= -1.0 && x <= 1.0) { fail SpecError { msg: "shot $i: split must be in -1..1" } }
+        out.split = x
+    }
+    out
+}
+
+/// The settings of `g` as a film writes them: pattern, dye, second, split. Those at their default are left out.
+priv fn gel_words(kind: pblood.contract.Generator, g: Gel) -> (str, str, str, Option<f32>) {
+    if kind != .Gel { return ("", "", "", .None) }
+    let none = Gel {}
+    (if g.pattern == none.pattern { "" } else { g.pattern.label() }, if g.dye == none.dye { "" } else { g.dye.text() },
+     if g.second is .Some(x) { x.text() } else { "" }, if g.split == 0.0 { .None } else { .Some(g.split) })
+}
+
 priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     if !(ss.seconds > 0.0) { fail SpecError { msg: "shot $i: seconds must be > 0" } }
     if !(ss.start >= 0.0 && ss.start <= MAX_START) { fail SpecError { msg: "shot $i: start must be in 0..$MAX_START seconds" } }
@@ -373,7 +415,7 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
             if !moved.is_empty() { fail SpecError { msg: "shot $i: '$moved' is driven in a layer of ${g.label()} that leaves none: give it a trail, or remove what drives it" } }
         }
         layers.push(Layer {
-            generator: g, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, fields: parse_fields(l.fields, i)?,
+            generator: g, seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow, gel: parse_gel(g, l.pattern, l.dye, l.second, l.split, i)?, fields: parse_fields(l.fields, i)?,
             merge: pblood.contract.MergeKind.parse(l.merge) ?? fail SpecError { msg: "shot $i: unknown merge '${l.merge}' (stack|depth|noise)" },
             amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves, audio: hears, trail: parse_trail(l.trail, gens, layers.len() + 1, i)?,
         })
@@ -393,14 +435,18 @@ priv fn parse_shot(ss: ShotSpec, i: u64) -> Shot fails { SpecError } {
     for t in ss.titles {
         let align: u32 = if t.align == "left" { 0 } else if t.align == "center" { 1 } else if t.align == "right" { 2 } else { fail SpecError { msg: "shot $i: unknown title align '${t.align}'" } }
         if !(t.size >= 8.0 && t.size <= 400.0) { fail SpecError { msg: "shot $i: title '${t.text}' has size ${t.size}: it is in pixels of a 1080-line picture, 8 to 400" } }
-        titles.push(Title { text: t.text.clone(), at: t.at, hold: t.hold, x: t.x, y: t.y, size: t.size, align })
+        let light: Option<Ink> = .None
+        if !t.light.is_empty() { light = .Some(Ink.parse(t.light) ?? fail SpecError { msg: "shot $i: title light '${t.light}' is not a colour like #ff9040" }) }
+        if (t.bands ?? 0) > 0 && light is .None { fail SpecError { msg: "shot $i: the bands of title '${t.text}' are made of light: give it a light, like #ff9040" } }
+        if (t.bands ?? 0) > 40 { fail SpecError { msg: "shot $i: a title has 40 bands at most" } }
+        titles.push(Title { text: t.text.clone(), at: t.at, hold: t.hold, x: t.x, y: t.y, size: t.size, align, face: Face.parse(t.face) ?? fail SpecError { msg: "shot $i: unknown title face '${t.face}' (sans|serif|mono)" }, light, bands: t.bands ?? 0 })
     }
     Shot {
         generator: gen, mode, seconds: ss.seconds, seed: ss.seed, start: ss.start, continues: ss.continues,
         focus_from: ss.focus_from, focus_to: ss.focus_to, rack_at: ss.rack_at, rack_for: ss.rack_for, rack_ease: parse_ease(ss.rack_ease)?,
         zoom_from: ss.zoom_from, zoom_to: ss.zoom_to, pan_x: ss.pan_x, pan_y: ss.pan_y, roll: ss.roll,
         tall: Reframe { zoom: ss.tall_zoom, x: ss.tall_x, y: ss.tall_y }, square: Reframe { zoom: ss.square_zoom, x: ss.square_x, y: ss.square_y },
-        density: ss.density, scale: ss.scale, wobble: ss.wobble, flow: ss.flow,
+        density: ss.density, scale: ss.scale, wobble: ss.wobble, flow: ss.flow, gel: parse_gel(gen, ss.pattern, ss.dye, ss.second, ss.split, i)?,
         transition: Transition { kind, seconds: ss.transition.seconds, ease: parse_ease(ss.transition.ease)?, soft: ss.transition.soft, open_x: ss.transition.open_x, open_y: ss.transition.open_y, open_pull: ss.transition.open_pull },
         tracks, audio: mods, fields, layers, speed, lut: ss.lut.clone(), titles, caption: ss.caption.clone(), caption_at: ss.caption_at, caption_hold: ss.caption_hold, caption_fade: ss.caption_fade,
         scale_bar: ss.scale_bar, reticle: ss.reticle, trail,
@@ -435,7 +481,9 @@ pub fn encode_film(f: Film) -> str {
             for tr in l.tracks { moves.push(TrackSpec { param: tr.param.label(), keys: key_specs(tr.keys) }) }
             let hears: Vec<AudioSpec> = []
             for m in l.audio { hears.push(AudioSpec { param: m.param.label(), band: m.band.label(), amount: m.amount }) }
+            let (pattern, dye, second, split) = gel_words(l.generator, l.gel)
             layers.push(LayerSpec {
+                pattern, dye, second, split,
                 generator: l.generator.label(), seed: l.seed, density: l.density, scale: l.scale, wobble: l.wobble, flow: l.flow,
                 fields: field_specs(l.fields), merge: l.merge.label(), amount: l.amount, soft: l.soft, plane: l.plane, stain: l.stain, relief: l.relief, glow: l.glow, open_x: l.open_x, open_y: l.open_y, open_pull: l.open_pull, tracks: moves, audio: hears, trail: trail_spec(l.trail),
             })
@@ -444,9 +492,11 @@ pub fn encode_film(f: Film) -> str {
         for k in s.speed { speed.push(SpeedSpec { at: k.at, rate: k.rate }) }
         let titles: Vec<TitleSpec> = []
         for t in s.titles {
-            titles.push(TitleSpec { text: t.text.clone(), at: t.at, hold: t.hold, x: t.x, y: t.y, size: t.size, align: match t.align { 0 => "left", 2 => "right", _ => "center" } })
+            titles.push(TitleSpec { text: t.text.clone(), at: t.at, hold: t.hold, x: t.x, y: t.y, size: t.size, align: match t.align { 0 => "left", 2 => "right", _ => "center" }, face: if t.face == .Sans { "" } else { t.face.label() }, light: if t.light is .Some(x) { x.text() } else { "" }, bands: if t.bands == 0 { .None } else { .Some(t.bands) } })
         }
+        let (pattern, dye, second, split) = gel_words(s.generator, s.gel)
         shots.push(ShotSpec {
+            pattern, dye, second, split,
             generator: s.generator.label(), mode: s.mode.label(), seconds: s.seconds, seed: s.seed, start: s.start, continues: s.continues,
             focus_from: s.focus_from, focus_to: s.focus_to, rack_at: s.rack_at, rack_for: s.rack_for, rack_ease: ease_label(s.rack_ease),
             zoom_from: s.zoom_from, zoom_to: s.zoom_to, pan_x: s.pan_x, pan_y: s.pan_y, roll: s.roll,

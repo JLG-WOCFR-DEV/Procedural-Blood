@@ -43,7 +43,7 @@ pub struct Ground {
     pub width: u64 = 1920
     pub height: u64 = 1080
     /// EXR: the frame is taken before the film curve, so the grade, the texts and the grain do not
-    /// reach it.
+    /// reach it; the titles that are lamps do.
     pub linear: bool = false
     /// Precision and build of the engine.
     pub engine: str = ""
@@ -82,11 +82,11 @@ priv fn sort_out(mut u: pblood.contract.FrameU, main: bool, linear: bool, mut pa
     let o = pblood.shots.blank_frame()
     o.focus = u.focus; o.aperture = u.aperture; o.bokeh = u.bokeh; o.max_coc = u.max_coc; o.focus_whip = u.focus_whip; o.mode = u.mode
     o.phase_gain = u.phase_gain; o.halo_radius = u.halo_radius; o.dark_gain = u.dark_gain; o.absorb = u.absorb; o.dic_angle = u.dic_angle
-    o.hal_threshold = u.hal_threshold; o.hal_gain = u.hal_gain; o.hal_radius = u.hal_radius; o.hal_warmth = u.hal_warmth
+    o.hal_threshold = u.hal_threshold; o.hal_gain = u.hal_gain; o.hal_radius = u.hal_radius; o.hal_warmth = u.hal_warmth; o.hal_streak = u.hal_streak
     o.exposure = u.exposure; o.chrom_ab = u.chrom_ab; o.motion_blur = u.motion_blur
     u.focus = zero.focus; u.aperture = zero.aperture; u.bokeh = zero.bokeh; u.max_coc = zero.max_coc; u.focus_whip = zero.focus_whip; u.mode = zero.mode
     u.phase_gain = zero.phase_gain; u.halo_radius = zero.halo_radius; u.dark_gain = zero.dark_gain; u.absorb = zero.absorb; u.dic_angle = zero.dic_angle
-    u.hal_threshold = zero.hal_threshold; u.hal_gain = zero.hal_gain; u.hal_radius = zero.hal_radius; u.hal_warmth = zero.hal_warmth
+    u.hal_threshold = zero.hal_threshold; u.hal_gain = zero.hal_gain; u.hal_radius = zero.hal_radius; u.hal_warmth = zero.hal_warmth; u.hal_streak = zero.hal_streak
     u.exposure = zero.exposure; u.chrom_ab = zero.chrom_ab; u.motion_blur = zero.motion_blur
     put(mut parts, .Optics, o)
     // the slots of the LUTs are not theirs to keep: `key_of` puts what is in them
@@ -142,16 +142,17 @@ pub fn key_of(film: pblood.shots.Film, a: pblood.shots.Assets, ground: Ground, f
         whole_trail.since = 0
         put(mut parts, .Trail, whole_trail)
     }
-    if !ground.linear {
-        for i in [lut_a, lut_b] { if i < ground.luts.len() { put(mut parts, .Grade, ground.luts[i]) } }
-        let texts = film.texts(ground.width.to_f32(), ground.height.to_f32())
-        for o in x.overlays {
+    if !ground.linear { for i in [lut_a, lut_b] { if i < ground.luts.len() { put(mut parts, .Grade, ground.luts[i]) } } }
+    let texts = film.texts(ground.width.to_f32(), ground.height.to_f32())
+    for o in x.overlays {
+        // a title that is a lamp shines in the scene, before the linear picture is taken
+        if !ground.linear || o.r + o.g + o.b > 0.0 {
             let bare = o
             bare.slot = 0
             put(mut parts, .Texts, bare)
             if o.kind == 0 {
                 let t = texts[o.slot.to_u64()]
-                put(mut parts, .Texts, "${t.text}|${t.size}|${t.weight}|${t.tracking}")
+                put(mut parts, .Texts, "${t.text}|${t.size}|${t.weight}|${t.tracking}|${t.face.id()}")
             }
         }
     }

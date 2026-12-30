@@ -10,7 +10,7 @@ pub extern service Native {
     fn destroy(h: u64) = "pb_engine_destroy"
     fn set_lut(h: u64, slot: u64, rgb: [f32], n: u64) -> u64 = "pb_engine_set_lut"
     fn set_blue_noise(h: u64, v: [f32], n: u64) -> u64 = "pb_engine_set_blue_noise"
-    fn set_text(h: u64, slot: u64, utf8: [u8], px: f32, weight: u64, tracking: f32, mut w_out: f32, mut h_out: f32) -> u64 = "pb_engine_set_text"
+    fn set_text(h: u64, slot: u64, utf8: [u8], px: f32, weight: u64, face: u64, tracking: f32, mut w_out: f32, mut h_out: f32) -> u64 = "pb_engine_set_text"
     fn render(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], trails: [pblood.contract.TrailU]) -> u64 = "pb_engine_render"
     fn trail_width(h: u64) -> u64 = "pb_engine_trail_width"
     fn trail_height(h: u64) -> u64 = "pb_engine_trail_height"

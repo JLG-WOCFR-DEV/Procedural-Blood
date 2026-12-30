@@ -19,6 +19,7 @@ pub struct Look {
     pub hal_gain: f32 = 0.55
     pub hal_radius: f32 = 28.0
     pub hal_warmth: f32 = 0.65
+    pub hal_streak: f32 = 0.0
     // optics v2: subtle lateral chromatic aberration & vector shutter motion blur
     pub chrom_ab: f32 = 0.75
     pub motion_blur: f32 = 0.5
@@ -38,6 +39,8 @@ pub fn Look.for_mode(m: pblood.contract.Mode) -> Look {
         .PhaseContrast => Look { mode: m },
         .DarkField => Look { mode: m, exposure: 0.25, hal_threshold: 0.52, hal_gain: 0.78, contrast: 1.12, chrom_ab: 1.0 },
         .Dic => Look { mode: m, phase_gain: 2.0, exposure: 0.05, hal_gain: 0.42, contrast: 1.12, chrom_ab: 0.65 },
+        // the dyes have their own colours: the stock leaves them
+        .Fluorescence => Look { mode: m, dark_gain: 1.35, hal_threshold: 0.5, hal_gain: 0.6, hal_radius: 32.0, hal_warmth: 0.35, hal_streak: 0.8, contrast: 1.1, chrom_ab: 1.8, vignette: 0.55, lut_mix: 0.0 },
     }
 }
 
@@ -55,6 +58,7 @@ pub fn Look.write(l: Look, mut u: pblood.contract.FrameU) {
     u.hal_gain = l.hal_gain
     u.hal_radius = l.hal_radius
     u.hal_warmth = l.hal_warmth
+    u.hal_streak = l.hal_streak
     u.chrom_ab = l.chrom_ab
     u.motion_blur = l.motion_blur
     u.exposure = l.exposure

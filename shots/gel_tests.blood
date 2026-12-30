@@ -1,0 +1,41 @@
+namespace pblood.shots
+
+priv fn refusal(json: str) -> str {
+    let msg = "accepted"
+    let _ = decode_film(json) catch { SpecError { msg: m } => { msg = m; specimen_01() } }
+    msg
+}
+
+test "a gel and a title made of light survive the trip through JSON" {
+    let f = decode_film("{ \"shots\": [{ \"generator\": \"gel\", \"mode\": \"fluorescence\", \"pattern\": \"smear\", \"dye\": \"#ff2f16\", \"second\": \"#2A86ff\", \"split\": -0.5, \"titles\": [{ \"text\": \"RUN\", \"face\": \"serif\", \"light\": \"#ff9040\", \"bands\": 12 }], \"layers\": [{ \"generator\": \"gel\", \"pattern\": \"blot\" }] }] }")?
+    let g = decode_film(encode_film(f))?
+    for s in [f.shots[0].clone(), g.shots[0].clone()] {
+        assert s.mode == .Fluorescence && s.generator == .Gel
+        assert s.gel == Gel { pattern: .Smear, dye: Ink { rgb: 0xff2f16 }, second: .Some(Ink { rgb: 0x2a86ff }), split: -0.5 }
+        assert s.titles[0].face == .Serif && s.titles[0].light == .Some(Ink { rgb: 0xff9040 }) && s.titles[0].bands == 12
+        assert s.layers[0].gel == Gel { pattern: .Blot }
+    }
+}
+
+test "films without a gel are written as before" {
+    let txt = encode_film(specimen_01())
+    for k in ["pattern", "dye", "second\"", "split", "face", "\"light\"", "bands"] { assert !txt.contains(k) }
+}
+
+test "what a gel or a lamp cannot be is refused by name" {
+    assert refusal("{ \"shots\": [{ \"generator\": \"cells\", \"dye\": \"#ff0000\" }] }").contains("not of cells")
+    assert refusal("{ \"shots\": [{ \"generator\": \"gel\", \"dye\": \"red\" }] }").contains("dye 'red'")
+    assert refusal("{ \"shots\": [{ \"generator\": \"gel\", \"second\": \"#12345g\" }] }").contains("#12345g")
+    assert refusal("{ \"shots\": [{ \"generator\": \"gel\", \"pattern\": \"stripes\" }] }").contains("'stripes'")
+    assert refusal("{ \"shots\": [{ \"generator\": \"gel\", \"split\": 2 }] }").contains("-1..1")
+    assert refusal("{ \"shots\": [{ \"titles\": [{ \"text\": \"RUN\", \"bands\": 8 }] }] }").contains("give it a light")
+    assert refusal("{ \"shots\": [{ \"titles\": [{ \"text\": \"RUN\", \"face\": \"gothic\" }] }] }").contains("'gothic'")
+}
+
+test "colours are read as sRGB and written back as they were" {
+    assert Ink.parse("#0a1Bfe") == .Some(Ink { rgb: 0x0a1bfe })
+    assert Ink { rgb: 0x0a1bfe }.text() == "#0a1bfe"
+    assert Ink.parse("0a1bfe") is .None && Ink.parse("#fff") is .None
+    let (r, g, b) = Ink { rgb: 0xff8000 }.linear()
+    assert r == 1.0 && b == 0.0 && (g - 0.2159).abs() < 0.001
+}

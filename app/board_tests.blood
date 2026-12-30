@@ -128,7 +128,39 @@ test "choices go round, and a generator finds the memory it needs" {
     assert s.film.shots[0].generator == .Laminar && s.board.net.find("s0.gen.memory") is .Some(_) && s.board.pick == "s0.gen"
     update(mut s, Msg.Choose { key: 0, d: -1 }, 0)
     update(mut s, Msg.Choose { key: 0, d: -1 }, 0)
+    assert s.film.shots[0].generator == .Gel
+    update(mut s, Msg.Choose { key: 0, d: -1 }, 0)
     assert s.film.shots[0].generator == .Physarum
+}
+
+priv fn key_of(name: str) -> u32 {
+    let all = pblood.graph.Kind.Generator.params()
+    for k in 0..all.len() { if all[k] == name { return k.to_u32() } }
+    999
+}
+
+test "the settings of a gel come and go with it" {
+    let s = opened()?
+    press(mut s, middle(s, "s0.gen"))
+    let before = shown_knobs(s).len()
+    update(mut s, Msg.Choose { key: 0, d: -1 }, 0)
+    assert s.film.shots[0].generator == .Gel && shown_knobs(s).len() == before + 1
+    update(mut s, Msg.Choose { key: key_of("pattern"), d: 1 }, 0)
+    assert s.film.shots[0].gel.pattern == .Smear
+    // a colour half typed leaves the film as it was
+    let dye = s.film.shots[0].gel.dye
+    update(mut s, Msg.Words { key: key_of("dye"), text: "#12" }, 0)
+    assert s.film.shots[0].gel.dye == dye
+    update(mut s, Msg.Words { key: key_of("dye"), text: "#123456" }, 0)
+    assert s.film.shots[0].gel.dye.text() == "#123456" && !s.board.draft
+    update(mut s, Msg.Choose { key: 0, d: 1 }, 0)
+    assert s.film.shots[0].generator == .Cells && !s.doc.text.contains("pattern") && !s.doc.text.contains("dye") && !s.board.draft
+    // and with the button of the shot tab
+    for _ in 0..7 { update(mut s, Msg.NextGen, 0) }
+    assert s.film.shots[0].generator == .Gel
+    update(mut s, Msg.Words { key: key_of("dye"), text: "#123456" }, 0)
+    update(mut s, Msg.NextGen, 0)
+    assert s.film.shots[0].generator == .Cells
 }
 
 test "the buttons add pieces and select them" {

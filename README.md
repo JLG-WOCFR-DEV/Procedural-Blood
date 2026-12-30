@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 214 tests
+blood test                                   # 236 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -93,6 +93,38 @@ Everything in a shot is optional except what you want to change; unknown keys ar
 
 `density`, `scale` and `wobble` cannot be animated on the simulated generators (`laminar`, `venation`, `physarum`): they define the simulation.
 Simulations run on a fixed 1080-line grid, so a 720p draft and a 4K master show the same shapes.
+
+### Gels, and titles made of light
+
+`films/migration_01.json` is a title sequence made of electrophoresis gels, filmed as if a sheet of film had been laid on them:
+
+![migration_01: ladders, flames, fronts, spots and grains, and a title made of bands](docs/migration.jpg)
+
+```sh
+./build/pblood render --film films/migration_01.json --size 1920x804 --format h264 --out out/migration_01.mp4
+```
+
+```json
+{ "generator": "gel", "mode": "fluorescence", "seconds": 4, "seed": 4,
+  "pattern": "smear", "dye": "#ff2f16", "second": "#2a86ff", "split": 1.0,
+  "tracks": [{ "param": "pan_x", "keys": [{ "t": 0, "v": -1.05 }, { "t": 4, "v": -0.25, "ease": "linear" }] },
+             { "param": "hal_streak", "keys": [{ "t": 0, "v": 2.4 }] }],
+  "titles": [{ "text": "MIGRATION", "at": 1, "light": "#ff7a1c", "bands": 14 },
+             { "text": "agarose", "face": "serif", "size": 36, "y": 0.8 }] }
+```
+
+| Key | Values |
+|---|---|
+| `pattern` | `ladder` (rungs), `smear` (flames on both sides of a line), `front` (two burning edges that mirror each other), `blot` (overloaded spots), `speckle` (silver grains), `sequence` (short dashes on many strips, made to be panned fast) |
+| `dye`, `second`, `split` | the two dyes, and how far the second ran ahead of the first, -1 to 1; without `second`, one dye |
+| `density`, `scale`, `wobble`, `flow` | how much was loaded, the size of the lanes, how uneven they ran, how fast they run |
+| mode `fluorescence` | nothing but the dyes shines, on black; the light of the other generators has fixed colours there |
+| `hal_streak` (a track) | the glow of the film, wider than high: 0 to 6 |
+| `titles[].face` | `sans`, `serif`, `mono` |
+| `titles[].light` | the title is a lamp of that colour in the scene: it glows, goes out of focus with it, and is in the `exr`; without it, it is ink on the film |
+| `titles[].bands` | of a lamp: it is made of that many bands (40 at most) that run into place |
+
+A gel can also be a layer, with its own pattern and dyes, and `fields` hide a part of it: a soft edge makes the line where the samples were laid.
 
 ### A music of its own
 
@@ -336,7 +368,7 @@ weak spot, 19 and 28: from one seed to the next they differ as much as from one 
 
 ### Do the measures agree with the eye?
 
-`pblood triplets` renders 504 variations of the seven generators under the same light and LUT, and writes `out/triplets/index.html`: 200 times,
+`pblood triplets` renders 504 variations of seven generators under the same light and LUT, and writes `out/triplets/index.html`: 200 times,
 "which of these two looks most like the one above?". Open it in a browser, no server needed. Answer with the arrow keys; answers are kept as you go, and one can stop and
 come back in the same browser. Triplets are drawn at random, not by any measure. Twenty come back later with their sides swapped, to see how constant the judge is.
 
@@ -432,7 +464,7 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 | C | copy the loop's bounds for `pblood render` |
 | P | copy the command that exports the loop, or the film without one |
 | B / Y | comparing two variations: show the other / keep this one |
-| 0 / 1 / 2 / 3 / 4 | preview: film / brightfield / phase contrast / dark field / DIC (Nomarski) |
+| 0 / 1 / 2 / 3 / 4 / 5 | preview: film / brightfield / phase contrast / dark field / DIC (Nomarski) / fluorescence |
 | F1..F6 or V | debug view: final / `g0` density / `g1` normal+OPD / `g2` depth+CoC / `g3` velocity / false-color |
 | G | preview another generator |
 | `[` `]` / F | preview another focus / back to the film's |
@@ -478,7 +510,7 @@ clock     t = frame / fps (ns)                         SIM     checkpointed repl
 film      shots, tracks, speed ramps, transitions      GEN     shot A -> G-buffer g0..g3 (HDR)
 layers    more specimens under the same light          BLEND   extra layers folded into their shot,
 fields    falloffs -> size / opacity / reveal   ---->          then shot B merged into A
-sound     FFT per frame, or a score of the edit        OPTICS  bright / phase / dark / DIC, mixed by the mask
+sound     FFT per frame, or a score of the edit        OPTICS  bright / phase / dark / DIC / fluorescence, by the mask
 overlay   titles, captions, scale bar, reticle         DOF     near / far bokeh + motion blur
 gen       hero cells, fern, vein skeletons             HAL     two-octave film halation
 export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, graphics, vignette, grain
@@ -504,7 +536,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `graph/kinds.blood`, `graph/graph.blood` | node kinds, ports and types; the graph and its JSON |
 | `graph/check.blood`, `graph/film.blood`, `graph/edit.blood`, `graph/build.blood`, `graph/names.blood` | validation (`pkg/graph` for the cycles), film to graph and back, rewiring operations, whole pieces added to a shot, names of the nodes |
 | `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit in the film's tempo and key |
-| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `trail_01` (15 s, trails), `wake_01` (21.8 s, several trails, animated, borrowed, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
+| `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `trail_01` (15 s, trails), `wake_01` (21.8 s, several trails, animated, borrowed, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `migration_01` (52 s, a title sequence made of gels, 2.39:1), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify` |
 | `export/redo.blood` | `--resume` and `--plan`: what a frame is drawn from, what an edit leaves to keep |
@@ -523,7 +555,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `app/studio.blood`, `app/replay.blood` | what a knob edits, undo and keyframes; event scripts for tests |
 | `app/nodes.blood`, `app/board.blood`, `app/board_view.blood` | graph editor: placement of the cards and hit tests; wiring, drafts and pieces; drawing |
 | `native/pb_engine.m` | Metal engine (1 CB, `MTLCounterSampleBuffer`, atomic hot-reload, async readback ring) |
-| `shaders/pblood.metal` | 16×16 tiled cells and Voronoi, agent-based Physarum, Optics v2 (Bright/Phase/Dark/DIC, bi-field DoF, `g3` motion blur, 2-oct halation) |
+| `shaders/pblood.metal` | 16×16 tiled cells and Voronoi, agent-based Physarum, electrophoresis gels, Optics v2 (Bright/Phase/Dark/DIC/Fluorescence, bi-field DoF, `g3` motion blur, 2-oct halation, titles made of light) |
 
 ![physarum: 262,144 agents growing a transport network](docs/physarum.jpg)
 

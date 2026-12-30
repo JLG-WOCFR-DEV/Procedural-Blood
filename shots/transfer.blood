@@ -77,6 +77,22 @@ priv fn voronoi_sites(u: pblood.contract.FrameU, mut out: Vec<Site>) {
     }
 }
 
+/// Rungs down the lanes of `gen_gel`, whatever its pattern: near enough for the light to gather there.
+priv fn gel_sites(u: pblood.contract.FrameU, mut out: Vec<Site>) {
+    let m = u.scale
+    let pitch: f32 = if u.pattern == 3 { 0.40 } else { 0.19 }
+    let rung: f32 = if u.pattern == 3 { 0.46 } else { 0.148 }
+    let run = u.t * u.flow * 0.045
+    for j in -5..6i32 {
+        for i in -7..8i32 {
+            let ix = i + (u.cam_x * m / pitch).floor().to_i32()
+            let iy = j + ((u.cam_y * m - run) / rung).floor().to_i32()
+            if h01(ix, 71, u.seed) > 0.42 + 0.7 * u.density { continue }
+            push_site(u, (ix.to_f32() + 0.5) * pitch / m, ((iy.to_f32() + 0.3 + 0.4 * h01(ix, iy, u.seed)) * rung + run) / m, 0.022 / m, mut out)
+        }
+    }
+}
+
 /// Primordia of `gen_vogel`.
 priv fn vogel_sites(u: pblood.contract.FrameU, mut out: Vec<Site>) {
     let k = std.num.clamp((u.t - 0.15) / 2.65, 0.0, 1.0)
@@ -114,6 +130,7 @@ pub fn sites(u: pblood.contract.FrameU, cells: [pblood.contract.CellInst], segs:
         },
         .Voronoi => voronoi_sites(u, mut out),
         .Vogel => vogel_sites(u, mut out),
+        .Gel => gel_sites(u, mut out),
         .Physarum => physarum_sites(u, mut out),
         .Fern => { for s in segs { if s.kind < 1.5 { push_site(u, 0.5 * (s.ax + s.bx), 0.5 * (s.ay + s.by), std.num.max(s.r0, 0.006), mut out) } } },
         .Venation => {
