@@ -1,7 +1,8 @@
 # Procedural-Blood
 
 Native engine for procedural animation and organic launch films, in the style of microscopy and scientific film stock.
-It is written in [Blood](https://github.com/anomalyco/blood) and renders through Metal on Apple Silicon.
+It is written in [Blood](https://github.com/anomalyco/blood) and renders through Metal on Apple Silicon. Its studio is a Mac application whose window
+is drawn by [Rune](https://github.com/anomalyco/rune).
 
 ![launch_01: six generators, five G-buffer transitions, two LUTs](docs/contact_sheet_launch.jpg)
 
@@ -9,11 +10,12 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 236 tests
+blood test                                   # 241 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
-# The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
-./build/pblood --film films/launch_01.json
+# The studio: list of films, live knobs, node graph, timeline, export (needs Rust, for the window)
+studio/build.sh                              # "build/Procedural Blood.app"; the first time takes about ten minutes
+open "build/Procedural Blood.app"            # or: ./build/pblood, and with a film: ./build/pblood --film films/launch_01.json
 
 # The showcase film with its synthesised soundtrack (H.264 + AAC, or ProRes + PCM)
 ./build/pblood render --film films/launch_01.json --format h264 --out out/launch_01.mp4
@@ -409,19 +411,26 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
     `exr`, which is taken before them; and after a moved cut, an `exr` that only changed number is renamed. A `png16` is not: its grain follows the number.
   - Another size, precision or build redraws everything. Each file is read again and compared with its hash before being kept.
 
-### The light studio
+### The studio
 
-`./build/pblood --film films/x.json` opens the film with everything needed to tune it by eye:
+`Procedural Blood.app`, or `./build/pblood`, opens on the films there are. Click one to open it, duplicate it, or press Cmd+N for a new one:
+
+![films](docs/home.jpg)
 
 ![studio](docs/viewer.jpg)
 
-- **Knobs** (`shot`, `look`) drive the shot under the playhead; only those that act on its generator and microscope mode are shown.
+- **Where the films are**: in `films/` of the project the application was built in. Moved elsewhere, it keeps them in `Movies/Procedural Blood`, which
+  it starts with a copy of these.
+- **Shots**: `Add a shot`, the arrows and the bin next to it add, move and remove the shot under the playhead. `Titles` adds, writes and places its titles.
+- **Export** (Cmd+E): H.264, HEVC or ProRes 4444, in HD or 4K, of the film on screen or of what loops. It goes on while you work, with the time
+  left in the status bar. The file only gets its name in `out/` once it is whole: stopping an export leaves the last good one alone.
+- **Knobs** (`Shot`, `Look`) drive the shot under the playhead; only those that act on its generator and microscope mode are shown.
   They edit the film in memory. **Cmd+S writes the file**, touching only the values you turned.
 - **Keyframes**: a look knob is a constant until you press ◇, which sets a key at the playhead. From then on, turning it sets a key.
 - **Shape**: 16:9, 1:1 or 9:16, next to the title, or `W`. The knobs of its own framing (`tall_*`, `square_*`) appear with it, and `P` copies the
   export command for it.
 - **Timeline**: shots, transitions, soundtrack and keyframes. Press or drag to scrub.
-- **Cuts on the beat**: the timeline shows the beats of a `"synth"` film and marks each cut green when it is heard on one. `T` moves every cut to its nearest
+- **Cuts on the beat**: the timeline shows the beats of a `"synth"` film and marks a cut in yellow when it is heard on one. `T` moves every cut to its nearest
   beat, in one undo step, and stays on: a length you turn then goes from beat to beat, the shots after it keep theirs, and another tempo finds the cuts
   again. `T` once more frees them, where they are. Tempo, key and seed are the settings of the `soundtrack` node, in the graph.
 - **Sound**: playing the film plays its soundtrack, kept within 45 ms of the picture's clock. An edit that changes the score is heard at once.
@@ -439,11 +448,11 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
   the film. The file only changes with Cmd+S, and the graph shows the film without the variation. The hidden one has an engine of its own, which keeps
   its trails and simulations up with the film.
 - **Jumps in simulations**: while the film rests, the studio runs its simulations (`laminar`, `venation`, `physarum`) ahead and keeps up to
-  16 of their states, spread over the film, so that a jump replays few steps. The stats tab says "getting ready for jumps" meanwhile.
+  16 of their states, spread over the film, so that a jump replays few steps. The status bar says "getting ready to jump" meanwhile.
   They take 17 MB each (21 for `physarum`), given back when the film has no simulation left. The picture is the same with or without them.
 - **Histogram** of the picture on screen, with the share of pixels in the first and last bins.
 - **Nothing is lost**: every edit can be undone, a file changed by another program is never overwritten without a second Cmd+S, and
-  edits still unsaved when the window closes are kept in `out/unsaved_<name>.json`.
+  leaving a film asks what to do with its unsaved edits. Those one chooses not to save are still kept in `out/unsaved_<name>.json`.
 
 | Key | Action |
 |---|---|
@@ -458,6 +467,8 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 | W | the picture in 16:9, square, then 9:16 |
 | Cmd+Z / Cmd+Shift+Z | undo / redo |
 | Cmd+S | write the film file |
+| Cmd+O / Cmd+N | back to the films / a new film |
+| Cmd+E | export |
 | Home / End | jump to start / end, of the loop when there is one |
 | L | loop over the nearest cut, or no loop any more |
 | I / O | the loop starts / ends at the playhead |
@@ -469,12 +480,11 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 | G | preview another generator |
 | `[` `]` / F | preview another focus / back to the film's |
 | R | reload shader, film JSON, and `.cube` LUT (also automatic when a file is saved) |
-| H | show / hide the panel |
+| H | show / hide the histogram |
 | S | snapshot (16-bit PNG) |
-| Esc | quit |
 
-`--replay PATH` plays a script of pointer, wheel and key events into the studio, and `--headless` runs it without a window: see
-`app/replay.blood`.
+`--replay PATH` plays a script of what is done in the window, one JSON object per line, and `--headless` runs the studio without one: see
+`app/words.blood` and `app/replay.blood`.
 
 ### The graph editor
 
@@ -482,24 +492,23 @@ The `graph` tab (or N) shows [the film's graph](#the-film-as-a-typed-graph), one
 
 ![graph editor](docs/graph.jpg)
 
-- **Wires**: drag from the plug on the right of a card to a socket, or anywhere on a card that takes that type. While a wire is held, the
-  sockets that accept it light up. Drag a socket to lift its wire; drop it in the void to unplug it. Another generator dragged to `feedback.layer`
-  makes the trail of its picture.
+- **Wires**: drag from the plug on the right of a card to a socket that takes that type. Click a wire, then Delete or the button that appears, to
+  unplug it. Another generator dragged to `feedback.layer` makes the trail of its picture.
 - **Pieces**: `layer`, `field`, `trail`, `track`, `audio`, `overlay`, `transition` and `shot` arrive wired to the selected node or to its shot. A new
-  shot goes on from the one before it, with the same specimen and framing. A second row adds nodes you wire yourself.
+  shot goes on from the one before it, with the same specimen and framing. A second list adds nodes you wire yourself.
 - **Settings** of the selected node are in the panel: its name, knobs, choices, texts, and keyframes for a `track`.
 - **Always a film**: a change that makes a valid film is applied at once. A wiring that does not yet is kept as a draft: the editor says
   what is missing and the picture shows the last complete film. Cmd+S never writes a draft.
 
 | Key | Action |
 |---|---|
-| X or Delete | remove the selected node |
+| X or Delete | remove the selected node, or unplug the selected wire |
 | Two-finger scroll, or drag the background | move the view |
-| Cmd+scroll, a mouse wheel, `-` `=` | zoom |
-| Shift+= | back to following the shot under the playhead |
+| Cmd+scroll or pinch | zoom |
+| = | see all of it |
 
 Cards are placed by the editor: their position cannot be changed. Nodes nobody named are numbered again after
-each edit, and an edit rewrites the JSON in its canonical order. `titles` and `speed` are shown but edited in the file.
+each edit, and an edit rewrites the JSON in its canonical order. `speed` is shown but edited in the file.
 
 ## Architecture
 
@@ -548,12 +557,16 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `trial/triplets.blood`, `trial/page.html`, `trial/plates.json` | the 200 triplets: questions, page, report |
 | `export/bench.blood`, `export/stats.blood` | benchmark suite with baselines, p50/p95 |
 | `agent/server.blood`, `agent/edit.blood`, `agent/preview.blood` | `pblood mcp`: film tools for agents, validated JSON edits, strip and motion curve of a preview |
-| `app/viewer.blood`, `app/panel.blood` | `pkg/ui` window and its loop; knobs, timeline strip, histogram |
+| `app/session.blood`, `app/viewer.blood` | a film being worked on, from opening to leaving; what each act does |
+| `app/words.blood`, `app/shown.blood` | what is said between the studio and its window: the acts that come, the parts that go |
+| `app/home.blood`, `app/movie.blood`, `app/titles.blood` | the list of films and their pictures; exports started from the window; titles of a shot |
+| `engine/face.blood`, `native/pb_face.m` | loads the window's library, runs it on the main thread, hands it the pictures |
+| `studio/` | the window, in Rust with Rune: home, panel, timeline, graph, dialogs. It draws what it is told and says what was done; `build.sh` makes the application |
 | `app/looping.blood` | the loop: its bounds, its sound, what each turn starts from |
 | `app/isolate.blood` | a specimen shown alone or hidden while a merge is being set |
 | `app/versus.blood` | two variations compared in motion, each on its engine; the export command |
 | `app/studio.blood`, `app/replay.blood` | what a knob edits, undo and keyframes; event scripts for tests |
-| `app/nodes.blood`, `app/board.blood`, `app/board_view.blood` | graph editor: placement of the cards and hit tests; wiring, drafts and pieces; drawing |
+| `app/nodes.blood`, `app/board.blood` | graph editor: placement of the cards; wiring, drafts and pieces |
 | `native/pb_engine.m` | Metal engine (1 CB, `MTLCounterSampleBuffer`, atomic hot-reload, async readback ring) |
 | `shaders/pblood.metal` | 16×16 tiled cells and Voronoi, agent-based Physarum, electrophoresis gels, Optics v2 (Bright/Phase/Dark/DIC/Fluorescence, bi-field DoF, `g3` motion blur, 2-oct halation, titles made of light) |
 

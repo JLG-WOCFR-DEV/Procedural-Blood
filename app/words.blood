@@ -1,0 +1,158 @@
+/// What the window tells the studio: one JSON object per thing done, `act` naming it. The event
+/// scripts of `--replay` say the same things.
+namespace pblood.app
+
+/// `id` names a dial, a choice or a node, `text` a word or a path; the rest depends on the act.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct Did {
+    act: str
+    id: str = "", text: str = "", port: str = "", to: str = "", onto: str = "", slot: str = ""
+    n: i64 = 0, v: f64 = 0.0
+}
+
+priv fn knob_called(s: State, id: str) -> Option<Knob> {
+    for k in shown_knobs(s) { if k.id() == id { return .Some(k.clone()) } }
+    .None
+}
+
+/// `3.size` as title 3 and its word `size`.
+priv fn title_word(id: str) -> Option<(u32, str)> {
+    let w = id.split(".")
+    if w.len() != 2 { return .None }
+    .Some((std.num.parse_u32(w[0]) ?? return .None, w[1].clone()))
+}
+
+/// The place of a setting among those of the selected node.
+priv fn setting_called(s: State, id: str) -> Option<u32> {
+    let i = s.board.picked() ?? return .None
+    let all = s.board.net.nodes[i].kind.params()
+    for k in 0..all.len() { if all[k] == id { return .Some(k.to_u32()) } }
+    .None
+}
+
+priv fn frames(n: i64) -> u64 { if n < 0 { 0 } else { n.to_u64() } }
+
+priv fn piece_called(name: str) -> Option<Piece> {
+    for p in Piece.all() { if p.label() == name { return .Some(p) } }
+    .None
+}
+
+priv fn kind_called(name: str) -> Option<pblood.graph.Kind> {
+    for k in pblood.graph.Kind.all() { if k.label() == name { return .Some(k) } }
+    .None
+}
+
+/// A word taken from a list, or typed, in the open tab.
+priv fn written_in(s: State, id: str, text: str) -> Option<Msg> {
+    if s.tab == TITLES_TAB {
+        let (i, name) = title_word(id) ?? return .None
+        for k in 0..4 { if TITLE_WORDS[k] == name { return .Some(Msg.TitleWords { i, key: k.to_u32(), text: text.clone() }) } }
+        return .None
+    }
+    if on_board(s) {
+        if id == "name" { return .Some(Msg.Name { text: text.clone() }) }
+        let key = setting_called(s, id) ?? return .None
+        let i = s.board.picked() ?? return .None
+        return .Some(if control(s.board.net, i, id) is .Choice { .. } { Msg.Choose { key, word: text.clone() } } else { Msg.Words { key, text: text.clone() } })
+    }
+    if id == "mode" {
+        for m in pblood.contract.Mode.all() { if m.label() == text { return .Some(Msg.SetMode { m: m.id() }) } }
+        return .None
+    }
+    if id == "generator" { return .Some(Msg.SetGen { word: text.clone() }) }
+    if id == "cut" { return .Some(Msg.SetCut { word: text.clone() }) }
+    if id == "pattern" { return .Some(Msg.SetPattern { word: text.clone() }) }
+    if id is "caption" | "dye" | "second" { return .Some(Msg.SetWords { key: id.clone(), text: text.clone() }) }
+    .None
+}
+
+/// The message in `line`, none when it means nothing to the studio as it is.
+fn understood(s: State, line: str) -> Option<Msg> {
+    let got: Option<Did> = try std.json.decode<Did>(line)
+    let .Some(d) = got else { return .None }
+    let n = d.n
+    match d.act {
+        "play" => .Some(Msg.Play),
+        "mute" => .Some(Msg.Mute),
+        "step" => .Some(Msg.Step { n }),
+        "seek" => .Some(Msg.Seek { f: d.v.to_f32() }),
+        "home" => .Some(Msg.Home),
+        "end" => .Some(Msg.End),
+        "loop_from" => .Some(Msg.LoopFrom),
+        "loop_to" => .Some(Msg.LoopTo),
+        "loop" => .Some(Msg.Loop),
+        "copy_loop" => .Some(Msg.CopyLoop),
+        // `id` the format, `n` 1 for HD and 2 for 4K
+        "export" => .Some(Msg.Export { format: d.id.clone(), times: if n > 1 { 2 } else { 1 } }),
+        "copy_export" => .Some(Msg.CopyExport),
+        "flip" => .Some(Msg.Flip),
+        "show_side" => .Some(Msg.Show { i: frames(n) }),
+        "keep_side" => .Some(Msg.KeepSide),
+        "end_compare" => .Some(Msg.EndCompare),
+        // `v` is how far a press may miss an end by
+        "lane" => .Some(Msg.Lane { f: std.num.min(frames(n), s.total - 1), from: std.num.min(std.num.parse_u64(d.id) ?? 0, s.total - 1), near: d.v.to_u64() }),
+        "lane_off" => .Some(Msg.LaneOff),
+        "preview_mode" => .Some(Msg.Mode { m: frames(std.num.min(n, 5)).to_u32() }),
+        "view" => .Some(Msg.Debug { d: frames(std.num.min(n, 5)).to_u32() }),
+        "next_view" => .Some(Msg.DebugNext),
+        "preview_gen" => .Some(Msg.Gen),
+        "focus" => .Some(Msg.Focus { d: d.v.to_f32() }),
+        "focus_auto" => .Some(Msg.FocusAuto),
+        "magnet" => .Some(Msg.Magnet),
+        "reload" => .Some(Msg.Reload),
+        "snap" => .Some(Msg.Snap),
+        "hud" => .Some(Msg.Hud),
+        "light" => .Some(Msg.Light),
+        "shape" => .Some(Msg.Reshape { i: frames(n) }),
+        "next_shape" => .Some(Msg.NextShape),
+        "tab" => .Some(Msg.Tab { i: frames(std.num.min(n, 4)).to_u32() }),
+        "graph" => .Some(Msg.Graph),
+        "pick" => { let k = knob_called(s, d.id) ?? return .None; .Some(Msg.Pick { target: k.target }) },
+        "turn" => { let k = knob_called(s, d.id) ?? return .None; .Some(Msg.Turn { target: k.target, v: k.range.snap(d.v.to_f32()) }) },
+        "release" => .Some(Msg.Release),
+        "nudge" => .Some(Msg.Nudge { n }),
+        "reset" => .Some(Msg.Reset),
+        "key" => {
+            if d.id.is_empty() { return .Some(Msg.KeyActive) }
+            let k = knob_called(s, d.id) ?? return .None
+            match k.target { .Track { p } => .Some(Msg.ToggleKey { p }), .Setting { .. } => .Some(Msg.NodeKey), _ => .None }
+        },
+        "undo" => .Some(Msg.Undo),
+        "redo" => .Some(Msg.Redo),
+        "save" => .Some(Msg.Save),
+        "write" => written_in(s, d.id, d.text),
+        "add_title" => .Some(Msg.AddTitle),
+        "cut_title" => .Some(Msg.CutTitle { i: frames(n).to_u32() }),
+        "add_shot" => .Some(Msg.AddShot),
+        "cut_shot" => .Some(Msg.CutShot),
+        "move_shot" => .Some(Msg.MoveShot { later: n > 0 }),
+        "open" => .Some(Msg.Go { path: d.text.clone(), anyway: n > 0 }),
+        "node" => .Some(Msg.PickNode { id: d.id.clone() }),
+        "wire" => .Some(Msg.Wire { from: d.id.clone(), to: d.to.clone(), port: d.port.clone() }),
+        "unwire" => .Some(Msg.Unwire { from: d.id.clone(), to: d.to.clone(), port: d.port.clone(), onto: d.onto.clone(), slot: d.slot.clone() }),
+        "make" => .Some(Msg.Make { what: piece_called(d.id) ?? return .None }),
+        "loose" => .Some(Msg.Loose { kind: kind_called(d.id) ?? return .None }),
+        "cut_node" => .Some(Msg.CutOut),
+        "sweep" => .Some(Msg.Sweep),
+        "drop_draft" => .Some(Msg.DropDraft),
+        "alone" => .Some(Msg.Alone),
+        "leave_out" => .Some(Msg.LeaveOut),
+        "show_all" => .Some(Msg.ShowAll),
+        // `n` when the window is already gone
+        "quit" => .Some(if n > 0 { Msg.Leave } else { Msg.Quit }),
+        _ => .None,
+    }
+}
+
+/// What was done in the window, oldest first; waits for the first one at most `wait` ns.
+fn hear(wait: u64) -> Vec<str> needs { pblood.engine.Face } {
+    let out: Vec<str> = []
+    let room: Vec<u8> = Vec.filled(65536, 0)
+    let n = pblood.engine.Face.take(mut room, wait)
+    while n > 0 {
+        let text: Option<str> = try std.text.from_utf8(room[0..n].to_vec())
+        if text is .Some(line) { out.push(line) }
+        n = pblood.engine.Face.take(mut room, 0)
+    }
+    out
+}

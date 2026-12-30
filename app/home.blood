@@ -1,0 +1,145 @@
+/// The list of films the studio opens on: a picture of each, a new one, a copy. The films are the
+/// files of `films/`; the pictures are kept in `out/thumbs/`, drawn again when their film changes.
+namespace pblood.app
+
+const FILMS_DIR: str = "films"
+const THUMBS_DIR: str = "out/thumbs"
+
+@derive(std.Json)
+struct CardShown { path: str, name: str, seconds: f64, fps: u32, shots: u64, gens: Vec<str>, picture: str, when: i64, broken: str }
+
+@derive(std.Json)
+struct HomeShown { kind: str = "home", films: Vec<CardShown>, gens: Vec<str>, note: str, busy: bool }
+
+priv fn stem_of(path: str) -> str {
+    let w = path.split("/")
+    let file = w[w.len() - 1].clone()
+    if file.ends_with(".json") { file[0..file.len() - 5].clone() } else { file }
+}
+
+priv fn thumb_of(path: str) -> str { "$THUMBS_DIR/${stem_of(path)}.png" }
+
+/// The films there are, last changed first. One that cannot be read says why.
+fn films_there() -> Vec<CardShown> needs { std.sys.Fs } {
+    let out: Vec<CardShown> = []
+    let all = std.sys.Fs.list(FILMS_DIR) ?? []
+    for f in all {
+        if f.hidden || !f.name.ends_with(".json") { continue }
+        let path = "$FILMS_DIR/${f.name}"
+        let when = stamp_of(path).mtime_ns
+        let card = CardShown { path: path.clone(), name: stem_of(path), seconds: 0.0, fps: 0, shots: 0, gens: [], picture: "", when, broken: "" }
+        let text: Option<str> = try std.sys.Fs.read_text(path)
+        match try pblood.shots.decode_film(text ?? "") {
+            _ if text is .None => { card.broken = "cannot be read" },
+            .Ok(film) => {
+                card.name = film.name.clone()
+                card.fps = film.fps
+                card.seconds = film.total_frames().to_f64() / film.fps.to_f64()
+                card.shots = film.shots.len()
+                for x in film.shots { let g = x.generator.label(); if !card.gens.contains(g) { card.gens.push(g) } }
+            },
+            .Err(pblood.shots.SpecError { msg }) => { card.broken = msg },
+        }
+        if stamp_of(thumb_of(path)).mtime_ns >= when { card.picture = thumb_of(path) }
+        out.push(card)
+    }
+    out.sort_by({ a, b => b.when.cmp(a.when) })
+    out
+}
+
+/// The shot that stands for a film: its longest one, without a simulation when it can be, for those
+/// take their time to grow.
+priv fn best_shot(f: pblood.shots.Film) -> u64 {
+    let best: u64 = 0
+    let most: f64 = -1.0
+    for i in 0..f.shots.len() {
+        let x = f.shots[i]
+        let score = x.seconds - (if x.generator.simulated() || x.leaves_trail() { 1000.0 } else { 0.0 })
+        if i == 0 || score > most { best = i; most = score }
+    }
+    best
+}
+
+/// Draws the picture of a film; false when it could not.
+priv fn draw_thumb(e: pblood.engine.Engine, path: str) -> bool needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } {
+    let (film, ready, _) = open_film(e, path, "") catch { OpenError { .. } => return false }
+    let i = best_shot(film)
+    let at = ((film.starts()[i] + film.shots[i].seconds * 0.55) * film.fps.to_f64()).to_u64()
+    let rep = pblood.export.Report {}
+    let png = pblood.export.render_png(e, film, ready.assets, std.num.min(at, film.total_frames() - 1), mut rep) catch { _ => { std.sys.Stdio.eprintln("pblood: cannot draw the picture of $path"); return false } }
+    let wrote = try { std.sys.Fs.make_dir_all(THUMBS_DIR)?; std.sys.Fs.write_atomic(thumb_of(path), png)? }
+    wrote.is_ok()
+}
+
+/// `name` as a file name nobody has yet.
+priv fn free_path(name: str) -> str needs { std.sys.Fs } {
+    let stem = plain_word(name)
+    let path = "$FILMS_DIR/$stem.json"
+    let k: u64 = 2
+    while std.sys.Fs.exists(path) ?? false { path = "$FILMS_DIR/${stem}_$k.json"; k += 1 }
+    path
+}
+
+/// A film of one shot of `generator`, to start from.
+fn first_film(name: str, generator: str) -> str {
+    let gel = generator == pblood.contract.Generator.Gel.label()
+    pblood.json.object(["name", "fps", "seed", "score", "shots"], [std.json.encode(name), "24", "7", "{}",
+        "[{\"seconds\":6,\"generator\":${std.json.encode(generator)},\"mode\":\"${if gel { "fluorescence" } else { "darkfield" }}\",\"zoom_from\":1.0,\"zoom_to\":1.15}]"])
+}
+
+priv fn put_film(name: str, text: str) -> str needs { std.sys.Fs } fails { OpenError } {
+    let _ = pblood.shots.decode_film(text) catch { pblood.shots.SpecError { msg } => fail OpenError { msg } }
+    let path = free_path(name)
+    let wrote = try { std.sys.Fs.make_dir_all(FILMS_DIR)?; std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? }
+    if wrote is .Err(std.sys.IoError { kind, .. }) { fail OpenError { msg: "cannot write $path ($kind)" } }
+    path
+}
+
+/// A copy of a film under another name.
+priv fn copy_film(path: str) -> str needs { std.sys.Fs } fails { OpenError } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail OpenError { msg: "cannot read $path" } }
+    let name = "${stem_of(path)}_copy"
+    put_film(name, pblood.agent.merge(text, pblood.json.object(["name"], [std.json.encode(name)])) catch { pblood.agent.Refused { msg } => fail OpenError { msg } })?
+}
+
+/// Shows the films until one is chosen.
+fn home(note: str, mut movies: Movies) -> Leave needs { pblood.engine.Face, pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let say = note.clone()
+    let films = films_there()
+    // a film whose picture cannot be drawn is only tried once
+    let given_up: Vec<str> = []
+    let e: Option<pblood.engine.Engine> = .None
+    let last = ""
+    let looked = std.perf.now_ns()
+    let done: Option<Leave> = .None
+    while done is .None {
+        let next: Option<str> = .None
+        for f in films { if f.picture.is_empty() && f.broken.is_empty() && !given_up.contains(f.path) { next = .Some(f.path.clone()); break } }
+        let json = std.json.encode(HomeShown { films: films.clone(), gens: generator_words(), note: say.clone(), busy: next is .Some(_) })
+        if json != last { pblood.engine.Face.show(std.bytes.of_str(json)); last = json }
+        watch_movies(mut movies, std.perf.now_ns())
+        for line in hear(if next is .Some(_) { 1_000_000 } else { 500_000_000 }) {
+            if movie_heard(mut movies, line) { continue }
+            let got: Option<Did> = try std.json.decode<Did>(line)
+            let .Some(d) = got else { continue }
+            let made: Option<str> = .None
+            if d.act == "quit" { done = .Some(.Quit); break }
+            else if d.act == "open" { done = .Some(.Go { path: d.text.clone() }); break }
+            else if d.act == "new" { let p = put_film(d.text, first_film(if d.text.trim().is_empty() { "film" } else { d.text.trim().clone() }, d.id)) catch { OpenError { msg } => { say = msg; continue } }; made = .Some(p) }
+            else if d.act == "copy" { let p = copy_film(d.text) catch { OpenError { msg } => { say = msg; continue } }; made = .Some(p) }
+            if move made is .Some(path) { done = .Some(.Go { path }); break }
+        }
+        if done is .Some(_) { break }
+        if next is .Some(path) {
+            if e is .None { let opened: Option<pblood.engine.Engine> = try pblood.assets.open_engine(480, 270, false); e = opened }
+            let drawn = if e is .Some(on) { on.set_output(.Export); draw_thumb(on, path) } else { false }
+            if !drawn { given_up.push(path.clone()) }
+            for f in mut films { if f.path == path && drawn { f.picture = thumb_of(path) } }
+        } else if std.perf.now_ns() >= looked + 2_000_000_000 {
+            looked = std.perf.now_ns()
+            films = films_there()
+        }
+    }
+    if e is .Some(on) { on.close() }
+    done ?? .Quit
+}

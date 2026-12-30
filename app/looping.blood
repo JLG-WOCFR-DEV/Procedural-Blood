@@ -124,8 +124,9 @@ fn slide(mut s: State, f: u64, from: u64, near: u64, now: u64) {
 }
 
 /// Puts `s.to_copy` in the clipboard.
-fn copy_text(mut s: State, host: u64, headless: bool) needs { ui.WindowHost } {
+fn copy_text(mut s: State, face: bool) needs { pblood.engine.Face } {
     let text = std.mem.replace(mut s.to_copy, "")
     // a test must not take over the clipboard
-    s.status = if headless || ui.engine.host_clipboard_write(host, text) { "copied $text${s.copy_note}" } else { "cannot copy: $text" }
+    if face { pblood.engine.Face.show(std.bytes.of_str("{\"kind\":\"copy\",\"text\":${std.json.encode(text)}}")) }
+    s.status = "copied $text${s.copy_note}"
 }

@@ -1,0 +1,134 @@
+/// An export started from the window: this program again, in a process of its own, drawing a copy of
+/// the film as it is on screen while one goes on working. It goes on from one film to the next, and
+/// ends with the studio.
+namespace pblood.app
+
+struct Movie {
+    out: str
+    /// What it writes until it is whole: a film cut short never has the name of a good one.
+    part: str
+    film: str, log: str, child: std.sys.IoChild
+    done: u64 = 0, total: u64 = 0, left: u64 = 0
+    /// Empty while it is going, then `done`, `stopped` or `failed`.
+    end: str = "", note: str = ""
+}
+
+/// The exports of this sitting, the last one last, and what the window was told of it.
+struct Movies { all: Vec<Movie>, told: str = "", looked: u64 = 0 }
+
+@derive(std.Json)
+struct MovieShown { kind: str = "movie", out: str, done: u64, total: u64, left: u64, end: str, note: str }
+
+struct NoMovie { msg: str }
+
+const MOVIE_NS: u64 = 300_000_000
+
+/// `name` as one plain file name.
+fn plain_word(name: str) -> str {
+    let out = ""
+    for c in name.trim().chars() {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' { out.push_char(c) }
+        else if c == ' ' && !out.is_empty() { out.push("_") }
+    }
+    if out.is_empty() { "film" } else { out }
+}
+
+/// What to give `render`, for the whole film or what loops, the file it is for and the one it writes.
+fn movie_args(s: State, format: str, times: u64, film: str) -> Option<(Vec<str>, str, str)> {
+    let fmt = pblood.export.Format.parse(format) ?? return .None
+    let (w, h) = shape_of(s).size(1920 * times, 1080 * times)
+    let part = if s.span is .Some(p) { "_${p.first}-${p.last}" } else { "" }
+    let out = "out/${plain_word(s.film_name)}_${w}x$h$part${if fmt.sequence() { "_${fmt.label()}" } else { fmt.ext() }}"
+    let half = "out/.${out[4..out.len()]}"
+    let args: Vec<str> = ["render", "--progress", "--film", film.clone(), "--format", format.clone(), "--size", "${w}x$h", "--out", half.clone()]
+    if s.span is .Some(p) { for x in ["--from", "${p.first}", "--to", "${p.last}"] { args.push(x.clone()) } }
+    if !s.lut.is_empty() { args.push("--lut"); args.push(s.lut.clone()) }
+    .Some((args, out, half))
+}
+
+fn start_movie(mut m: Movies, s: State, format: str, times: u64) needs { std.sys.Fs, std.sys.Process } fails { NoMovie } {
+    for x in m.all { if x.end.is_empty() { fail NoMovie { msg: "one export at a time: ${x.out} is still going" } } }
+    let stem = "out/.export_${plain_word(s.film_name)}"
+    let film = "$stem.json"
+    let log = "$stem.log"
+    let (args, out, part) = movie_args(s, format, times, film) ?? fail NoMovie { msg: "unknown format $format" }
+    // a pair being compared is only on screen: the file on show is the one of the variation
+    let text = if paired(s) { pblood.shots.encode_film(s.film) } else { s.doc.text.clone() }
+    try { std.sys.Fs.make_dir_all("out")?; std.sys.Fs.write_atomic(film, std.bytes.of_str(text))? } catch { e => fail NoMovie { msg: "cannot export: ${e.kind} ${e.path}" } }
+    let cmd = std.sys.command(std.sys.Process.self_path() catch { e => fail NoMovie { msg: "cannot export: ${e.kind}" } })
+    for a in args { cmd.args.push(a.clone()) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone() }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }) catch { e => fail NoMovie { msg: "cannot export: ${e.kind} ${e.path}" } }
+    m.all.push_linear(Movie { out, part, film, log, child })
+    m.looked = 0
+}
+
+/// Puts away what the export worked with. What it wrote goes too when it is not whole.
+priv fn tidy(part: str, film: str, log: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(part) ?? ()
+    std.sys.Fs.remove(film) ?? ()
+    std.sys.Fs.remove(log) ?? ()
+}
+
+/// Sees how the export is doing and tells the window.
+fn watch_movies(mut m: Movies, now: u64) needs { pblood.engine.Face, std.sys.Fs } {
+    if m.all.len() == 0 || now < m.looked + MOVIE_NS { return }
+    m.looked = now
+    let i = m.all.len() - 1
+    if m.all[i].end.is_empty() {
+        let over: Option<std.sys.Exit> = m.all[i].child.try_wait() catch { e => { m.all[i].end = "failed"; m.all[i].note = "${e.kind}"; .None } }
+        let (done, total, left, rest) = pblood.agent.read_log(m.all[i].log)
+        m.all[i].done = done
+        m.all[i].total = total
+        m.all[i].left = left
+        if over is .Some(x) {
+            let whole = x is .Code { code: 0 }
+            let named = whole && (try std.sys.Fs.rename(m.all[i].part, m.all[i].out)).is_ok()
+            m.all[i].end = if named { "done" } else { "failed" }
+            m.all[i].note = if named { "" } else if whole { "cannot write ${m.all[i].out}" } else { last_line(rest) }
+            tidy(m.all[i].part, m.all[i].film, m.all[i].log)
+        }
+    }
+    let x = m.all[i]
+    let json = std.json.encode(MovieShown { out: x.out.clone(), done: x.done, total: x.total, left: x.left, end: x.end.clone(), note: x.note.clone() })
+    if json != m.told { pblood.engine.Face.show(std.bytes.of_str(json)); m.told = json }
+}
+
+fn last_line(text: str) -> str {
+    let out = ""
+    for l in text.split("\n") { if !l.trim().is_empty() { out = l.trim().clone() } }
+    out
+}
+
+/// Whether `line` was about an export, wherever the window is: then it is done.
+fn movie_heard(mut m: Movies, line: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let got: Option<Did> = try std.json.decode<Did>(line)
+    let .Some(d) = got else { return false }
+    if !(d.act is "stop_export" | "show_export") { return false }
+    if m.all.len() == 0 { return true }
+    let i = m.all.len() - 1
+    if d.act == "show_export" {
+        let out = m.all[i].out.clone()
+        let cmd = std.sys.command("/usr/bin/open")
+        cmd.args.push("-R")
+        cmd.args.push(out)
+        let shown: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if shown is .None { std.sys.Stdio.eprintln("pblood: cannot show the film in the Finder") }
+    } else if m.all[i].end.is_empty() {
+        let pid = m.all[i].child.pid().to_u64()
+        std.sys.Process.kill(pid, 15) ?? ()
+        if (try m.all[i].child.wait_within(2_000_000_000)) is .Err(e) { std.sys.Stdio.eprintln("pblood: stopping the export: ${e.kind}") }
+        tidy(m.all[i].part, m.all[i].film, m.all[i].log)
+        m.all[i].end = "stopped"
+        m.looked = 0
+    }
+    true
+}
+
+/// Nothing goes on once the studio is closed.
+fn end_movies(move m: Movies) needs { std.sys.Fs, std.sys.Process } {
+    for x in move m.all {
+        let files = if x.end.is_empty() { [x.part.clone(), x.film.clone(), x.log.clone()] } else { ["", "", ""] }
+        x.child.abort()
+        if !files[0].is_empty() { tidy(files[0], files[1], files[2]) }
+    }
+}

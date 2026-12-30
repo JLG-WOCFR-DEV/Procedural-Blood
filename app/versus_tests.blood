@@ -41,7 +41,7 @@ test "an edit goes to both variations, except on what tells them apart" {
     assert s.sides[0].film.shots[1].seed != s.sides[1].film.shots[1].seed
     let text = s.doc.text.clone()
     update(mut s, Msg.Turn { target: Target.Plain { f: .Seed }, v: 5.0 }, 0)
-    update(mut s, Msg.NextGen, 0)
+    update(mut s, Msg.SetGen { word: "fern" }, 0)
     assert s.doc.text == text && s.status.contains("Y keeps")
     // the other shots are free
     s.frame = 0

@@ -2,18 +2,11 @@
 /// that does not make a film yet is kept as a draft, while the picture shows the last film that did.
 namespace pblood.app
 
-/// What the pointer is carrying.
-@derive(Copy, Eq, Show)
-pub enum Hold {
-    Nothing
-    Pan { px: f32, py: f32, moved: bool }
-    /// A wire out of `from`; `off` when it was lifted from port `port` of `node`.
-    Wire { from: u64, off: bool, node: u64, port: u64 }
-}
-
 /// What the buttons add to a shot.
 @derive(Copy, Eq, Show)
 pub enum Piece { Layer, Field, Trail, Track, Audio, Overlay, Transition, Shot }
+
+pub fn Piece.all() -> Vec<Piece> { [.Layer, .Field, .Trail, .Track, .Audio, .Overlay, .Transition, .Shot] }
 
 pub fn Piece.label(p: Piece) -> str {
     match p { .Layer => "layer", .Field => "field", .Trail => "trail", .Track => "track", .Audio => "audio", .Overlay => "overlay", .Transition => "transition", .Shot => "shot" }
@@ -31,15 +24,7 @@ pub struct Board {
     pub pick: str = ""
     /// The name being typed for it, as typed: it may not be one it can have yet.
     pub typed: Option<str> = .None
-    pub lens: Lens = Lens {}
-    /// The lens in use when the pointer went down.
-    pub seen: Lens = Lens {}
-    pub hold: Hold = .Nothing
-    /// The pointer, on the board.
-    pub hand: (f32, f32) = origin()
 }
-
-priv fn origin() -> (f32, f32) { (0.0, 0.0) }
 
 pub fn Board.picked(b: Board) -> Option<u64> { b.net.find(b.pick) }
 
@@ -51,12 +36,12 @@ fn show_net(mut s: State) {
     let g = pblood.graph.from_film(s.doc.text) catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
     // a name comes and goes with undo: stay on the same node
     if g.find(s.board.pick) is .None { s.board.pick = s.board.net.twin(s.board.pick, g) ?? "" }
+    s.rev += 1
     s.board.net = g
     s.board.typed = .None
     s.board.draft = false
     s.board.past = []
     s.board.why = ""
-    s.board.hold = .Nothing
 }
 
 priv fn choose_node(mut s: State, id: str) {
@@ -98,12 +83,7 @@ priv fn settle(mut s: State, g: pblood.graph.Graph, whole: bool, by: Option<Targ
 /// Brings the playhead into shot `k`, past its transition.
 priv fn visit(mut s: State, k: u64) {
     if s.film.cursor(s.frame).shot == k || k >= s.film.shots.len() { return }
-    let lead = if s.film.shots[k].transition.kind == .Cut { 0.0 } else { s.film.shots[k].transition.seconds }
-    let first = (s.film.starts()[k] * s.fps.to_f64()).round().to_u64()
-    let n = s.film.clock().frames_for(s.film.shots[k].seconds)
-    s.frame = std.num.min(first + std.num.min(s.film.clock().frames_for(lead), n - 1), s.total - 1)
-    s.playing = false
-    s.dirty = true
+    enter(mut s, k)
 }
 
 /// The shot the selected node belongs to, else the one under the playhead.
@@ -112,75 +92,43 @@ priv fn shot_at_hand(s: State) -> u64 {
     s.film.cursor(s.frame).shot
 }
 
-pub fn grab(mut s: State, px: f32, py: f32, w: f32, h: f32) {
-    let sheet = lay_out(s.board.net)
-    let shot = s.film.cursor(s.frame).shot
-    s.board.seen = s.board.lens.on(sheet, shot, w, h)
-    s.board.hand = s.board.seen.to_board(px, py)
-    match touch(s.board.net, sheet, s.board.hand.0, s.board.hand.1) {
-        .Nothing => { s.board.hold = Hold.Pan { px, py, moved: false } },
-        .Body { node } => {
-            choose_node(mut s, s.board.net.nodes[node].id.clone())
-            if s.board.net.shots_of()[node] is .Some(k) { visit(mut s, k) }
-        },
-        .Plug { node } => { s.board.hold = Hold.Wire { from: node, off: false, node: 0, port: 0 } },
-        .Socket { node, port } => {
-            let ports = s.board.net.nodes[node].kind.ports()
-            let from = s.board.net.nodes[node].into(ports[port].name)
-            choose_node(mut s, s.board.net.nodes[node].id.clone())
-            if from.len() == 0 { return }
-            if s.board.net.find(from[from.len() - 1]) is .Some(i) { s.board.hold = Hold.Wire { from: i, off: true, node, port } }
-        },
-    }
+/// Selects a node and brings its shot under the playhead.
+pub fn pick_node(mut s: State, id: str) {
+    choose_node(mut s, id)
+    let i = s.board.picked() ?? { s.board.pick = ""; return }
+    if s.board.net.shots_of()[i] is .Some(k) { visit(mut s, k) }
 }
 
-pub fn haul(mut s: State, px: f32, py: f32) {
-    if s.board.hold is .Pan { px: x0, py: y0, moved } {
-        let dx = px - x0
-        let dy = py - y0
-        if !moved && dx.abs() + dy.abs() < 3.0 { return }
-        s.board.hold = Hold.Pan { px: x0, py: y0, moved: true }
-        s.board.lens = Lens { x: s.board.seen.x - dx / s.board.seen.z, y: s.board.seen.y - dy / s.board.seen.z, z: s.board.seen.z }
-        return
-    }
-    s.board.hand = s.board.seen.to_board(px, py)
-}
-
-pub fn drop_it(mut s: State, now: u64) {
-    let hold = s.board.hold
-    s.board.hold = .Nothing
-    if hold is .Pan { moved, .. } { if !moved { choose_node(mut s, "") }; return }
-    let .Wire { from, off, node, port } = hold else { return }
-    let sheet = lay_out(s.board.net)
-    let there = touch(s.board.net, sheet, s.board.hand.0, s.board.hand.1)
-    if off && there == (Touch.Socket { node, port }) { return }
+/// Plugs `from` into port `port` of `to`, or into the one that takes it.
+pub fn wire(mut s: State, from: str, to: str, port: str, now: u64) {
     let g = s.board.net.clone()
-    let id = g.nodes[from].id.clone()
-    let gives = g.nodes[from].kind.gives() ?? return
-    if off {
-        let was = g.nodes[node].kind.ports()[port].name.clone()
-        g.apply("{\"op\":\"disconnect\",\"from\":${std.json.encode(id)},\"to\":${std.json.encode(g.nodes[node].id)},\"port\":\"$was\"}") catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
-    }
-    let end: Option<(u64, str)> = match there {
-        .Socket { node: n, port: p } => .Some((n, g.nodes[n].kind.ports()[p].name.clone())),
-        .Body { node: n } => if g.nodes[n].socket_for(gives) is .Some(p) { .Some((n, p)) } else {
-            s.status = "${g.nodes[n].id} takes no ${gives.label()}"
-            return
-        },
-        _ => .None,
-    }
-    if end is .Some((n, p)) {
-        let to = g.nodes[n].id.clone()
-        g.join(id, to, p) catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
-        choose_node(mut s, to)
-    } else if !off { s.status = "drop the wire on a node that takes a ${gives.label()}"; return }
+    if !plug_in(mut s, mut g, from, to, port) { return }
+    choose_node(mut s, to)
     settle(mut s, g, false, .None, true, now)
 }
 
-/// Scrolls the board, or zooms around the pointer.
-pub fn wheel(mut s: State, px: f32, py: f32, dx: f32, dy: f32, zoom: bool, w: f32, h: f32) {
-    let l = s.board.lens.on(lay_out(s.board.net), s.film.cursor(s.frame).shot, w, h)
-    s.board.lens = if zoom { l.zoomed((-dy * 0.004).exp(), px, py) } else { Lens { x: l.x + dx / l.z, y: l.y + dy / l.z, z: l.z } }
+/// A port of a node; no node for nowhere.
+struct Socket { node: str, port: str }
+
+/// Takes a wire off, and plugs it elsewhere when `into` is somewhere.
+pub fn unwire(mut s: State, from: str, off: Socket, into: Socket, now: u64) {
+    let Socket { node: to, port } = off.clone()
+    let Socket { node: onto, port: slot } = into.clone()
+    if onto == to && slot == port { return }
+    let g = s.board.net.clone()
+    g.apply("{\"op\":\"disconnect\",\"from\":${std.json.encode(from)},\"to\":${std.json.encode(to)},\"port\":${std.json.encode(port)}}") catch { pblood.graph.Bad { msg } => { s.status = msg; return } }
+    if !onto.is_empty() && !plug_in(mut s, mut g, from, onto, slot) { return }
+    choose_node(mut s, if onto.is_empty() { to } else { onto })
+    settle(mut s, g, false, .None, true, now)
+}
+
+priv fn plug_in(mut s: State, mut g: pblood.graph.Graph, from: str, to: str, port: str) -> bool {
+    let i = g.find(from) ?? return false
+    let j = g.find(to) ?? return false
+    let gives = g.nodes[i].kind.gives() ?? return false
+    let into = if port.is_empty() { g.nodes[j].socket_for(gives) ?? { s.status = "$to takes no ${gives.label()}"; return false } } else { port.clone() }
+    g.join(from, to, into) catch { pblood.graph.Bad { msg } => { s.status = msg; return false } }
+    true
 }
 
 priv fn leaves_trail(g: pblood.graph.Graph, shot: Option<u64>) -> bool {
@@ -270,16 +218,13 @@ pub fn reset_setting(mut s: State, node: u32, key: u32, now: u64) {
     write_setting(mut s, i, name, json, .None, now)
 }
 
-/// Goes to the next, or the previous, word of a choice.
-pub fn choose(mut s: State, key: u32, d: i32, now: u64) {
+/// Takes one word of a choice.
+pub fn choose(mut s: State, key: u32, word: str, now: u64) {
     let i = s.board.picked() ?? return
     let name = key_name(s, i, key)
     let .Choice { of } = control(s.board.net, i, name) else { return }
-    if of.len() == 0 { return }
-    let now_is = unquoted(current(s.board.net.nodes[i], name))
-    let at: u64 = if d < 0 { 0 } else { of.len() - 1 }
-    for k in 0..of.len() { if of[k] == now_is { at = k } }
-    let next = of[if d < 0 { (at + of.len() - 1) % of.len() } else { (at + 1) % of.len() }].clone()
+    if !of.contains(word) || word == unquoted(current(s.board.net.nodes[i], name)) { return }
+    let next = word.clone()
     let json = if next == "true" || next == "false" { next.clone() } else { std.json.encode(next) }
     if name == "param" && s.board.net.nodes[i].kind == .Track {
         // the values of one parameter mean nothing to another

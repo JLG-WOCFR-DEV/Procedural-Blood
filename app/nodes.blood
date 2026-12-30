@@ -1,5 +1,5 @@
-/// The board's model: where each node of the film's graph is drawn, what the pointer touches, and
-/// the settings a node offers. Positions follow from the graph, so there is nothing to tidy up or to
+/// The board's model: where each node of the film's graph is drawn, and the settings a
+/// node offers. Positions follow from the graph, so there is nothing to tidy up or to
 /// save; every coordinate here is in board points, before zoom.
 namespace pblood.app
 
@@ -10,7 +10,6 @@ const NOTE_H: f32 = 15.0
 const PORT_H: f32 = 14.0
 const CARD_GAP: f32 = 12.0
 const LANE_GAP: f32 = 34.0
-const REACH: f32 = 10.0
 
 @derive(Copy)
 pub struct Card { pub x: f32, pub y: f32, pub h: f32, pub lane: u64 }
@@ -88,59 +87,6 @@ pub fn lay_out(g: pblood.graph.Graph) -> Sheet {
 /// Where a wire enters port `p`, and where it leaves the node.
 pub fn Card.socket(c: Card, p: u64) -> (f32, f32) { (c.x, c.y + HEAD_H + NOTE_H + (p.to_f32() + 0.5) * PORT_H) }
 pub fn Card.plug(c: Card) -> (f32, f32) { (c.x + CARD_W, c.y + HEAD_H * 0.5) }
-
-@derive(Copy, Eq, Show)
-pub enum Touch {
-    Nothing
-    Body { node: u64 }
-    /// The plug a node gives.
-    Plug { node: u64 }
-    Socket { node: u64, port: u64 }
-}
-
-priv fn near(p: (f32, f32), x: f32, y: f32) -> bool { (p.0 - x).abs() < REACH && (p.1 - y).abs() < REACH * 0.8 }
-
-/// What lies under a point of the board. Sockets win over the cards they stick out of.
-pub fn touch(g: pblood.graph.Graph, s: Sheet, x: f32, y: f32) -> Touch {
-    for i in 0..g.nodes.len() {
-        if g.nodes[i].kind.gives() is .Some(_) && near(s.cards[i].plug(), x, y) { return .Plug { node: i } }
-        for p in 0..g.nodes[i].kind.ports().len() { if near(s.cards[i].socket(p), x, y) { return .Socket { node: i, port: p } } }
-    }
-    for i in 0..g.nodes.len() {
-        let c = s.cards[i]
-        if x >= c.x && x <= c.x + CARD_W && y >= c.y && y <= c.y + c.h { return .Body { node: i } }
-    }
-    .Nothing
-}
-
-/// The part of the board a window shows: its top left corner and its scale; `z` is 0 until someone
-/// moves it, and the view then follows the shot under the playhead.
-@derive(Copy)
-pub struct Lens { pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0 }
-
-const ZOOM_MIN: f32 = 0.3
-const ZOOM_MAX: f32 = 1.6
-
-/// The lens in use on a board of `w` by `h` points.
-pub fn Lens.on(l: Lens, s: Sheet, lane: u64, w: f32, h: f32) -> Lens {
-    if l.z > 0.0 { return l }
-    let none: (f32, f32) = (0.0, 0.0)
-    let (top, tall) = if lane < s.lanes.len() { s.lanes[lane] } else { none }
-    let z = std.num.clamp(std.num.min(w / (s.w + 40.0), h / (tall + 44.0)), 0.5, 1.0)
-    Lens { x: -20.0, y: top - 28.0, z }
-}
-
-pub fn Lens.to_board(l: Lens, px: f32, py: f32) -> (f32, f32) { (l.x + px / l.z, l.y + py / l.z) }
-pub fn Lens.to_window(l: Lens, p: (f32, f32)) -> (f32, f32) { ((p.0 - l.x) * l.z, (p.1 - l.y) * l.z) }
-
-/// Zooms by `k`, keeping the point under (`px`, `py`) in place.
-pub fn Lens.zoomed(l: Lens, k: f32, px: f32, py: f32) -> Lens {
-    let (x, y) = l.to_board(px, py)
-    let z = std.num.clamp(l.z * k, ZOOM_MIN, ZOOM_MAX)
-    Lens { x: x - px / z, y: y - py / z, z }
-}
-
-// --- cards -------------------------------------------------------------------------------------
 
 /// The setting a card is named after, when it has one.
 priv fn naming(k: pblood.graph.Kind) -> str {

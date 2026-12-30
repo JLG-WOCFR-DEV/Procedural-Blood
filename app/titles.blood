@@ -1,0 +1,146 @@
+/// The titles of a shot, and its place among the others: what the timeline and the `titles` tab edit.
+namespace pblood.app
+
+/// The settings of a title that are turned, in the order of `Target.Title`.
+const TITLE_DIALS: [str; 6] = ["at", "hold", "x", "y", "size", "bands"]
+
+/// Those that are chosen or typed, in the order of `Msg.TitleWords`.
+const TITLE_WORDS: [str; 4] = ["text", "light", "face", "align"]
+
+/// The place of a text of the shot in the undo history.
+fn shot_word(key: str) -> u32 { match key { "caption" => 0, "dye" => 1, _ => 2 } }
+
+fn title_id(i: u64, key: u64) -> Target { Target.Title { i: i.to_u32(), key: key.to_u32() } }
+
+/// The dials of every title of a shot, one title after the other.
+pub fn title_knobs(x: pblood.shots.Shot) -> Vec<Knob> {
+    let out: Vec<Knob> = []
+    for i in 0..x.titles.len() {
+        let t = x.titles[i]
+        let long = x.seconds.to_f32()
+        let values: [f32; 6] = [t.at.to_f32(), t.hold.to_f32(), t.x, t.y, t.size, t.bands.to_f32()]
+        let ranges: [Range; 6] = [
+            Range { lo: 0.0, hi: long, step: 0.05 }, Range { lo: 0.1, hi: std.num.max(long, t.hold.to_f32()), step: 0.05 },
+            Range { lo: 0.0, hi: 1.0, step: 0.005 }, Range { lo: 0.0, hi: 1.0, step: 0.005 },
+            Range { lo: 8.0, hi: 400.0, step: 1.0 }, Range { lo: 0.0, hi: 40.0, step: 1.0 },
+        ]
+        for k in 0..6 {
+            // only a lamp is made of bands
+            if k == 5 && t.light is .None { continue }
+            out.push(Knob { target: title_id(i, k), label: TITLE_DIALS[k].clone(), value: values[k], range: ranges[k] })
+        }
+    }
+    out
+}
+
+/// The JSON of the titles of the shot at hand, as its author wrote them.
+priv fn written(s: State) -> Vec<str> {
+    let v: Option<std.json.Value> = try std.json.Value.parse(s.doc.text)
+    let .Some(film) = v else { return [] }
+    let shots = pblood.json.items(film, "shots")
+    let at = s.film.cursor(s.frame).shot
+    if at >= shots.len() { return [] }
+    let x: Option<std.json.Value> = try std.json.Value.parse(shots[at])
+    if x is .Some(shot) { pblood.json.items(shot, "titles") } else { [] }
+}
+
+/// `title` with one setting written, or left out when `json` is none.
+priv fn with_setting(title: str, key: str, json: Option<str>) -> str {
+    let v: Option<std.json.Value> = try std.json.Value.parse(title)
+    let .Some(t) = v else { return title.clone() }
+    let keys: Vec<str> = []
+    let values: Vec<str> = []
+    for k in pblood.json.keys_of(t) {
+        if k == key { continue }
+        values.push(pblood.json.value(t, k) ?? "null")
+        keys.push(k.clone())
+    }
+    if json is .Some(j) { keys.push(key.clone()); values.push(j.clone()) }
+    pblood.json.object(keys, values)
+}
+
+priv fn put_titles(mut s: State, titles: [str], by: Option<Target>, now: u64) {
+    edit(mut s, pblood.agent.Edit.Patch { json: "{\"titles\":${pblood.json.list(titles)}}" }, by, by is .None, now)
+}
+
+fn turn_title(mut s: State, i: u32, key: u32, v: f32, now: u64) {
+    let all = written(s)
+    if i.to_u64() >= all.len() || key >= 6 { return }
+    s.active = .Some(Target.Title { i, key })
+    all[i.to_u64()] = with_setting(all[i.to_u64()], TITLE_DIALS[key.to_u64()].clone(), .Some(dec(v.to_f64())))
+    put_titles(mut s, all, .Some(Target.Title { i, key }), now)
+}
+
+fn reset_title(mut s: State, i: u32, key: u32, now: u64) {
+    let all = written(s)
+    if i.to_u64() >= all.len() || key >= 6 { return }
+    all[i.to_u64()] = with_setting(all[i.to_u64()], TITLE_DIALS[key.to_u64()].clone(), .None)
+    put_titles(mut s, all, .None, now)
+}
+
+fn title_words(mut s: State, i: u32, key: u32, text: str, now: u64) {
+    let all = written(s)
+    if i.to_u64() >= all.len() || key >= 4 { return }
+    let name = TITLE_WORDS[key.to_u64()].clone()
+    // a colour half written is not worth a message
+    if name == "light" && !text.is_empty() && pblood.shots.Ink.parse(text) is .None { return }
+    let next = with_setting(all[i.to_u64()], name, if text.is_empty() && name != "text" { .None } else { .Some(std.json.encode(text)) })
+    if name == "light" && text.is_empty() { next = with_setting(next, "bands", .None) }
+    all[i.to_u64()] = next
+    put_titles(mut s, all, .Some(Target.Title { i, key: 100 + key }), now)
+}
+
+fn add_title(mut s: State, now: u64) {
+    let all = written(s)
+    let x = s.film.shots[s.film.cursor(s.frame).shot]
+    all.push("{\"text\":\"Title\",\"at\":${dec(std.num.min(0.4, x.seconds * 0.2))},\"hold\":${dec(std.num.max(x.seconds * 0.6, 0.2))}}")
+    put_titles(mut s, all, .None, now)
+}
+
+fn cut_title(mut s: State, i: u32, now: u64) {
+    let all = written(s)
+    if i.to_u64() >= all.len() { return }
+    let _gone = all.remove(i.to_u64()) ?? ""
+    put_titles(mut s, all, .None, now)
+}
+
+/// A shot after the one at hand, that goes on with its specimen.
+fn add_shot(mut s: State, now: u64) {
+    let k = s.film.cursor(s.frame).shot
+    let made = try {
+        let g = pblood.graph.from_film(s.doc.text)?
+        let _ = g.add_shot(k)?
+        g.to_film()?
+    }
+    match move made {
+        .Err(pblood.graph.Bad { msg }) => { s.status = msg },
+        .Ok(text) => {
+            s.doc.put(s.fitted(text, .None, k, now), .None, k, now)
+            s.status = ""
+            s.leaving = false
+            adopt(mut s, SETTLE_NS, now)
+            enter(mut s, k + 1)
+        },
+    }
+}
+
+/// Swaps the shot at hand with a neighbour, and stays on it.
+fn move_shot(mut s: State, later: bool, now: u64) {
+    let k = s.film.cursor(s.frame).shot
+    if (later && k + 1 >= s.film.shots.len()) || (!later && k == 0) { return }
+    let to = if later { k + 1 } else { k - 1 }
+    let was = s.doc.text.clone()
+    edit(mut s, pblood.agent.Edit.Move { to }, .None, true, now)
+    if s.doc.text != was { enter(mut s, to) }
+}
+
+/// Puts the playhead on the first frame of shot `k` that shows it alone.
+fn enter(mut s: State, k: u64) {
+    if k >= s.film.shots.len() { return }
+    let lead = if s.film.shots[k].transition.kind == .Cut { 0.0 } else { s.film.shots[k].transition.seconds }
+    let first = (s.film.starts()[k] * s.fps.to_f64()).round().to_u64()
+    let n = s.film.clock().frames_for(s.film.shots[k].seconds)
+    s.frame = std.num.min(first + std.num.min(s.film.clock().frames_for(lead), n - 1), s.total - 1)
+    s.playing = false
+    s.dirty = true
+}

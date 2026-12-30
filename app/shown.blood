@@ -1,0 +1,298 @@
+/// What the studio tells its window, as JSON: one object per part of the window, sent again only when
+/// it differs from the last one. Everything here is read from the model; the window decides nothing.
+namespace pblood.app
+
+/// The playhead and the state of the picture.
+@derive(std.Json)
+struct NowShown {
+    kind: str = "now"
+    frame: u64, shot: u64, code: str, second: f64
+    playing: bool, busy: str, status: str
+    muted: bool, light: bool, hud: bool, magnet: bool
+    /// Settings of the preview alone, that no film holds.
+    preview: bool, view: str, lit: u32, mode: str, gen: str, focus: f32
+    width: u64, height: u64, strict: bool
+    fps: f64, rss: u64, gpu: u64
+    /// Milliseconds of each stage, then of all of them, then of the processor.
+    stages: Vec<f64>
+    tab: u32, edited: bool, leaving: bool
+}
+
+@derive(std.Json)
+struct TitleShown { text: str, at: f64, hold: f64 }
+
+@derive(std.Json)
+struct ShotShown { at: f64, seconds: f64, gen: str, mode: str, cut: str, cut_for: f64, layers: u64, trail: bool, keys: Vec<f64>, titles: Vec<TitleShown> }
+
+@derive(std.Json, Copy)
+struct MarkShown { at: f64, strong: bool }
+
+@derive(std.Json)
+struct SideShown { id: u64, tags: str }
+
+/// The whole film, for the timeline and the header.
+@derive(std.Json)
+struct FilmShown {
+    kind: str = "film"
+    name: str, path: str, total: u64, fps: u32, shape: str
+    scored: bool, tempo: f64, key: str, sound: bool
+    shots: Vec<ShotShown>, beats: Vec<MarkShown>, cuts: Vec<MarkShown>, wave: Vec<f32>
+    loops: bool, from: u64, to: u64
+    sides: Vec<SideShown>, side: u64
+    aside: str
+    undo: u64, redo: u64
+}
+
+/// One line of the panel. `form` is `head`, `note`, `dial`, `choice` or `words`.
+@derive(std.Json)
+struct RowShown {
+    form: str, id: str, label: str
+    value: f64 = 0.0, lo: f64 = 0.0, hi: f64 = 1.0, step: f64 = 0.01
+    /// `never`, `constant`, `between` or `here`: whether the dial holds keyframes.
+    mark: str = "never"
+    on: bool = false
+    text: str = ""
+    of: Vec<str> = []
+}
+
+@derive(std.Json)
+struct PanelShown { kind: str = "panel", tab: u32, rows: Vec<RowShown> }
+
+@derive(std.Json)
+struct PortShown { name: str, takes: str, needed: bool, full: bool }
+
+@derive(std.Json)
+struct NodeShown { id: str, title: str, note: str, kind: str, gives: str, x: f32, y: f32, h: f32, lane: u64, hidden: bool, loose: bool, ports: Vec<PortShown> }
+
+@derive(std.Json)
+struct WireShown { from: str, to: str, port: str, gives: str, far: bool }
+
+@derive(std.Json)
+struct LaneShown { top: f32, tall: f32, name: str }
+
+@derive(std.Json)
+struct BoardShown {
+    kind: str = "board"
+    w: f32, h: f32, pick: str, draft: bool, why: str
+    /// The selected node stands for a specimen that can be shown alone.
+    specimen: bool
+    nodes: Vec<NodeShown>, wires: Vec<WireShown>, lanes: Vec<LaneShown>
+}
+
+@derive(std.Json)
+struct HistShown { kind: str = "hist", bins: Vec<u32>, low: f32, high: f32 }
+
+/// What does not change while a film is open: the words there are to choose from.
+@derive(std.Json)
+struct WordsShown { kind: str = "words", modes: Vec<str>, gens: Vec<str>, cuts: Vec<str>, pieces: Vec<str>, kinds: Vec<str>, types: Vec<str>, views: Vec<str> }
+
+/// The last of each part that was sent.
+pub struct Told {
+    now: str = "", film: str = "", panel: str = "", board: str = "", hist: str = ""
+    rev: u64 = 0, frame: u64 = 0, at: u64 = 0, rendered: u64 = 0
+    begun: bool = false
+}
+
+/// Rest between two panels while the film plays: nobody reads figures faster.
+const PANEL_NS: u64 = 100_000_000
+
+/// To `d` decimals: figures that only tremble are not news.
+priv fn to(v: f64, d: f64) -> f64 { (v * d).round() / d }
+
+fn now_shown(s: State) -> str {
+    let clock = pblood.clock.Clock { frame: s.frame, fps: s.fps }
+    let t = s.timings
+    std.json.encode(NowShown {
+        frame: s.frame, shot: s.film.cursor(s.frame).shot, code: clock.timecode(), second: to(clock.t(), 100.0),
+        playing: s.playing, busy: if s.playing && s.arming { "getting the loop ready" } else if s.playing { "" } else if s.rough { "finishing the trail" } else if s.readying { "getting ready to jump" } else { "" },
+        status: s.status.clone(), muted: s.muted, light: s.light, hud: s.hud, magnet: s.magnet,
+        preview: s.mode_ov != 0 || s.gen_ov != 0 || s.focus_ov >= 0.0 || s.debug_ov != 0, view: pblood.contract.DebugView.from_id(s.debug_ov).label(), lit: s.mode_ov, mode: s.mode_label.clone(), gen: s.gen_label.clone(), focus: to(s.focus.to_f64(), 100.0).to_f32(),
+        width: s.width, height: s.height, strict: s.strict,
+        fps: if s.playing { to(s.fps_ema.to_f64(), 10.0) } else { 0.0 }, rss: s.rss / 1_048_576, gpu: s.gpu_mem / 1_048_576,
+        stages: [to((t.sim + t.gen).to_f64(), 100.0), to(t.blend.to_f64(), 100.0), to(t.optics.to_f64(), 100.0), to(t.dof.to_f64(), 100.0), to(t.halation.to_f64(), 100.0), to(t.finish.to_f64(), 100.0), to(t.gpu_total.to_f64(), 100.0), to(t.cpu_encode.to_f64(), 100.0)],
+        tab: s.tab, edited: s.doc.dirty() || s.board.draft, leaving: s.leaving,
+    })
+}
+
+fn film_shown(s: State) -> str {
+    let f = s.film
+    let span = std.num.max(s.total.to_f64() / s.fps.to_f64(), 0.001)
+    let starts = f.starts()
+    let shots: Vec<ShotShown> = []
+    for i in 0..f.shots.len() {
+        let x = f.shots[i]
+        let keys: Vec<f64> = []
+        for tr in x.tracks { if tr.keys.len() > 1 { for k in tr.keys { keys.push(k.t) } } }
+        shots.push(ShotShown {
+            at: starts[i], seconds: x.seconds, gen: x.generator.label(), mode: x.mode.label(),
+            cut: if i == 0 { "" } else { x.transition.kind.label() }, cut_for: if i == 0 || x.transition.kind == .Cut { 0.0 } else { x.transition.seconds },
+            layers: x.layers.len(), trail: x.leaves_trail(), keys, titles: x.titles.map({ t => TitleShown { text: t.text.clone(), at: t.at, hold: t.hold } }),
+        })
+    }
+    let p = s.span ?? Span { first: 0, last: 0 }
+    std.json.encode(FilmShown {
+        name: s.film_name.clone(), path: s.path.clone(), total: s.total, fps: s.fps, shape: shape_of(s).label(),
+        scored: f.scored(), tempo: f.score.tempo, key: f.score.key.label(), sound: s.sound_len > 0.0, shots,
+        // a thousand points is as wide as a timeline gets
+        beats: beat_marks(f, 5.0 * span / 1000.0).map({ m => MarkShown { at: m.at, strong: m.strong } }), cuts: cut_marks(f).map({ m => MarkShown { at: m.at, strong: m.strong } }),
+        wave: s.wave.map({ v => to(v.to_f64(), 1000.0).to_f32() }),
+        loops: s.span is .Some(_), from: p.first, to: p.last,
+        sides: s.sides.map({ x => SideShown { id: x.id, tags: x.tags.clone() } }), side: s.shown,
+        aside: if aside(s) { aside_note(s) } else { "" },
+        undo: if s.board.draft { s.board.past.len() } else { s.doc.past.len() }, redo: s.doc.future.len(),
+    })
+}
+
+priv fn head(id: str, label: str) -> RowShown { RowShown { form: "head", id: id.clone(), label: label.clone() } }
+
+priv fn choice(id: str, text: str, of: [str]) -> RowShown { RowShown { form: "choice", id: id.clone(), label: id.clone(), text: text.clone(), of: of.to_vec() } }
+
+priv fn words(id: str, text: str) -> RowShown { RowShown { form: "words", id: id.clone(), label: id.clone(), text: text.clone() } }
+
+/// What the window calls a dial: its label, after the title it belongs to.
+fn Knob.id(k: Knob) -> str { if k.target is .Title { i, .. } { "$i.${k.label}" } else { k.label.clone() } }
+
+priv fn dial_row(s: State, k: Knob) -> RowShown {
+    RowShown {
+        form: "dial", id: k.id(), label: k.label.clone(), value: to(k.value.to_f64(), 10000.0), lo: to(k.range.lo.to_f64(), 10000.0), hi: to(k.range.hi.to_f64(), 10000.0), step: to(k.range.step.to_f64(), 10000.0),
+        mark: match k.mark { .Never => "never", .Constant => "constant", .Between => "between", .Here => "here" }, on: s.active == .Some(k.target),
+    }
+}
+
+fn generator_words() -> Vec<str> { pblood.contract.Generator.all().map({ g => g.label() }) }
+fn mode_words() -> Vec<str> { pblood.contract.Mode.all().map({ m => m.label() }) }
+fn cut_words() -> Vec<str> { ["cut", "dissolve", "depth", "noise", "focus_whip", "transfer"] }
+
+/// The lines of the open tab.
+fn panel_rows(s: State) -> Vec<RowShown> {
+    let out: Vec<RowShown> = []
+    let at = s.film.cursor(s.frame).shot
+    let x = s.film.shots[at]
+    let ks = shown_knobs(s)
+    if s.tab == 0 {
+        out.push(choice("mode", x.mode.label(), mode_words()))
+        out.push(choice("generator", x.generator.label(), generator_words()))
+        if at > 0 { out.push(choice("cut", x.transition.kind.label(), cut_words())) }
+        if x.generator == .Gel {
+            out.push(choice("pattern", x.gel.pattern.label(), pblood.contract.Pattern.all().map({ p => p.label() })))
+            out.push(words("dye", x.gel.dye.text()))
+            out.push(words("second", if x.gel.second is .Some(i) { i.text() } else { "" }))
+        }
+        out.push(words("caption", x.caption))
+    } else if s.tab == TITLES_TAB {
+        for i in 0..x.titles.len() {
+            let t = x.titles[i]
+            out.push(head("$i", t.text))
+            out.push(words("$i.text", t.text))
+            out.push(words("$i.light", if t.light is .Some(k) { k.text() } else { "" }))
+            out.push(choice("$i.face", t.face.label(), ["sans", "serif", "mono"]))
+            out.push(choice("$i.align", match t.align { 0 => "left", 1 => "center", _ => "right" }, ["left", "center", "right"]))
+            for k in ks { if k.target is .Title { i: of, .. } { if of.to_u64() == i { out.push(dial_row(s, k)) } } }
+        }
+        return out
+    } else if on_board(s) {
+        let i = s.board.picked() ?? return out
+        let n = s.board.net.nodes[i]
+        out.push(RowShown { text: n.kind.label(), ..head("node", n.id) })
+        out.push(words("name", s.board.typed ?? n.name()))
+        for key in n.kind.params() {
+            if idle(n, key) { continue }
+            match control(s.board.net, i, key) {
+                .Choice { of } => { out.push(choice(key, unquoted(current(n, key)), of)) },
+                .Words => { out.push(words(key, unquoted(current(n, key)))) },
+                .Fixed => { if n.get(key) is .Some(j) { out.push(RowShown { form: "note", id: key.clone(), label: key.clone(), text: j }) } },
+                _ => {},
+            }
+        }
+    }
+    for k in ks { out.push(dial_row(s, k)) }
+    out
+}
+
+fn panel_shown(s: State) -> str { std.json.encode(PanelShown { tab: s.tab, rows: panel_rows(s) }) }
+
+fn board_shown(s: State) -> str {
+    let g = s.board.net
+    let sheet = lay_out(g)
+    let unseen = unseen_nodes(s)
+    let used: Vec<bool> = if s.board.draft { g.used() } else { [] }
+    let nodes: Vec<NodeShown> = []
+    let wires: Vec<WireShown> = []
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        let c = sheet.cards[i]
+        let ports: Vec<PortShown> = []
+        for p in n.kind.ports() {
+            let into = n.into(p.name)
+            ports.push(PortShown { name: p.name.clone(), takes: p.takes.label(), needed: p.required, full: into.len() > 0 })
+            for id in into {
+                let j = g.find(id) ?? continue
+                let gives = g.nodes[j].kind.gives() ?? continue
+                wires.push(WireShown { from: id.clone(), to: n.id.clone(), port: p.name.clone(), gives: gives.label(), far: p.name is "from" | "after" | "state" || n.kind == .Feedback })
+            }
+        }
+        nodes.push(NodeShown {
+            id: n.id.clone(), title: title_of(n), note: note_of(n), kind: n.kind.label(), gives: if n.kind.gives() is .Some(t) { t.label() } else { "" },
+            x: c.x, y: c.y, h: c.h, lane: c.lane, hidden: unseen[i], loose: s.board.draft && !used[i], ports,
+        })
+    }
+    let lanes: Vec<LaneShown> = []
+    for k in 0..sheet.lanes.len() {
+        let (top, tall) = sheet.lanes[k]
+        lanes.push(LaneShown { top, tall, name: if k < s.film.shots.len() { "shot ${k + 1}   ${dec(s.film.shots[k].seconds)} s" } else { "shot ${k + 1}" } })
+    }
+    std.json.encode(BoardShown { w: sheet.w, h: sheet.h, pick: s.board.pick.clone(), draft: s.board.draft, why: s.board.why.clone(), specimen: specimen_in_hand(s) is .Some(_), nodes, wires, lanes })
+}
+
+/// Share of the picture in the first and last luma bins: what is crushed and what is blown.
+pub fn clipped(bins: [u32]) -> (f32, f32) {
+    let sum: u64 = 0
+    for i in 384..512 { sum += bins[i].to_u64() }
+    let n = std.num.max(sum.to_f32(), 1.0)
+    (bins[384].to_f32() / n, bins[511].to_f32() / n)
+}
+
+fn hist_shown(s: State) -> str {
+    if s.hist.len() < 512 { return std.json.encode(HistShown { bins: [], low: 0.0, high: 0.0 }) }
+    let (low, high) = clipped(s.hist)
+    std.json.encode(HistShown { bins: s.hist.clone(), low, high })
+}
+
+fn words_shown() -> str {
+    let types: Vec<pblood.graph.Type> = [.Time, .Field, .Signal, .Sound, .State, .Layer, .Shot]
+    let views: Vec<pblood.contract.DebugView> = [.Final, .Density, .NormalOpd, .DepthCoc, .Velocity, .FalseColor]
+    std.json.encode(WordsShown {
+        modes: mode_words(), gens: generator_words(), cuts: cut_words(), pieces: Piece.all().map({ p => p.label() }), kinds: pblood.graph.Kind.all().map({ k => k.label() }),
+        types: types.map({ t => t.label() }), views: views.map({ v => v.label() }),
+    })
+}
+
+priv fn send(json: str, mut last: str) needs { pblood.engine.Face } {
+    if json == last { return }
+    pblood.engine.Face.show(std.bytes.of_str(json))
+    last = json.clone()
+}
+
+/// Brings the window up to date.
+fn tell(s: State, mut t: Told) needs { pblood.engine.Face } {
+    if !t.begun { t.begun = true; pblood.engine.Face.show(std.bytes.of_str(words_shown())) }
+    let clock = std.perf.now_ns()
+    let news = t.film.is_empty() || t.rev != s.rev
+    if news { send(film_shown(s), mut t.film) }
+    if news && on_board(s) { send(board_shown(s), mut t.board) }
+    if news || (t.frame != s.frame && clock >= t.at + PANEL_NS) {
+        t.at = clock
+        t.frame = s.frame
+        send(panel_shown(s), mut t.panel)
+    }
+    if news || t.rendered != s.shows { t.rendered = s.shows; send(hist_shown(s), mut t.hist) }
+    t.rev = s.rev
+    send(now_shown(s), mut t.now)
+}
+
+/// Everything the window would be told, one part per line, for tests.
+fn all_shown(s: State) -> str {
+    let out = "${words_shown()}\n${film_shown(s)}\n${panel_shown(s)}\n${hist_shown(s)}\n${now_shown(s)}"
+    if on_board(s) { out.push("\n${board_shown(s)}") }
+    out
+}

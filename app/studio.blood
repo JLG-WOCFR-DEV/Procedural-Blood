@@ -31,6 +31,10 @@ pub enum Target {
     Track { p: pblood.shots.Param }
     /// Setting `key` of node `node` of the board's graph.
     Setting { node: u32, key: u32 }
+    /// Setting `key` (see `TITLE_DIALS`) of title `i` of the shot.
+    Title { i: u32, key: u32 }
+    /// A text of the shot, for the undo steps only.
+    Words { key: u32 }
 }
 
 /// Whether a knob can hold keyframes, and whether one sits under the playhead.
@@ -247,8 +251,8 @@ pub fn turn_edit(film: pblood.shots.Film, i: u64, t: f64, target: Target, v: f32
             }
             pblood.agent.Edit.Keys { param: p.label(), json: keys_json(keys) }
         },
-        // the board edits its graph (`turn_setting`)
-        .Setting { .. } => pblood.agent.Edit.Patch { json: "{}" },
+        // these have their own ways: `turn_setting` and `turn_title`
+        .Setting { .. } | .Title { .. } | .Words { .. } => pblood.agent.Edit.Patch { json: "{}" },
     }
 }
 
@@ -277,7 +281,7 @@ pub fn reset_edit(target: Target) -> pblood.agent.Edit {
             if f is .TransSeconds | .TransSoft { pblood.agent.Edit.Nested { key: "transition", json } } else { pblood.agent.Edit.Patch { json } }
         },
         .Track { p } => pblood.agent.Edit.Keys { param: p.label(), json: "[]" },
-        .Setting { .. } => pblood.agent.Edit.Patch { json: "{}" },
+        .Setting { .. } | .Title { .. } | .Words { .. } => pblood.agent.Edit.Patch { json: "{}" },
     }
 }
 
@@ -291,7 +295,7 @@ pub fn heavy(film: pblood.shots.Film, i: u64, target: Target) -> bool {
             _ => film.shots[i].leaves_trail(),
         },
         .Track { p } => p.moves_trail() && film.shots[i].leaves_trail(),
-        .Setting { .. } => false,
+        .Setting { .. } | .Title { .. } | .Words { .. } => false,
     }
 }
 

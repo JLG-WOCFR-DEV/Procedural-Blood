@@ -108,7 +108,7 @@ test "a refused edit changes nothing and says why" {
     update(mut s, Msg.Turn { target: Target.Plain { f: .Seconds }, v: 0.5 }, 0)
     assert !s.doc.dirty() && s.film.shots[1].seconds == 2.0 && s.status.contains("transition")
     s.frame = 10
-    update(mut s, Msg.NextTransition, 0)
+    update(mut s, Msg.SetCut { word: "dissolve" }, 0)
     assert !s.doc.dirty() && s.status.contains("first shot")
 }
 
@@ -168,17 +168,105 @@ test "waveform peaks and clipped shares" {
 }
 
 test "an event script is read or refused with its line" {
-    let steps = parse_replay("# a note\ndown 1.5 2\nkey z cmd shift\nwait 10\nsay\nquit\nscroll 0 -12 cmd\n")?
-    assert steps.len() == 6
-    if steps[5] is .Scroll { dy, cmd, .. } { assert dy == -12.0 && cmd } else { assert false }
-    assert steps[1] is .Press { code: 122, mods: 3 }
-    for wrong in ["jump 3", "key nope", "wait x", "down 1", "scroll 3"] {
+    let steps = parse_replay("# a note\n{\"act\":\"play\"}\nwait 10\nsay\ntell\nquit\n")?
+    assert steps.len() == 5
+    for wrong in ["jump 3", "wait x", "down 1"] {
         let bad = try parse_replay(wrong)
         assert bad.is_err()
+    }
+}
+
+test "what the window says is understood, or changes nothing" {
+    let s = studio()?
+    done(mut s, "{\"act\":\"turn\",\"id\":\"density\",\"v\":0.7}")
+    assert s.film.shots[0].density == 0.7 && s.active is .Some(_)
+    done(mut s, "{\"act\":\"write\",\"id\":\"mode\",\"text\":\"dic\"}")
+    assert s.film.shots[0].mode == .Dic
+    done(mut s, "{\"act\":\"write\",\"id\":\"generator\",\"text\":\"fern\"}")
+    assert s.film.shots[0].generator == .Fern
+    done(mut s, "{\"act\":\"write\",\"id\":\"caption\",\"text\":\"FIG. 1\"}")
+    assert s.film.shots[0].caption == "FIG. 1"
+    let before = s.doc.text.clone()
+    for odd in ["", "{}", "{\"act\":\"fly\"}", "{\"act\":\"turn\",\"id\":\"nothing\"}", "{\"act\":\"write\",\"id\":\"mode\",\"text\":\"x\"}", "{\"act\":\"play\",\"more\":1}"] {
+        assert understood(s, odd) is .None
+    }
+    done(mut s, "{\"act\":\"seek\",\"v\":1000000}")
+    assert s.frame == s.total - 1 && s.doc.text == before
+}
+
+test "titles are added, written, sized and removed" {
+    let s = studio()?
+    update(mut s, Msg.Tab { i: TITLES_TAB }, 0)
+    done(mut s, "{\"act\":\"add_title\"}")
+    assert s.film.shots[0].titles.len() == 1
+    done(mut s, "{\"act\":\"write\",\"id\":\"0.text\",\"text\":\"DNA\"}")
+    done(mut s, "{\"act\":\"write\",\"id\":\"0.face\",\"text\":\"serif\"}")
+    done(mut s, "{\"act\":\"turn\",\"id\":\"0.size\",\"v\":12}")
+    let t = s.film.shots[0].titles[0]
+    assert t.text == "DNA" && t.face.label() == "serif" && (t.size - 12.0).abs() < 0.001
+    // the panel says the same, title by title
+    assert panel_shown(s).contains("\"id\":\"0.size\"") && film_shown(s).contains("\"text\":\"DNA\"")
+    done(mut s, "{\"act\":\"cut_title\",\"n\":0}")
+    assert s.film.shots[0].titles.len() == 0
+}
+
+test "shots are added, moved and removed, and the first one continues nothing" {
+    let s = studio()?
+    done(mut s, "{\"act\":\"add_shot\"}")
+    assert s.film.shots.len() == 4 && s.film.cursor(s.frame).shot == 1
+    done(mut s, "{\"act\":\"move_shot\",\"n\":-1}")
+    assert s.film.cursor(s.frame).shot == 0 && !s.film.shots[0].continues && s.film.shots.len() == 4
+    done(mut s, "{\"act\":\"move_shot\",\"n\":-1}")
+    assert s.film.cursor(s.frame).shot == 0
+    done(mut s, "{\"act\":\"cut_shot\"}")
+    assert s.film.shots.len() == 3
+}
+
+test "saving and leaving in one go leaves only once it is written" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("g.json", sample())?
+        let s = studio()?
+        done(mut s, "{\"act\":\"turn\",\"id\":\"density\",\"v\":0.7}")
+        done(mut s, "{\"act\":\"open\",\"text\":\"other.json\"}")
+        assert s.next_film is .None && s.status.contains("unsaved")
+        done(mut s, "{\"act\":\"save\"}")
+        done(mut s, "{\"act\":\"open\",\"text\":\"other.json\"}")
+        assert s.want_save && s.next_film == .Some("other.json")
+        // someone else wrote the file: nothing is lost, and nobody leaves
+        let seen = save_first("g.json", FileStamp {}, mut s)
+        assert s.next_film is .None && s.doc.dirty() && !s.quit
+        done(mut s, "{\"act\":\"save\"}")
+        done(mut s, "{\"act\":\"quit\"}")
+        let _ = save_first("g.json", seen, mut s)
+        assert s.quit && !s.doc.dirty()
+    }
+}
+
+test "a new film opens, whatever its first shot shows" {
+    for g in generator_words() {
+        let f = pblood.shots.decode_film(first_film("My \"film\"", g))?
+        assert f.name == "My \"film\"" && f.shots.len() == 1 && f.shots[0].generator.label() == g
     }
 }
 
 test "work between pictures stays short" {
     assert pace(8, 80_000_000) == 4 && pace(1, 80_000_000) == 1
     assert pace(8, 20_000_000) == 8 && pace(8, 5_000_000) == 16 && pace(30, 5_000_000) == 30
+}
+
+test "an export is the film on screen, or what loops, under a name of its own" {
+    let s = studio()?
+    let (args, out, half) = movie_args(s, "h264", 1, "out/x.json") ?? ([], "", "")
+    assert out == "out/t_1920x1080.mp4" && args.len() == 10 && args[0] == "render" && args[3] == "out/x.json"
+    assert half == "out/.t_1920x1080.mp4" && args[9] == half
+    done(mut s, "{\"act\":\"seek\",\"v\":60}")
+    done(mut s, "{\"act\":\"loop_from\"}")
+    s.width = 1080
+    s.height = 1920
+    let (part, tall, _) = movie_args(s, "prores", 2, "out/x.json") ?? ([], "", "")
+    assert tall == "out/t_2160x3840_60-359.mov" && part.len() == 14
+    assert movie_args(s, "gif", 1, "f") is .None
+    done(mut s, "{\"act\":\"export\",\"id\":\"hevc\",\"n\":2}")
+    assert s.want_movie == .Some(("hevc", 2))
+    assert plain_word(" My film: 2/3 ") == "My_film_23" && plain_word("///") == "film" && last_line("a\nb \n\n") == "b"
 }

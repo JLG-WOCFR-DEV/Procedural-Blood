@@ -13,39 +13,27 @@ priv fn opened() -> State fails { pblood.shots.SpecError } {
     s
 }
 
-const W: f32 = 1300.0
-const H: f32 = 420.0
-
-/// The window position of a point of the board.
-priv fn seen(s: State, p: (f32, f32)) -> (f32, f32) {
-    s.board.lens.on(lay_out(s.board.net), s.film.cursor(s.frame).shot, W, H).to_window(p)
-}
-
 priv fn node(s: State, id: str) -> u64 { s.board.net.find(id) ?? 9999 }
 
-priv fn press(mut s: State, p: (f32, f32)) {
-    let (px, py) = seen(s, p)
-    update(mut s, Msg.Grab { px, py, w: W, h: H }, 0)
+priv fn press(mut s: State, id: str) { update(mut s, Msg.PickNode { id: id.clone() }, 0) }
+
+/// Does what the window says in one line.
+fn done(mut s: State, line: str) { if understood(s, line) is .Some(m) { update(mut s, m, 0) } else { assert line == "" } }
+
+/// Takes the word `d` places further in the list of a setting, round its ends.
+fn go_round(mut s: State, key: u32, d: i64) {
+    let i = s.board.picked() ?? 0
+    let name = s.board.net.nodes[i].kind.params()[key]
+    if control(s.board.net, i, name) is .Choice { of } {
+        let now = unquoted(current(s.board.net.nodes[i], name))
+        let at: i64 = 0
+        for k in 0..of.len() { if of[k] == now { at = k.to_i64() } }
+        let n = of.len().to_i64()
+        update(mut s, Msg.Choose { key, word: of[((at + d + n) % n).to_u64()].clone() }, 0)
+    }
 }
 
-/// Drags from one point of the board to another.
-priv fn carry(mut s: State, a: (f32, f32), b: (f32, f32)) {
-    let (qx, qy) = seen(s, b)
-    press(mut s, a)
-    update(mut s, Msg.Haul { px: qx, py: qy }, 0)
-    update(mut s, Msg.Drop, 0)
-}
-
-priv fn plug(s: State, id: str) -> (f32, f32) { lay_out(s.board.net).cards[node(s, id)].plug() }
-priv fn socket(s: State, id: str, port: str) -> (f32, f32) {
-    let i = node(s, id)
-    let ports = s.board.net.nodes[i].kind.ports()
-    for p in 0..ports.len() { if ports[p].name == port { return lay_out(s.board.net).cards[i].socket(p) } }
-    (0.0, 0.0)
-}
-priv fn middle(s: State, id: str) -> (f32, f32) { let c = lay_out(s.board.net).cards[node(s, id)]; (c.x + 70.0, c.y + 10.0) }
-
-test "cards never overlap, and every plug and socket can be touched" {
+test "cards never overlap, and every plug and socket is on its own" {
     provide { std.sys.SystemFs } {
         for path in ["films/launch_01.json", "films/germination_02.json", "films/layers_01.json"] {
             let g = pblood.graph.from_film(std.sys.Fs.read_text(path)?)?
@@ -56,8 +44,8 @@ test "cards never overlap, and every plug and socket can be touched" {
                     let b = l.cards[j]
                     assert a.x != b.x || a.y + a.h <= b.y || b.y + b.h <= a.y
                 }
-                if g.nodes[i].kind.gives() is .Some(_) { let (x, y) = a.plug(); assert touch(g, l, x, y) == .Plug { node: i } }
-                for p in 0..g.nodes[i].kind.ports().len() { let (x, y) = a.socket(p); assert touch(g, l, x, y) == .Socket { node: i, port: p } }
+                // the window puts the sockets there: a head of 22, a note of 15, then 14 for each
+                assert a.h >= 22.0 + 15.0 + 14.0 * g.nodes[i].kind.ports().len().to_f32()
                 assert a.y + a.h <= l.h + 0.01 && a.x + CARD_W <= l.w + 0.01
             }
         }
@@ -90,7 +78,7 @@ test "every setting of every kind has a control and, unless it must be written, 
 
 test "selecting a node brings the playhead into its shot, and its dials rewrite the film" {
     let s = opened()?
-    press(mut s, middle(s, "s1.merge1"))
+    press(mut s, "s1.merge1")
     assert s.board.pick == "s1.merge1" && s.film.cursor(s.frame).shot == 1 && s.film.cursor(s.frame).local_t == 0.5
     let ks = shown_knobs(s)
     assert ks.len() == 9 && ks[0].label == "amount" && ks[0].value == 1.0
@@ -108,7 +96,7 @@ test "selecting a node brings the playhead into its shot, and its dials rewrite 
 
 test "a track shows its value at the playhead and takes keys" {
     let s = opened()?
-    press(mut s, middle(s, "s1.track0"))
+    press(mut s, "s1.track0")
     let t = shown_knobs(s)[0].target
     assert shown_knobs(s)[0].label == "exposure" && shown_knobs(s)[0].value == 0.5
     update(mut s, Msg.NodeKey, 0)
@@ -117,19 +105,19 @@ test "a track shows its value at the playhead and takes keys" {
     let keys = s.film.shots[1].tracks[0].keys.clone()
     assert keys.len() == 3 && keys[1].t == 0.5 && keys[1].v == 0.5 && keys[2].v == 1.0
     // another parameter starts from its own natural value
-    update(mut s, Msg.Choose { key: 0, d: 1 }, 0)
+    go_round(mut s, 0, 1)
     assert s.film.shots[1].tracks[0].param == .Contrast && s.film.shots[1].tracks[0].keys.len() == 1 && s.film.shots[1].tracks[0].keys[0].v > 0.9
 }
 
 test "choices go round, and a generator finds the memory it needs" {
     let s = opened()?
-    press(mut s, middle(s, "s0.gen"))
-    update(mut s, Msg.Choose { key: 0, d: 1 }, 0)
+    press(mut s, "s0.gen")
+    go_round(mut s, 0, 1)
     assert s.film.shots[0].generator == .Laminar && s.board.net.find("s0.gen.memory") is .Some(_) && s.board.pick == "s0.gen"
-    update(mut s, Msg.Choose { key: 0, d: -1 }, 0)
-    update(mut s, Msg.Choose { key: 0, d: -1 }, 0)
+    go_round(mut s, 0, -1)
+    go_round(mut s, 0, -1)
     assert s.film.shots[0].generator == .Gel
-    update(mut s, Msg.Choose { key: 0, d: -1 }, 0)
+    go_round(mut s, 0, -1)
     assert s.film.shots[0].generator == .Physarum
 }
 
@@ -141,11 +129,11 @@ priv fn key_of(name: str) -> u32 {
 
 test "the settings of a gel come and go with it" {
     let s = opened()?
-    press(mut s, middle(s, "s0.gen"))
+    press(mut s, "s0.gen")
     let before = shown_knobs(s).len()
-    update(mut s, Msg.Choose { key: 0, d: -1 }, 0)
+    go_round(mut s, 0, -1)
     assert s.film.shots[0].generator == .Gel && shown_knobs(s).len() == before + 1
-    update(mut s, Msg.Choose { key: key_of("pattern"), d: 1 }, 0)
+    go_round(mut s, key_of("pattern"), 1)
     assert s.film.shots[0].gel.pattern == .Smear
     // a colour half typed leaves the film as it was
     let dye = s.film.shots[0].gel.dye
@@ -153,34 +141,34 @@ test "the settings of a gel come and go with it" {
     assert s.film.shots[0].gel.dye == dye
     update(mut s, Msg.Words { key: key_of("dye"), text: "#123456" }, 0)
     assert s.film.shots[0].gel.dye.text() == "#123456" && !s.board.draft
-    update(mut s, Msg.Choose { key: 0, d: 1 }, 0)
+    go_round(mut s, 0, 1)
     assert s.film.shots[0].generator == .Cells && !s.doc.text.contains("pattern") && !s.doc.text.contains("dye") && !s.board.draft
     // and with the button of the shot tab
-    for _ in 0..7 { update(mut s, Msg.NextGen, 0) }
+    update(mut s, Msg.SetGen { word: "gel" }, 0)
     assert s.film.shots[0].generator == .Gel
     update(mut s, Msg.Words { key: key_of("dye"), text: "#123456" }, 0)
-    update(mut s, Msg.NextGen, 0)
+    update(mut s, Msg.SetGen { word: "cells" }, 0)
     assert s.film.shots[0].generator == .Cells
 }
 
 test "the buttons add pieces and select them" {
     let s = opened()?
-    press(mut s, middle(s, "s0.gen"))
+    press(mut s, "s0.gen")
     update(mut s, Msg.Make { what: .Layer }, 0)
     assert s.film.shots[0].layers.len() == 1 && s.board.pick == "s0.gen1" && !s.board.draft
     update(mut s, Msg.Make { what: .Field }, 0)
     assert s.film.shots[0].layers[0].fields.len() == 1
     // the sound reaches the specimen of a layer, or its light through the merge
-    press(mut s, middle(s, "s0.gen1"))
+    press(mut s, "s0.gen1")
     update(mut s, Msg.Make { what: .Audio }, 0)
     assert s.film.audio == "synth" && s.film.shots[0].audio.len() == 0 && s.film.shots[0].layers[0].audio[0].param == .Scale
-    press(mut s, middle(s, "s0.merge1"))
+    press(mut s, "s0.merge1")
     update(mut s, Msg.Make { what: .Audio }, 0)
     assert s.film.shots[0].layers[0].audio.len() == 2 && s.film.shots[0].layers[0].audio[1].param == .Glow
     // and may drive anything else its reader owns
     let names = match control(s.board.net, s.board.picked() ?? 0, "param") { .Choice { of } => of, _ => [] }
     assert names.len() == 6 && names[5] == "glow"
-    press(mut s, middle(s, "s0.optics"))
+    press(mut s, "s0.optics")
     update(mut s, Msg.Make { what: .Audio }, 0)
     assert s.film.shots[0].audio.len() == 1
     update(mut s, Msg.Make { what: .Shot }, 0)
@@ -198,8 +186,7 @@ test "a button never leaves the film unfinished, whatever is selected" {
             if s.board.net.nodes[i].kind == .Output { continue }
             let t = opened()?
             let id = t.board.net.nodes[i].id.clone()
-            press(mut t, middle(t, id))
-            update(mut t, Msg.Drop, 0)
+            press(mut t, id)
             update(mut t, Msg.Make { what }, 0)
             // added and selected, or refused with a reason
             if t.board.draft || (t.doc.dirty() && t.board.pick == id) || (!t.doc.dirty() && t.status.is_empty()) { assert "${what.label()} on $id: ${t.status} ${t.board.why}" == "" }
@@ -210,21 +197,21 @@ test "a button never leaves the film unfinished, whatever is selected" {
 
 test "a trail selected is what new signals drive" {
     let s = opened()?
-    press(mut s, middle(s, "s0.gen"))
+    press(mut s, "s0.gen")
     update(mut s, Msg.Make { what: .Trail }, 0)
     let id = s.board.pick.clone()
     assert s.board.net.nodes[s.board.picked() ?? 0].kind == .Feedback
     update(mut s, Msg.Make { what: .Track }, 0)
     assert s.board.net.nodes[s.board.picked() ?? 0].word("param", "") == "trail"
-    press(mut s, middle(s, id))
+    press(mut s, id)
     update(mut s, Msg.Make { what: .Audio }, 0)
     let k = s.film.shots[0].audio.len()
     assert s.film.shots[0].audio[k - 1].param == .Trail && s.film.shots[0].audio[k - 1].amount == -0.8
     // the next one drives something else, from what the trail is set to
-    press(mut s, middle(s, id))
+    press(mut s, id)
     update(mut s, Msg.Make { what: .Track }, 0)
     assert s.board.net.nodes[s.board.picked() ?? 0].word("param", "") == "trail_drift_x"
-    choose(mut s, 0, 1, 0)
+    go_round(mut s, 0, 1)
     assert s.board.net.nodes[s.board.picked() ?? 0].word("param", "") == "trail_drift_y" && !s.board.draft
     // the shot's own tab has its knob too
     let knobs = look_knobs(s.film, 0, 0.0)
@@ -235,7 +222,7 @@ test "a trail selected is what new signals drive" {
 
 test "the selection stays on the same node when the film renames it" {
     let s = opened()?
-    press(mut s, middle(s, "s1.merge1"))
+    press(mut s, "s1.merge1")
     let g = s.board.net.clone()
     g.remove_shot(0)?
     let after = pblood.graph.from_film(g.to_film()?)?
@@ -246,7 +233,7 @@ test "the selection stays on the same node when the film renames it" {
 
 test "a name typed for a node stays on it" {
     let s = opened()?
-    press(mut s, middle(s, "s1.merge1"))
+    press(mut s, "s1.merge1")
     // one letter after the other, one step back
     for t in ["v", "ve", "vei", "vein", "veins"] { update(mut s, Msg.Name { text: t.clone() }, 0) }
     assert s.board.pick == "veins" && s.doc.text.contains("\"merge\": \"veins\"") && title_of(s.board.net.nodes[s.board.picked() ?? 0]) == "veins  noise"
@@ -265,58 +252,57 @@ test "a name typed for a node stays on it" {
     assert s.board.pick == "veins" && s.status.contains("gives by itself") && s.board.typed == .Some("s0.gen")
     update(mut s, Msg.Name { text: "" }, 0)
     assert s.board.pick == "s1.merge1" && !s.doc.text.contains("names")
-    press(mut s, middle(s, "s1.gen"))
+    press(mut s, "s1.gen")
     assert s.board.typed is .None
 }
 
 test "a wire drawn by hand rewires the film" {
     let s = opened()?
-    // a field onto the body of the fern
-    update(mut s, Msg.Loose { kind: .Field }, 0)
+    done(mut s, "{\"act\":\"loose\",\"id\":\"field\"}")
     assert s.board.draft && s.board.why.contains("s0.new_field") && s.film.shots.len() == 2 && !s.doc.dirty()
-    carry(mut s, plug(s, "s0.new_field"), middle(s, "s0.gen"))
+    // dropped on the body, it finds the socket that takes it
+    done(mut s, "{\"act\":\"wire\",\"id\":\"s0.new_field\",\"to\":\"s0.gen\"}")
     assert !s.board.draft && s.film.shots[0].fields.len() == 1 && s.doc.dirty()
-    // lifted and dropped in the void, it leaves a draft; undo puts it back
-    carry(mut s, socket(s, "s0.gen", "fields"), (-300.0, 500.0))
+    // taken off, it leaves a draft; undo puts it back
+    let off = "{\"act\":\"unwire\",\"id\":\"s0.field0\",\"to\":\"s0.gen\",\"port\":\"fields\"}"
+    done(mut s, off)
     assert s.board.draft && s.film.shots[0].fields.len() == 1
     update(mut s, Msg.Undo, 0)
     assert !s.board.draft && s.board.net.find("s0.field0") is .Some(_)
-    carry(mut s, socket(s, "s0.gen", "fields"), (-300.0, 500.0))
-    update(mut s, Msg.Sweep, 0)
+    done(mut s, off)
+    done(mut s, "{\"act\":\"sweep\"}")
     assert !s.board.draft && s.film.shots[0].fields.len() == 0
 }
 
 test "a wire of the wrong type changes nothing and says why" {
     let s = opened()?
     let before = s.doc.text.clone()
-    carry(mut s, plug(s, "s0.clock"), socket(s, "s0.optics", "layer"))
+    done(mut s, "{\"act\":\"wire\",\"id\":\"s0.clock\",\"to\":\"s0.optics\",\"port\":\"layer\"}")
     assert s.status == "s0.optics.layer takes a Layer, but s0.clock gives a Time" && !s.board.draft
-    carry(mut s, plug(s, "s0.clock"), middle(s, "s0.optics"))
-    assert s.status == "s0.optics takes no Time"
-    carry(mut s, plug(s, "s0.gen"), (-300.0, 500.0))
-    assert s.status == "drop the wire on a node that takes a Layer" && s.doc.text == before
+    done(mut s, "{\"act\":\"wire\",\"id\":\"s0.clock\",\"to\":\"s0.optics\"}")
+    assert s.status == "s0.optics takes no Time" && s.doc.text == before
 }
 
 test "two shots can be put on one clock by hand" {
     let s = opened()?
-    carry(mut s, plug(s, "s0.clock"), socket(s, "s1.clock", "after"))
+    done(mut s, "{\"act\":\"wire\",\"id\":\"s0.clock\",\"to\":\"s1.clock\",\"port\":\"after\"}")
     assert s.film.shots[1].continues && s.board.net.nodes[node(s, "s1.clock")].one("after") == .Some("s0.clock")
 }
 
-test "the background pans, the wheel zooms around the pointer, and the lens can follow again" {
+test "the graph is told whole: every wire between nodes and sockets that are there" {
     let s = opened()?
-    let l0 = s.board.lens.on(lay_out(s.board.net), 0, W, H)
-    update(mut s, Msg.Grab { px: 1290.0, py: 415.0, w: W, h: H }, 0)
-    assert s.board.hold is .Pan { .. }
-    update(mut s, Msg.Haul { px: 1240.0, py: 415.0 }, 0)
-    update(mut s, Msg.Drop, 0)
-    assert (s.board.lens.x - (l0.x + 50.0 / l0.z)).abs() < 0.01
-    let under = s.board.lens.to_board(400.0, 200.0)
-    update(mut s, Msg.Wheel { px: 400.0, py: 200.0, dx: 0.0, dy: -60.0, zoom: true, w: W, h: H }, 0)
-    let after = s.board.lens.to_board(400.0, 200.0)
-    assert s.board.lens.z > l0.z && (after.0 - under.0).abs() < 0.01 && (after.1 - under.1).abs() < 0.01
-    update(mut s, Msg.Follow, 0)
-    assert s.board.lens.z == 0.0
+    let b = std.json.Value.parse(board_shown(s))?
+    let nodes = b.get("nodes") ?? std.json.Value.Null
+    let wires = b.get("wires") ?? std.json.Value.Null
+    assert nodes.len() == s.board.net.nodes.len() && wires.len() > nodes.len() / 2
+    for w in 0..wires.len() {
+        let x = wires.at(w) ?? std.json.Value.Null
+        let to = pblood.json.text(x, "to") ?? ""
+        let port = pblood.json.text(x, "port") ?? ""
+        let known = false
+        for p in s.board.net.nodes[node(s, to)].kind.ports() { if p.name == port { known = true } }
+        assert known && s.board.net.find(pblood.json.text(x, "from") ?? "") is .Some(_)
+    }
 }
 
 test "leaving with a draft asks first, and other tabs keep it" {
@@ -331,35 +317,13 @@ test "leaving with a draft asks first, and other tabs keep it" {
     assert !s.board.draft && s.board.net.find("s0.new_merge") is .None
 }
 
-test "a bundle of wires fits in a canvas" {
-    let c = ui.canvas.Ctx.new(ui.Rect { x: 0.0, y: 0.0, w: 3000.0, h: 2000.0 }, 0)
-    let l = Lens { x: 0.0, y: 0.0, z: ZOOM_MAX }
-    for i in 0..BUNDLE { Strand { a: (1800.0, 0.0), b: (0.0, 1200.0), color: ink(255, 255, 255, 1.0), width: 2.0, dashed: i % 2 == 0 }.draw(l, mut c) }
-    assert c.len() >= BUNDLE && c.len() < ui.canvas.CTX_STROKES
-}
-
-test "the wheel and the pointer reach the board through the window" {
-    let s = opened()?
-    let sh = ui.FakeShell {}
-    let w = ui.Scene.new<Msg>(1660.0, 858.0)
-    for _ in 0..2 { let _ = w.step_outline_with(s, mut sh, ui.OutlineText {}) { s, mut v => draw(s, mut v) } }
-    let feed: Vec<ui.Input> = [ui.Input.Move { x: 1200.0, y: 640.0 }, ui.Input.Wheel { x: 1200.0, y: 640.0, dy: 30.0, dx: 12.0, precise: true }]
-    for ev in feed { w.input_with(mut s, ev.clone(), { s, mut v => draw(s, mut v) }, { mut s, move m, move c => { update(mut s, m, 0); c } }) }
-    let l = s.board.lens
-    let start = (Lens {}).on(lay_out(s.board.net), 0, W, H)
-    assert l.z > 0.0 && l.y > start.y && l.x > start.x
-    // cmd and wheel up: closer
-    w.input_with(mut s, ui.Input.Wheel { x: 1200.0, y: 640.0, dy: -30.0, precise: false }, { s, mut v => draw(s, mut v) }, { mut s, move m, move c => { update(mut s, m, 0); c } })
-    assert s.board.lens.z > l.z
-}
-
 test "an opening point and caption times show up once they mean something" {
     let s = opened()?
-    press(mut s, middle(s, "s1.merge1"))
+    press(mut s, "s1.merge1")
     assert shown_knobs(s).len() == 9
     let i = s.board.picked() ?? 0
     let keys = s.board.net.nodes[i].kind.params()
-    for k in 0..keys.len() { if keys[k] == "merge" { update(mut s, Msg.Choose { key: k.to_u32(), d: -1 }, 0) } }
+    for k in 0..keys.len() { if keys[k] == "merge" { go_round(mut s, k.to_u32(), -1) } }
     assert s.film.shots[1].layers[0].merge == .Depth && shown_knobs(s).len() == 6
     update(mut s, Msg.Undo, 0)
     let ks = shown_knobs(s)

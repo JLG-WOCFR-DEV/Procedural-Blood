@@ -54,7 +54,6 @@
 
 #include "generated/contract.h"
 
-extern uint64_t blood_mac_set_external_texture(uint64_t host, uint64_t slot, uint64_t kind, uint64_t object, uint64_t flags);
 
 // The MSL contract this file was built against; `create` refuses a different one.
 static const char kBuiltHeader[] = {
@@ -130,7 +129,7 @@ typedef struct {
     id<MTLComputePipelineState> opd_down, opd_blur, optics;
     id<MTLComputePipelineState> dof_pre, dof_blur, dof_comp;
     id<MTLComputePipelineState> hal_down, hal_down8, hal_blur;
-    id<MTLComputePipelineState> finish[PB_OUT_COUNT], histogram;
+    id<MTLComputePipelineState> finish[PB_OUT_COUNT], histogram, show;
 } PbPipelines;
 
 typedef struct {
@@ -190,6 +189,8 @@ typedef struct {
     id<MTLTexture> hal_a, hal_b, hal_8a, hal_8b;
     id<MTLTexture> exportt;
     id<MTLTexture> disp[PB_DISPLAY_RING];
+    id shown, shown_cache; // buffers handed to the window: CVPixelBufferPool, CVMetalTextureCache
+    id<MTLCommandQueue> shown_queue;
     id<MTLBuffer> bins[PB_READBACK_SLOTS]; // studio histogram, one per display slot
     uint32_t hist_cache[512];
     bool hist_valid;
@@ -338,6 +339,7 @@ static bool build_pipelines(id<MTLDevice> dev, const uint8_t *header, size_t hea
     if (!(tmp.hal_down8 = make_pipe(dev, lib, @"hal_down8", err))) return false;
     if (!(tmp.hal_blur = make_pipe(dev, lib, @"hal_blur", err))) return false;
     if (!(tmp.histogram = make_pipe(dev, lib, @"histogram", err))) return false;
+    if (!(tmp.show = make_pipe(dev, lib, @"show", err))) return false;
     for (int i = 0; i < PB_OUT_COUNT; i++) {
         MTLFunctionConstantValues *fc = [[MTLFunctionConstantValues alloc] init];
         BOOL display = i == PB_OUT_DISPLAY, linear = i == PB_OUT_LINEAR;
@@ -2053,11 +2055,48 @@ uint64_t pb_engine_stats(uint64_t h, float *out, size_t n) {
     return PB_PASS_COUNT + 3;
 }
 
-uint64_t pb_engine_present(uint64_t h, uint64_t host, uint64_t slot) {
+// The picture last rendered for display, as an 8-bit sRGB buffer the window can show without another
+// copy. The caller releases it; the pool takes it back once the window has let go of it too.
+uint64_t pb_engine_picture(uint64_t h) {
     PbEngine *e = engine_of(h);
-    if (!e || host == 0 || e->output != PB_OUT_DISPLAY) return 0;
-    id<MTLTexture> t = e->disp[e->last_disp];
-    return blood_mac_set_external_texture(host, slot, 0, (uint64_t)(uintptr_t)(__bridge void *)t, 3);
+    if (!e || e->output != PB_OUT_DISPLAY || !e->disp[e->last_disp]) return 0;
+    @autoreleasepool {
+        if (!e->shown) {
+            NSDictionary *want = @{
+                (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+                (id)kCVPixelBufferWidthKey: @(e->width), (id)kCVPixelBufferHeightKey: @(e->height),
+                (id)kCVPixelBufferMetalCompatibilityKey: @YES, (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+            };
+            NSDictionary *tags = @{(id)kCVPixelBufferMetalCompatibilityKey: @YES, (id)kCVMetalTextureUsage: @(MTLTextureUsageShaderWrite)};
+            CVPixelBufferPoolRef pool = NULL;
+            CVMetalTextureCacheRef cache = NULL;
+            CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)want, &pool);
+            CVMetalTextureCacheCreate(NULL, NULL, e->device, (__bridge CFDictionaryRef)tags, &cache);
+            e->shown = CFBridgingRelease(pool);
+            e->shown_cache = CFBridgingRelease(cache);
+            // a queue of its own: the frame being drawn ahead must not be waited for
+            e->shown_queue = [e->device newCommandQueue];
+            if (!e->shown || !e->shown_cache || !e->shown_queue) { e->shown = nil; return 0; }
+        }
+        CVPixelBufferRef buf = NULL;
+        CVMetalTextureRef view = NULL;
+        if (CVPixelBufferPoolCreatePixelBuffer(NULL, (__bridge CVPixelBufferPoolRef)e->shown, &buf) != kCVReturnSuccess) return 0;
+        CVMetalTextureCacheCreateTextureFromImage(NULL, (__bridge CVMetalTextureCacheRef)e->shown_cache, buf, NULL, MTLPixelFormatBGRA8Unorm, e->width, e->height, 0, &view);
+        if (!view) { CVPixelBufferRelease(buf); return 0; }
+        CVBufferSetAttachment(buf, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, kCVAttachmentMode_ShouldPropagate);
+        id<MTLCommandBuffer> cb = [e->shown_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:e->p.show];
+        [enc setTexture:e->disp[e->last_disp] atIndex:0];
+        [enc setTexture:CVMetalTextureGetTexture(view) atIndex:1];
+        dispatch2d(enc, e->p.show, e->width, e->height);
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        CFRelease(view);
+        if (cb.status != MTLCommandBufferStatusCompleted) { CVPixelBufferRelease(buf); return 0; }
+        return (uint64_t)(uintptr_t)buf;
+    }
 }
 
 // Counts of the picture last rendered for display: 128 bins of R, G, B, then luma.

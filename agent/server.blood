@@ -587,7 +587,7 @@ priv fn format_named(s: str) -> pblood.export.Format fails { Refused } {
     pblood.export.Format.parse(s) ?? fail Refused { msg: "unknown format '$s' (h264, hevc, prores, ffv1, png16, exr)" }
 }
 
-priv fn preview(mut s: State, a: PreviewArgs, mut p: Progress) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, mcp.stdio.Error } {
+priv fn preview(mut s: State, a: PreviewArgs, mut p: Progress) -> mcp.Tool.Result needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused } {
     let f = load(a.film)?
     let last = span(f, a.from, a.to)?
     let (e, r) = ready(mut s, f, PREVIEW_W, PREVIEW_H)?
@@ -655,7 +655,7 @@ priv fn export(mut s: State, a: ExportArgs, mut p: Progress) -> mcp.Tool.Result 
 priv fn not_started(e: std.sys.IoError) -> Refused { Refused { msg: "cannot start the export: ${e.kind} ${e.path}" } }
 
 /// The last `progress N/M left SECONDS` line of a log and everything else.
-priv fn read_log(path: str) -> (u64, u64, u64, str) needs { std.sys.Fs } {
+pub fn read_log(path: str) -> (u64, u64, u64, str) needs { std.sys.Fs } {
     let done: u64 = 0
     let total: u64 = 0
     let left: u64 = 0

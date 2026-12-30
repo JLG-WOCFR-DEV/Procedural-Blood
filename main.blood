@@ -3,6 +3,7 @@
 ///   pblood [view] [--film PATH] [--lut PATH] [--size WxH] [--frame N] [--fast] [--debug 0..5]
 ///                 [--compare A,B] [--shot N] [--seed S] [--spread 0..1]    two variations of a shot, as `vary` numbers them
 ///                 [--shape wide|square|tall]    also for render, estimate, bench and focus: turns the size, whatever gave it
+///                                                  the studio; without a film, it opens on the list of films
 ///                 [--replay PATH] [--headless]    test the studio: play an event script, without a window
 ///   pblood render [--film PATH] [--lut PATH] [--from A] [--to B] [--size WxH]
 ///                 [--format png16|exr|ffv1|prores|hevc|h264|draft] [--preset proxy|review|master]
@@ -38,7 +39,7 @@
 ///   pblood lut    [--look petrol|amber] [--out PATH]                     write default petrol/emerald LUT as .cube
 namespace pblood
 
-pub const VERSION: str = "0.5.0"
+pub const VERSION: str = "0.6.0"
 
 pub struct Args {
     pub cmd: str = "view"
@@ -483,7 +484,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     let a = parse_args(argv) catch {
         Usage { msg } => { say("pblood: $msg"); return 2 }
     }
-    provide { ui.WindowHost, pblood.engine.Native, std.tasks.PoolTasks } {
+    provide { pblood.engine.Face, pblood.engine.Native, std.tasks.PoolTasks } {
         try {
             if a.cmd == "header" { cmd_header()? }
             else if a.cmd == "score" { cmd_score(a)? }

@@ -47,6 +47,8 @@ pub enum Edit {
     /// Merges fields into it, or appends a new shot when `index` is the number of shots.
     Patch { json: str }
     Remove
+    /// Puts it at place `to`, the others closing up.
+    Move { to: u64 }
     /// Replaces the keys of one parameter; an empty list removes the track.
     Keys { param: str, json: str }
     /// The same for extra layer `layer`, from 0.
@@ -85,6 +87,11 @@ pub fn apply(film: str, index: u64, e: Edit) -> str fails { Refused } {
             for i in 0..shots.len() { if i != index { kept.push(shots[i].clone()) } }
             shots = kept
         },
+        .Move { to } => {
+            if to >= shots.len() { fail Refused { msg: "no place $to: the film has ${shots.len()} shots" } }
+            let it = shots.remove(index) ?? ""
+            shots.insert(to, it) ?? ()
+        },
         .Keys { param, json } => { shots[index] = with_keys(shots[index], param, json)? },
         .LayerKeys { layer, param, json } => {
             let layers = pblood.json.items(parsed(shots[index])?, "layers")
@@ -93,6 +100,8 @@ pub fn apply(film: str, index: u64, e: Edit) -> str fails { Refused } {
             shots[index] = merge(shots[index], pblood.json.object(["layers"], [pblood.json.list(layers)]))?
         },
     }
+    // the shot that now opens the film has none before it to continue
+    if e is .Remove | .Move { .. } && shots.len() > 0 { shots[0] = merge(shots[0], "{\"continues\":null}")? }
     checked(merge(film, pblood.json.object(["shots"], [pblood.json.list(shots)]))?)?
 }
 

@@ -2586,3 +2586,14 @@ kernel void histogram(texture2d<half, access::read> pic [[texture(0)]],
     uint4 b = min(uint4(float4(c, luma(c)) * 128.0), 127u);
     for (uint k = 0; k < 4; k++) atomic_fetch_add_explicit(&bins[k * 128u + b[k]], 1u, memory_order_relaxed);
 }
+
+// The studio's window takes 8 bits: the rounding is spread over the neighbours, or a dark gradient
+// would show steps. Never part of an export.
+kernel void show(texture2d<half, access::read> pic [[texture(0)]],
+                 texture2d<half, access::write> out [[texture(1)]],
+                 uint2 id [[thread_position_in_grid]]) {
+    if (id.x >= out.get_width() || id.y >= out.get_height()) return;
+    float3 c = srgb_encode(max(float3(pic.read(id).rgb), 0.0));
+    float d = fract(52.9829189 * fract(dot(float2(id), float2(0.06711056, 0.00583715)))) - 0.5;
+    out.write(half4(half3(clamp(c + d / 255.0, 0.0, 1.0)), 1.0h), id);
+}

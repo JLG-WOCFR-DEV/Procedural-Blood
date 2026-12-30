@@ -4,7 +4,9 @@
 /// checkpointed Class B ping-pong simulations), and streams readbacks.
 namespace pblood.engine
 
-pub extern service Native {
+/// Shareable so that the studio can draw beside its window: an engine is used by the task that opened
+/// it and no other, and only the studio plays sound.
+pub shareable extern service Native {
     fn create(w: u64, h: u64, header: [u8], source: [u8], strict: u64, mut err: [u8], mut err_len: u64) -> u64 = "pb_engine_create"
     fn reload(h: u64, header: [u8], source: [u8], strict: u64, mut err: [u8], mut err_len: u64) -> u64 = "pb_engine_reload"
     fn destroy(h: u64) = "pb_engine_destroy"
@@ -25,7 +27,7 @@ pub extern service Native {
     fn last_error(h: u64, mut out: [u8]) -> u64 = "pb_engine_last_error"
     fn system(h: u64, mut out: [u8]) -> u64 = "pb_engine_system"
     fn stats(h: u64, mut out: [f32]) -> u64 = "pb_engine_stats"
-    fn present(h: u64, host: u64, slot: u64) -> u64 = "pb_engine_present"
+    fn picture(h: u64) -> u64 = "pb_engine_picture"
     fn histogram(h: u64, mut out: [u32]) -> u64 = "pb_engine_histogram"
     fn set_display_flags(h: u64, flags: u64) -> u64 = "pb_engine_set_display_flags"
     fn flush(h: u64) -> u64 = "pb_engine_flush"
@@ -127,7 +129,7 @@ pub fn Engine.system(e: Engine) -> str needs { Native } {
 pub enum Output {
     /// Graded 16-bit picture, for `readback*`.
     Export
-    /// Linear texture for `present`.
+    /// Linear texture for `picture`.
     Display
     /// Scene-linear half floats before the film curve, grade, graphics and grain.
     Linear

@@ -87,23 +87,3 @@ fn aside_note(s: State) -> str {
     }
     if shown == 0 { "shot ${q.shot + 1}: nothing" } else if shown == 1 { "shot ${q.shot + 1}: $seen alone" } else { "shot ${q.shot + 1}: without $out" }
 }
-
-/// Under the tabs' buttons, whatever the tab: the picture is not the film's.
-fn aside_row(s: State, mono: ui.StyleId, mut v: ui.View<Msg>) {
-    if !aside(s) { return }
-    v.row("aside", ui.Box { gap: 5.0, align: .Center }) { mut v =>
-        v.button("all_b", "show all", Msg.ShowAll)
-        v.text("aside_t", aside_note(s), mono)
-    }
-}
-
-/// The two buttons of the selected specimen.
-fn aside_buttons(s: State, mut v: ui.View<Msg>) {
-    let (shot, on) = specimen_in_hand(s) ?? return
-    let q = s.aside.unseen
-    let rest = ((1u32 << (s.film.shots[shot].layers.len() + 1).to_u32()) - 1) ^ (1u32 << on.to_u32())
-    v.row("aside_two", ui.Box { gap: 5.0, align: .Center }) { mut v =>
-        v.button("alone_b", if q.shot == shot && q.which == rest { "show all" } else { "show alone" }, Msg.Alone)
-        v.button("out_b", if q.has(shot, on) { "take back" } else { "hide" }, Msg.LeaveOut)
-    }
-}

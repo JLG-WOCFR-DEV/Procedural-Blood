@@ -115,17 +115,6 @@ fn State.not_exported(s: State) -> str {
 /// `path` for a shell.
 priv fn quoted(path: str) -> str { "'${path.replace("'", "'\\''")}'" }
 
-/// The two variations, the one on screen lit, over what tells them apart.
-fn sides_row(s: State, mono: ui.StyleId, mut v: ui.View<Msg>) {
-    if !paired(s) { return }
-    v.row("sides", ui.Box { gap: 5.0, align: .Center }) { mut v =>
-        ui.kit.segments(mut v, "which", ["${s.sides[0].id}", "${s.sides[1].id}"], s.shown, 110.0, .Dark, { i => Msg.Show { i } })
-        v.button("keep_b", "keep ${s.sides[s.shown].id}", Msg.KeepSide)
-        v.button("stop_b", "neither", Msg.EndCompare)
-    }
-    v.text("tags", "shot ${s.sides_shot + 1}   ${s.sides[s.shown].tags}", mono)
-}
-
 /// The engine of the hidden one: opened with a comparison, closed with it. `e` is the engine of the
 /// other, and `ready` what does not differ between the two.
 fn seat(s: State, e: pblood.engine.Engine, ready: pblood.assets.Prepared, mut beside: Vec<Stage>) needs { pblood.engine.Native, std.sys.Fs } fails { OpenError } {

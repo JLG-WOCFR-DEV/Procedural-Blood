@@ -1,0 +1,15 @@
+/// The studio's window as a Blood service (`native/pb_face.m`): Rune draws it, on the main thread,
+/// from what the studio shows it, and tells the studio what was done in it. See `studio/`.
+namespace pblood.engine
+
+/// Its functions may be called from any thread once `open` has returned.
+pub shareable extern service Face {
+    fn open(path: [u8], mut err: [u8]) -> u64 = "pb_face_open"
+    fn settle(mut err: [u8]) -> u64 = "pb_face_settle"
+    fn run(title: [u8]) -> u64 = "pb_face_run"
+    fn take(mut out: [u8], wait_ns: u64) -> u64 = "pb_face_take"
+    fn show(json: [u8]) = "pb_face_show"
+    fn picture(buffer: u64, id: u64) = "pb_face_picture"
+    fn gone() = "pb_face_gone"
+    fn home(mut out: [u8]) -> u64 = "pb_face_home"
+}

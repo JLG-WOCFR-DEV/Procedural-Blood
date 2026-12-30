@@ -13,7 +13,7 @@ partie, le manque est écrit. `[ ]` : à faire. Une cible n'est jamais présent�
 | M3 | Six générateurs, simulations à checkpoints | fait, corrigé en M4 (voir § 2) |
 | M4 | Transitions G-buffer, champs, pistes, audio, titres, film `launch_01` | fait |
 | **M5** | **Budgets GPU, Physarum à agents, serveur MCP, archivage, master 4K60** | **fait, trois réserves (voir § 4)** |
-| M6 | Lever les réserves de M5, studio interactif, puis graphe nodal | **en cours** : budgets 4K, studio et graphe typé faits (voir § 5) |
+| M6 | Lever les réserves de M5, studio interactif, puis graphe nodal | **en cours** : budgets 4K, studio, graphe typé et application faits (voir § 5) |
 | M7 | Satellite JEPA **optionnel** : carte visuelle des presets, critique temporel | **à l'étude**, après M6, soumis à un Go/No-Go (voir § 6) |
 
 Les [idées d’amélioration](#idées-damélioration) restent à choisir, indépendamment de M7.
@@ -158,7 +158,7 @@ le studio en M6.
 - [ ] **Autres réserves de M5** : références de performance refaites sur une machine au repos (`suite` mesure maintenant
   `transfer` au début, sa ligne n'est plus comparable aux références de M5), master relu dans
   Resolve sur une machine qui l'a. Le master existant a été rendu avec le shader de M5.
-- [x] **Studio léger** (`pkg/ui`). Curseurs en direct sur le plan courant, clés d'animation, bande de timeline (plans,
+- [x] **Studio léger** (`pkg/ui`, remplacé depuis par une application, voir « Monter et comparer dans le studio »). Curseurs en direct sur le plan courant, clés d'animation, bande de timeline (plans,
   transitions, forme d'onde, clés), histogramme calculé sur le GPU.
   - Les réglages passent par la même fonction d'édition que le MCP. `⌘S` n'écrit que les valeurs touchées. Annulation, refus
     d'écraser un fichier modifié ailleurs, copie de secours à la fermeture.
@@ -369,6 +369,19 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
 
 ### Monter et comparer dans le studio
 
+- [x] **Une vraie application.** Demandé : « je vois un film mais je ne vois pas d'éditeur procédural », puis « convertis ça en Blood avec Rune pour
+  l'interface ». `studio/build.sh` fabrique `Procedural Blood.app`, qui s'ouvre sur la liste des films : en ouvrir un, le dupliquer, en commencer un.
+  - **Partage** : toute la logique reste en Blood (ce qu'un geste modifie, l'annulation, le graphe, la lecture, les exports). [Rune](https://github.com/anomalyco/rune),
+    en Rust, dessine la fenêtre et rapporte les gestes. Les deux se parlent en JSON, un objet par geste ; `--replay` rejoue les mêmes lignes.
+    `pkg/ui` n'est plus utilisé. Rendus, exports et `pblood mcp` fonctionnent sans la bibliothèque de la fenêtre.
+  - **Nouveau par rapport à l'ancien studio** : accueil avec vignettes, nouveau film, export depuis la fenêtre (H.264, HEVC, ProRes, HD ou 4K) pendant
+    qu'on travaille, ajout, déplacement et retrait de plans, titres ajoutés et écrits sur place, question avant de perdre des modifications.
+  - **Vérifié sur la vraie chaîne** (moteur, bibliothèque et surface d'image réunis, fenêtre pilotée hors écran) : `pulse_01` à 60 images par seconde,
+    panneau ou graphe affiché ; film ouvert en 0,3 s ; export de 4 s de film en 1080p en 5 à 6 s, fichier relu ; un export arrêté laisse intact le précédent.
+    L'application a été lancée depuis `/` comme par le Finder, dans le projet et hors du projet. `pblood golden` : 116 images sur 116 identiques.
+  - **Trouvé en testant** : quitter coupait un export sans prévenir et laissait un fichier tronqué sous le nom définitif. Corrigé.
+  - **Limites** : la première compilation de la fenêtre dure une dizaine de minutes et demande Rust ; l'application est signée localement, pas
+    notariée ; les cartes du graphe restent placées automatiquement ; un fil se débranche en le choisissant, plus en tirant sa prise.
 - [x] **Rejouer un raccord en boucle.** Touche `L` près d'une coupe, bande à tracer au-dessus de la timeline, ou `I` et `O` ; `C` copie les bornes
   pour `render --from … --to …`, que `view` accepte aussi. Le son est un extrait que le lecteur répète lui-même, sans trou.
   Les états (traînées, simulations) de l'entrée et des coupes comprises dans la boucle restent épinglés tant qu'elle existe.

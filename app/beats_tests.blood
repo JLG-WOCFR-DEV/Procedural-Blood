@@ -41,7 +41,7 @@ test "under the magnet a length goes from beat to beat, by hand or by arrow key"
     s.frame = 300
     update(mut s, Msg.Pick { target: length }, 0)
     let k = pblood.contract.TransitionKind.Dissolve
-    update(mut s, Msg.NextTransition, 0)
+    update(mut s, Msg.SetCut { word: "dissolve" }, 0)
     assert s.film.shots[1].transition.kind == k && on_beat(s)
 }
 
@@ -63,7 +63,7 @@ test "a dial of tempo that comes back finds the same cuts" {
     assert s.film.lengths() == was
     // the key and the notes are the film's too
     let keys = pblood.graph.Kind.Soundtrack.params()
-    for k in 0..keys.len() { if keys[k] == "key" { update(mut s, Msg.Choose { key: k.to_u32(), d: 1 }, now) } }
+    for k in 0..keys.len() { if keys[k] == "key" { go_round(mut s, k.to_u32(), 1) } }
     assert s.film.score.key.label() == "D#" && s.doc.text.contains("\"score\"")
 }
 
