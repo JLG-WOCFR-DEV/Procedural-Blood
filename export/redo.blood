@@ -1,0 +1,410 @@
+/// What a new export of a sequence can keep of the one before it.
+///
+/// A frame is a function of what `pblood.shots.compose` answers, of the texts and LUTs it points to
+/// and of the engine: its key is a digest of exactly that. Nothing here knows what a transition, a
+/// shot that `continues` the one before or a soundtrack reaches: when they change a frame, they
+/// change its inputs. `Cause` only sorts those inputs, to say in a few words what changed.
+namespace pblood.export
+
+/// A part of what a frame is drawn from.
+@derive(Copy, Eq, Show)
+pub enum Cause {
+    /// Size, precision, build of the engine.
+    Engine
+    /// The instant of the shot this frame shows.
+    Moment
+    Transition
+    Specimen
+    Trail
+    Camera
+    Optics
+    Grade
+    Texts
+    /// The number of the frame, which the grain follows.
+    Grain
+    /// The sound the shot hears on this frame, when it listens.
+    Sound
+}
+
+pub fn Cause.all() -> Vec<Cause> { [.Engine, .Moment, .Transition, .Specimen, .Trail, .Camera, .Optics, .Grade, .Texts, .Grain, .Sound] }
+
+pub fn Cause.label(c: Cause) -> str {
+    match c {
+        .Engine => "size, precision or build", .Moment => "a moment no frame showed", .Transition => "transition", .Specimen => "specimen",
+        .Trail => "trail", .Camera => "camera", .Optics => "optics", .Grade => "grade", .Texts => "texts", .Grain => "grain", .Sound => "sound",
+    }
+}
+
+/// What a frame is drawn from: one digest of all of it, and a short one for each `Cause`.
+pub struct FrameKey { pub key: str, pub parts: Vec<str> }
+
+/// What every frame of an export shares.
+pub struct Ground {
+    pub width: u64 = 1920
+    pub height: u64 = 1080
+    /// EXR: the frame is taken before the film curve, so the grade, the texts and the grain do not
+    /// reach it.
+    pub linear: bool = false
+    /// Precision and build of the engine.
+    pub engine: str = ""
+    /// Digest of each LUT of `Film.luts`.
+    pub luts: Vec<str> = []
+}
+
+priv fn short(b: [u8]) -> str { std.text.to_hex(std.hash.blake3(b).to_vec())[0..8].clone() }
+
+priv fn put<T: bind.Pack>(mut parts: Vec<Vec<u8>>, c: Cause, x: T) { bind.Pack.pack(x, mut parts[c.ix()].items) }
+
+/// Moves out of `u`, into `parts`, everything but the specimen, which stays. `u` is one of the
+/// generators of a frame; only the first one goes through `finish`.
+priv fn sort_out(mut u: pblood.contract.FrameU, main: bool, linear: bool, mut parts: Vec<Vec<u8>>) {
+    let zero = pblood.shots.blank_frame()
+    let m = pblood.shots.blank_frame()
+    m.t = u.t; m.dt = u.dt; m.fps = u.fps; m.local_frame = u.local_frame
+    u.t = zero.t; u.dt = zero.dt; u.fps = zero.fps; u.local_frame = zero.local_frame
+    put(mut parts, .Moment, m)
+    let x = pblood.shots.blank_frame()
+    x.trans_kind = u.trans_kind; x.trans_p = u.trans_p; x.trans_soft = u.trans_soft; x.trans_seed = u.trans_seed
+    x.mode_b = u.mode_b; x.hidden = u.hidden; x.part_count = u.part_count
+    u.trans_kind = zero.trans_kind; u.trans_p = zero.trans_p; u.trans_soft = zero.trans_soft; u.trans_seed = zero.trans_seed
+    u.mode_b = zero.mode_b; u.hidden = zero.hidden; u.part_count = zero.part_count
+    put(mut parts, .Transition, x)
+    let r = pblood.shots.blank_frame()
+    r.trail = u.trail; r.trail_drift_x = u.trail_drift_x; r.trail_drift_y = u.trail_drift_y; r.trail_grow = u.trail_grow; r.trail_spin = u.trail_spin
+    u.trail = zero.trail; u.trail_drift_x = zero.trail_drift_x; u.trail_drift_y = zero.trail_drift_y; u.trail_grow = zero.trail_grow; u.trail_spin = zero.trail_spin
+    put(mut parts, .Trail, r)
+    let c = pblood.shots.blank_frame()
+    c.cam_x = u.cam_x; c.cam_y = u.cam_y; c.cam_zoom = u.cam_zoom; c.cam_roll = u.cam_roll
+    c.was_x = u.was_x; c.was_y = u.was_y; c.was_zoom = u.was_zoom; c.was_roll = u.was_roll
+    u.cam_x = zero.cam_x; u.cam_y = zero.cam_y; u.cam_zoom = zero.cam_zoom; u.cam_roll = zero.cam_roll
+    u.was_x = zero.was_x; u.was_y = zero.was_y; u.was_zoom = zero.was_zoom; u.was_roll = zero.was_roll
+    put(mut parts, .Camera, c)
+    let o = pblood.shots.blank_frame()
+    o.focus = u.focus; o.aperture = u.aperture; o.bokeh = u.bokeh; o.max_coc = u.max_coc; o.focus_whip = u.focus_whip; o.mode = u.mode
+    o.phase_gain = u.phase_gain; o.halo_radius = u.halo_radius; o.dark_gain = u.dark_gain; o.absorb = u.absorb; o.dic_angle = u.dic_angle
+    o.hal_threshold = u.hal_threshold; o.hal_gain = u.hal_gain; o.hal_radius = u.hal_radius; o.hal_warmth = u.hal_warmth
+    o.exposure = u.exposure; o.chrom_ab = u.chrom_ab; o.motion_blur = u.motion_blur
+    u.focus = zero.focus; u.aperture = zero.aperture; u.bokeh = zero.bokeh; u.max_coc = zero.max_coc; u.focus_whip = zero.focus_whip; u.mode = zero.mode
+    u.phase_gain = zero.phase_gain; u.halo_radius = zero.halo_radius; u.dark_gain = zero.dark_gain; u.absorb = zero.absorb; u.dic_angle = zero.dic_angle
+    u.hal_threshold = zero.hal_threshold; u.hal_gain = zero.hal_gain; u.hal_radius = zero.hal_radius; u.hal_warmth = zero.hal_warmth
+    u.exposure = zero.exposure; u.chrom_ab = zero.chrom_ab; u.motion_blur = zero.motion_blur
+    put(mut parts, .Optics, o)
+    // the slots of the LUTs are not theirs to keep: `key_of` puts what is in them
+    let g = pblood.shots.blank_frame()
+    g.contrast = u.contrast; g.grain = u.grain; g.vignette = u.vignette; g.lut_mix = u.lut_mix; g.lut_b_mix = u.lut_b_mix
+    g.noise_size = u.noise_size; g.grain_size = u.grain_size; g.ink = u.ink
+    let number = if u.grain == 0.0 { 0 } else { u.frame }
+    u.contrast = zero.contrast; u.grain = zero.grain; u.vignette = zero.vignette; u.lut_mix = zero.lut_mix; u.lut_b_mix = zero.lut_b_mix
+    u.noise_size = zero.noise_size; u.grain_size = zero.grain_size; u.ink = zero.ink
+    u.lut_a = 0; u.lut_b = 0; u.frame = 0; u.overlay_count = 0
+    if main && !linear {
+        put(mut parts, .Grade, g)
+        put(mut parts, .Grain, number)
+    }
+}
+
+fn Cause.ix(c: Cause) -> u64 {
+    let all = Cause.all()
+    for i in 0..all.len() { if all[i] == c { return i } }
+    0
+}
+
+priv fn hears(s: pblood.shots.Shot) -> bool {
+    if s.audio.len() > 0 { return true }
+    for l in s.layers { if l.audio.len() > 0 { return true } }
+    false
+}
+
+/// What `frame` is drawn from.
+pub fn key_of(film: pblood.shots.Film, a: pblood.shots.Assets, ground: Ground, frame: u64) -> FrameKey {
+    let x = pblood.shots.compose(film, a, frame, ground.width, ground.height, pblood.shots.Overrides {})
+    let parts: Vec<Vec<u8>> = []
+    for _ in Cause.all() { parts.push([]) }
+    parts[Cause.Engine.ix()] = std.bytes.of_str("${ground.engine} ${ground.width}x${ground.height} ${ground.linear}")
+    let (lut_a, lut_b) = (x.u.lut_a.to_u64(), if x.u.lut_b_mix > 0.0 { x.u.lut_b.to_u64() } else { x.u.lut_a.to_u64() })
+    let whole: Vec<pblood.contract.FrameU> = [x.u]
+    // `ub` is the same generator again when no transition runs
+    if x.u.trans_kind != 0 { whole.push(x.ub) }
+    for l in x.layers { whole.push(l) }
+    for i in 0..whole.len() {
+        let u = whole[i]
+        sort_out(mut u, i == 0, ground.linear, mut parts)
+        put(mut parts, .Specimen, u)
+    }
+    put(mut parts, .Specimen, x.layers_a)
+    put(mut parts, .Specimen, x.cells)
+    put(mut parts, .Specimen, x.segs)
+    put(mut parts, .Specimen, x.fields)
+    put(mut parts, .Transition, x.parts)
+    for t in x.trails {
+        // `since` is what the engine answers, not what it is asked
+        let whole_trail = t
+        whole_trail.since = 0
+        put(mut parts, .Trail, whole_trail)
+    }
+    if !ground.linear {
+        for i in [lut_a, lut_b] { if i < ground.luts.len() { put(mut parts, .Grade, ground.luts[i]) } }
+        let texts = film.texts(ground.width.to_f32(), ground.height.to_f32())
+        for o in x.overlays {
+            let bare = o
+            bare.slot = 0
+            put(mut parts, .Texts, bare)
+            if o.kind == 0 {
+                let t = texts[o.slot.to_u64()]
+                put(mut parts, .Texts, "${t.text}|${t.size}|${t.weight}|${t.tracking}")
+            }
+        }
+    }
+    if hears(film.shots[x.cursor.shot]) || (x.u.trans_kind != 0 && hears(film.shots[x.cursor.shot - 1])) {
+        for b in [pblood.sound.Band.Sub, .Bass, .Mid, .High, .Onset] { put(mut parts, .Sound, a.sound.at(b, frame)) }
+    }
+    let h = std.hash.Blake3.new()
+    let out: Vec<str> = []
+    // the sound only reaches the picture through the rest: hearing something else that changes nothing is no reason
+    for i in 0..parts.len() {
+        let s = std.text.to_hex(std.hash.blake3(parts[i]).to_vec())
+        if i != Cause.Sound.ix() { h.update(std.bytes.of_str(s)) }
+        out.push(s[0..8].clone())
+    }
+    FrameKey { key: std.text.to_hex(h.finish().to_vec()), parts: out }
+}
+
+/// `journal.txt` holds, for each finished frame, a line per file, `KEY HASH PATH`, then
+/// `inputs KEY NAME` and a short digest for each `Cause`. The last lines about a frame win.
+const JOURNAL: str = "journal.txt"
+
+/// The files of an earlier run, by the name of their frame.
+struct Past {
+    /// Path to key and content hash.
+    files: std.Map<str, (str, str)>
+    inputs: std.Map<str, FrameKey>
+    /// Names of frames whose last inputs have that key, in the order they were finished.
+    by_key: std.Map<str, Vec<str>>
+    /// The same for the frames that show one instant of a shot, whichever it is.
+    by_moment: std.Map<str, Vec<str>>
+}
+
+fn read_past(dir: str) -> Past needs { std.sys.Fs } {
+    let p = Past { files: std.Map.new(), inputs: std.Map.new(), by_key: std.Map.new(), by_moment: std.Map.new() }
+    let text = std.sys.Fs.read_text(std.path.join(dir, JOURNAL)) catch { std.sys.IoError { .. } | std.Malformed { .. } => return p }
+    let names: Vec<str> = []
+    for line in text.split("\n") {
+        let w = line.split(" ")
+        if w.len() == 3 { p.files.insert(w[2].clone(), (w[0].clone(), w[1].clone())) }
+        else if w.len() == 3 + Cause.all().len() && w[0] == "inputs" {
+            let parts: Vec<str> = []
+            for i in 3..w.len() { parts.push(w[i].clone()) }
+            if !p.inputs.contains(w[2]) { names.push(w[2].clone()) }
+            p.inputs.insert(w[2].clone(), FrameKey { key: w[1].clone(), parts })
+        }
+    }
+    for n in names {
+        let k = p.inputs.get_cloned(n) ?? continue
+        let at = p.by_key.get_cloned(k.key) ?? []
+        at.push(n.clone())
+        p.by_key.insert(k.key, at)
+        let m = k.parts[Cause.Moment.ix()].clone()
+        let same = p.by_moment.get_cloned(m) ?? []
+        same.push(n.clone())
+        p.by_moment.insert(m, same)
+    }
+    p
+}
+
+/// Files set aside for the frame they will become, so that no other frame is written over them.
+fn aside_name(frame: u64) -> str { frame_name(frame, "").replace("frame_", "moved_") }
+
+/// Content hashes of the files of the frame called `name` when an earlier run finished them all
+/// with `key`. `look` reads them again; otherwise they only have to be there.
+fn finished(o: Options, past: Past, name: str, key: str, look: bool, mut bytes: u64) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let total: u64 = 0
+    for p in named_paths(o.format, o.passes, name) {
+        let (k, want) = past.files.get_cloned(p) ?? return .None
+        if k != key { return .None }
+        let at = std.path.join(o.dir, p)
+        if look {
+            let b = std.sys.Fs.read(at) catch { std.sys.IoError { .. } => return .None }
+            total += b.len()
+            if hex(b) != want { return .None }
+        } else if !(std.sys.Fs.exists(at) catch { std.sys.IoError { .. } => false }) { return .None }
+        out.push(want)
+    }
+    bytes += total
+    .Some(out)
+}
+
+/// What becomes of a frame.
+@derive(Eq, Show)
+pub enum Fate {
+    /// Its files are there already.
+    Kept
+    /// They are there under another name: an earlier frame shows the same thing.
+    Moved { name: str }
+    /// It has to be drawn, for these reasons; none when it never was.
+    Drawn { why: Vec<Cause> }
+}
+
+pub struct Step { pub frame: u64, pub shot: u64, pub key: FrameKey, pub fate: Fate }
+
+pub struct Plan {
+    pub steps: Vec<Step> = []
+    /// Frames past the end of the film that an earlier, longer version left in the folder.
+    pub beyond: u64 = 0
+}
+
+/// What an export over `o.dir` keeps, moves and draws. Without `resume`, it draws everything.
+pub fn plan(film: pblood.shots.Film, a: pblood.shots.Assets, ground: Ground, o: Options) -> Plan needs { std.sys.Fs } {
+    plan_over(film, a, ground, o, read_past(o.dir))
+}
+
+fn plan_over(film: pblood.shots.Film, a: pblood.shots.Assets, ground: Ground, o: Options, past: Past) -> Plan needs { std.sys.Fs } {
+    let out = Plan {}
+    let none: u64 = 0
+    for f in o.first..o.last + 1 {
+        let key = key_of(film, a, ground, f)
+        let fate = if o.resume { fate_of(o, past, f, key, mut none) } else { Fate.Drawn { why: [] } }
+        out.steps.push(Step { frame: f, shot: film.cursor(f).shot, key, fate })
+    }
+    let n = film.total_frames()
+    while past.inputs.contains(frame_name(n, "")) && (std.sys.Fs.exists(std.path.join(o.dir, frame_paths(o.format, o.passes, n)[0])) catch { std.sys.IoError { .. } => false }) {
+        out.beyond += 1
+        n += 1
+    }
+    out
+}
+
+priv fn fate_of(o: Options, past: Past, frame: u64, key: FrameKey, mut none: u64) -> Fate needs { std.sys.Fs } {
+    let own = frame_name(frame, "")
+    if finished(o, past, own, key.key, false, mut none) is .Some(_) { return .Kept }
+    let names: Vec<str> = [aside_name(frame)]
+    for n in past.by_key.get_cloned(key.key) ?? [] { names.push(n.clone()) }
+    for n in names { if finished(o, past, n, key.key, false, mut none) is .Some(_) { return .Moved { name: n.clone() } } }
+    .Drawn { why: reasons(past, own, key) }
+}
+
+priv fn differs(was: FrameKey, now: FrameKey) -> Vec<Cause> {
+    let out: Vec<Cause> = []
+    let all = Cause.all()
+    for i in 0..all.len() { if was.parts[i] != now.parts[i] { out.push(all[i]) } }
+    out
+}
+
+/// Why no frame at hand will do. A frame is compared with itself or, when a cut moved, with the one
+/// that showed the same instant of its shot.
+priv fn reasons(past: Past, own: str, now: FrameKey) -> Vec<Cause> {
+    let was = past.inputs.get_cloned(own)
+    let moment = Cause.Moment.ix()
+    if was is .Some(w) {
+        let why = differs(w, now)
+        if w.parts[Cause.Engine.ix()] != now.parts[Cause.Engine.ix()] { return [.Engine] }
+        if w.parts[moment] == now.parts[moment] { return why }
+    }
+    let best: Option<Vec<Cause>> = .None
+    for n in past.by_moment.get_cloned(now.parts[moment]) ?? [] {
+        let x = differs(past.inputs.get_cloned(n) ?? continue, now)
+        if best is .Some(b) { if b.len() <= x.len() { continue } }
+        best = .Some(x)
+    }
+    best ?? (if past.inputs.len() == 0 { [] } else { [.Moment] })
+}
+
+pub fn Plan.kept(p: Plan) -> u64 { p.count({ s => s.fate == Fate.Kept }) }
+pub fn Plan.moved(p: Plan) -> u64 { p.count({ s => s.fate is .Moved { .. } }) }
+pub fn Plan.drawn(p: Plan) -> u64 { p.count({ s => s.fate is .Drawn { .. } }) }
+
+priv fn Plan.count(p: Plan, ok: (Step) -> bool) -> u64 {
+    let n: u64 = 0
+    for s in p.steps { if ok(s) { n += 1 } }
+    n
+}
+
+/// Number in the name of a frame.
+priv fn number(name: str) -> i64 { std.num.parse_i64(name[6..]) ?? 0 }
+
+/// How a frame's fate reads; frames in a row that read the same make one line.
+priv fn Step.says(s: Step) -> str {
+    match s.fate {
+        .Kept => "kept",
+        .Moved { name } => {
+            let d = number(name) - s.frame.to_i64()
+            if name.starts_with("moved_") { "kept, set aside by a run that stopped" } else if d > 0 { "kept, were $d later" } else { "kept, were ${-d} earlier" }
+        },
+        .Drawn { why } => {
+            if why.is_empty() { return "to draw" }
+            let words = ""
+            for c in why {
+                if !words.is_empty() { words.push(", ") }
+                words.push(c.label())
+            }
+            "to draw again: $words"
+        },
+    }
+}
+
+/// The plan in lines: counts, then the frames in a row that share their fate.
+pub fn Plan.table(p: Plan) -> Vec<str> {
+    let out: Vec<str> = ["plan: ${p.steps.len()} frames, ${p.kept() + p.moved()} kept (${p.moved()} under another number), ${p.drawn()} to draw"]
+    let i: u64 = 0
+    while i < p.steps.len() {
+        let (from, says) = (i, p.steps[i].says())
+        while i < p.steps.len() && p.steps[i].says() == says && (p.steps[i].shot == p.steps[from].shot || p.steps[i].fate == Fate.Kept) { i += 1 }
+        let (a, b) = (p.steps[from].clone(), p.steps[i - 1].clone())
+        let shots = if a.shot == b.shot { "shot ${a.shot}" } else { "shots ${a.shot}-${b.shot}" }
+        out.push("  ${a.frame}-${b.frame}  $shots  $says")
+    }
+    if p.beyond > 0 { out.push("  note: ${p.beyond} frames past the end were left by a longer version of the film") }
+    out
+}
+
+/// Takes the files the plan moves out of the way of the frames that will be written.
+fn set_aside(o: Options, p: Plan, past: Past, log: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let uses: std.Map<str, u64> = std.Map.new()
+    for s in p.steps {
+        if s.fate == Fate.Kept { uses.insert(frame_name(s.frame, ""), 2) }
+        if s.fate is .Moved { name } { uses.insert(name.clone(), (uses.get_cloned(name) ?? 0) + 1) }
+    }
+    for s in p.steps {
+        let Fate.Moved { name } = s.fate else { continue }
+        let to = aside_name(s.frame)
+        if name == to { continue }
+        let (src, dst) = (named_paths(o.format, o.passes, name), named_paths(o.format, o.passes, to))
+        // written first: a file with no line is lost, a line with no file is ignored
+        for i in 0..src.len() {
+            let (_, hx) = past.files.get_cloned(src[i]) ?? continue
+            note(log, "${s.key.key} $hx ${dst[i]}")?
+        }
+        note(log, s.key.line(to))?
+        let left = uses.get_cloned(name) ?? 1
+        for i in 0..src.len() {
+            let (x, y) = (std.path.join(o.dir, src[i]), std.path.join(o.dir, dst[i]))
+            if left > 1 { let _ = std.sys.Fs.copy_file(x, y)? } else { std.sys.Fs.rename(x, y)? }
+        }
+        if left > 0 { uses.insert(name.clone(), left - 1) }
+    }
+}
+
+fn note(log: std.os.Fd, line: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_all(log, std.bytes.of_str("$line\n"))? }
+
+fn FrameKey.line(k: FrameKey, name: str) -> str {
+    let s = "inputs ${k.key} $name"
+    for p in k.parts { s.push(" $p") }
+    s
+}
+
+/// Gives a frame its name back.
+fn settle(o: Options, s: Step, from: str, hashes: [str], log: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = frame_name(s.frame, "")
+    let (src, dst) = (named_paths(o.format, o.passes, from), named_paths(o.format, o.passes, name))
+    for i in 0..src.len() { note(log, "${s.key.key} ${hashes[i]} ${dst[i]}")? }
+    note(log, s.key.line(name))?
+    for i in 0..src.len() { std.sys.Fs.rename(std.path.join(o.dir, src[i]), std.path.join(o.dir, dst[i]))? }
+}
+
+/// Removes the files set aside for frames that turned out to need others.
+fn drop_aside(o: Options, past: Past) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for p in past.files.keys() {
+        let at = std.path.join(o.dir, p)
+        if (std.path.file_name(p) ?? "").starts_with("moved_") && std.sys.Fs.exists(at)? { std.sys.Fs.remove(at)? }
+    }
+}

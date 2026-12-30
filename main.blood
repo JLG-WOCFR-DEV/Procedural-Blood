@@ -9,7 +9,8 @@
 ///                 [--out PATH] [--strict|--fast] [--verify]
 ///                 [--passes]                     exr: also write the G-buffer planes
 ///                 [--progress]                   one `progress N/M left SECONDS` line per second on stderr
-///                 [--resume]                     png16, exr: keep the frames already finished
+///                 [--resume]                     png16, exr: keep the finished frames that have not changed since
+///                 [--plan]                       with --resume, only say which frames would be drawn again, and why
 ///   pblood estimate                                with the options of render: how long it would take
 ///   pblood bench  [--film PATH] [--size WxH] [--frames N] [--from A] [--to B] [--strict|--fast]
 ///                 [--shader PATH]                try another shader source without rebuilding
@@ -74,6 +75,7 @@ pub struct Args {
     pub verify: bool = false
     pub passes: bool = false
     pub resume: bool = false
+    pub plan: bool = false
     pub progress: bool = false
     pub debug_view: u32 = 0
     pub quit_after: u64 = 0
@@ -121,6 +123,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
         if f == "--passes" { a.passes = true; i += 1; continue }
         if f == "--progress" { a.progress = true; i += 1; continue }
         if f == "--resume" { a.resume = true; i += 1; continue }
+        if f == "--plan" { a.plan = true; i += 1; continue }
         if f == "--headless" { a.headless = true; i += 1; continue }
         if f == "--bless" { a.bless = true; i += 1; continue }
         if f == "--strict" { a.strict = true; i += 1; continue }
@@ -183,6 +186,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
     if !a.graph.is_empty() && !a.film.is_empty() { fail Usage { msg: "give either --film or --graph" } }
     if a.passes && a.format != .Exr { fail Usage { msg: "--passes needs --format exr" } }
     if a.resume && !a.format.sequence() { fail Usage { msg: "--resume needs --format png16 or exr: a video file cannot be continued" } }
+    if a.plan && (!a.resume || a.cmd != "render") { fail Usage { msg: "--plan is for render with --resume: pblood render --format exr --out DIR --resume --plan" } }
     a
 }
 
@@ -280,10 +284,13 @@ priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Pr
     let o = pblood.export.Options {
         first: a.first, last, width: a.width, height: a.height,
         dir: out.clone(), format: a.format, verify: a.verify, audio: wav,
-        passes: a.passes, resume: a.resume, progress: a.progress, job: if seq { job_id(a, film)? } else { "" },
+        passes: a.passes, resume: a.resume, progress: a.progress,
     }
+    let ground = if seq { ground_of(a, film)? } else { pblood.export.Ground {} }
+    if a.resume { for l in pblood.export.plan(film, ready.assets, ground, o).table() { say(l) } }
+    if a.plan { return }
     let rep = if seq {
-        pblood.export.run(e, film, ready.assets, o)?
+        pblood.export.run(e, film, ready.assets, ground, o)?
     } else {
         pblood.export.run_ffmpeg(e, film, ready.assets, o) { _frame, _px => true }?
     }
@@ -318,17 +325,13 @@ priv fn cmd_estimate(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.
     for n in film.crowded(ready.assets.texts, a.width.to_f32(), a.height.to_f32()) { say("note: $n") }
 }
 
-/// Everything a sequence's bytes depend on besides the frame number: the film with the LUT and
-/// sound files it names, the settings, and this very executable (engine and shaders).
-priv fn job_id(a: Args, film: pblood.shots.Film) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let h = std.hash.Blake3.new()
-    h.update(std.bytes.of_str(pblood.shots.encode_film(film)))
-    h.update(std.bytes.of_str("${a.width}x${a.height} ${a.format.label()} ${a.strict} ${a.passes}"))
-    h.update(std.sys.Fs.read(std.sys.Process.self_path()?)?)
-    let files = film.luts()
-    files.push(film.audio.clone())
-    for p in files { if !p.is_empty() && p != "synth" { h.update(std.sys.Fs.read(p)?) } }
-    std.text.to_hex(h.finish().to_vec())
+/// What the frames of a sequence share: the size, the precision, this very executable (engine and
+/// shaders) and the LUTs.
+priv fn ground_of(a: Args, film: pblood.shots.Film) -> pblood.export.Ground needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let build = std.text.to_hex(std.hash.blake3(std.sys.Fs.read(std.sys.Process.self_path()?)?).to_vec())
+    let luts: Vec<str> = []
+    for p in film.luts() { luts.push(if p.is_empty() { "" } else { std.text.to_hex(std.hash.blake3(std.sys.Fs.read(p)?).to_vec()) }) }
+    pblood.export.Ground { width: a.width, height: a.height, linear: a.format == .Exr, engine: "${a.strict} $build", luts }
 }
 
 priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.export.ExportError, pblood.shots.SpecError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {

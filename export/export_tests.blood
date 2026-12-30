@@ -34,24 +34,3 @@ test "an EXR frame is one file, or one per pass" {
     assert p.len() == 5 && p[0] == "beauty/frame_00007.exr" && p[4] == "velocity/frame_00007.exr"
     assert frame_paths(.Png16, true, 12)[0] == "frame_00012.png"
 }
-
-test "resume keeps only intact files of the same job" {
-    provide { std.sys.MemFs } {
-        let o = Options { dir: "/export", job: "aaa", resume: true }
-        std.sys.Fs.make_dir_all(o.dir)?
-        let bytes: Vec<u8> = [1, 2, 3]
-        let hx = hex(bytes)
-        std.sys.Fs.write(std.path.join(o.dir, "frame_00000.png"), bytes)?
-        std.sys.Fs.write(std.path.join(o.dir, "frame_00001.png"), [9])?
-        std.sys.Fs.write(std.path.join(o.dir, "frame_00002.png"), bytes)?
-        // frame 1 no longer has its content, frame 2 was last written by another job, frame 3 is missing
-        std.sys.write_text(std.path.join(o.dir, JOURNAL), "aaa $hx frame_00000.png\naaa $hx frame_00001.png\naaa $hx frame_00002.png\nbbb $hx frame_00002.png\naaa $hx frame_00003.png\n")?
-        let done = read_journal(o.dir, o.job)
-        let total: u64 = 0
-        assert finished(o, done, 0, mut total) is .Some(_)
-        assert finished(o, done, 1, mut total) is .None
-        assert finished(o, done, 2, mut total) is .None
-        assert finished(o, done, 3, mut total) is .None
-        assert total == 3
-    }
-}

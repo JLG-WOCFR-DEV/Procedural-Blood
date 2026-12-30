@@ -37,7 +37,8 @@ blood build pblood.main -o build/pblood      # binary in build/
 # Archival: lossless video, or scene-linear EXR with the G-buffer as separate passes
 ./build/pblood render --film films/launch_01.json --format ffv1 --verify           # FFV1 RGB48, decoded again and compared
 ./build/pblood render --film films/launch_01.json --format exr --passes --out out/launch_exr
-./build/pblood render --film films/launch_01.json --format exr --passes --out out/launch_exr --resume   # after an interruption
+./build/pblood render --film films/launch_01.json --format exr --passes --out out/launch_exr --resume --plan   # what would an edit redraw, and why?
+./build/pblood render --film films/launch_01.json --format exr --passes --out out/launch_exr --resume   # after an interruption, or an edit
 
 # After any change to the shaders or the engine: does it still draw the recorded pictures?
 ./build/pblood golden                                                            # `--bless` records what this build draws
@@ -370,7 +371,11 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 - **`exr`**: half floats, scene-linear BT.709, taken before the film curve, grade, graphics and grain. `--passes` adds one folder per
   G-buffer plane (`density`, `normal`, `depth`, `velocity`); each header says what its channels hold. `velocity` counts the camera: what is at `x` was at
   `x - v` on the frame before.
-- **`--resume`** (`exr`, `png16`): keeps a frame only if it was written by the same film, settings and build, and its content is intact.
+- **`--resume`** (`exr`, `png16`), after an interruption or an edit: keeps every frame that has not changed since, and draws the others.
+  - It first prints the frames to draw again and why: specimen, camera, optics, trail, transition, sound, texts… `--plan` stops there.
+  - A frame is recognised by what it is drawn from, whatever part of the film that comes from. So a caption or a LUT redraws no
+    `exr`, which is taken before them; and after a moved cut, an `exr` that only changed number is renamed. A `png16` is not: its grain follows the number.
+  - Another size, precision or build redraws everything. Each file is read again and compared with its hash before being kept.
 
 ### The light studio
 
@@ -501,7 +506,8 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `sound/analysis.blood`, `sound/score.blood` | per-frame FFT bands, soundtrack synthesised from the edit in the film's tempo and key |
 | `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `trail_01` (15 s, trails), `wake_01` (21.8 s, several trails, animated, borrowed, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
-| `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify`, `--resume` |
+| `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify` |
+| `export/redo.blood` | `--resume` and `--plan`: what a frame is drawn from, what an edit leaves to keep |
 | `export/golden.blood`, `golden/` | reference film and its recorded hashes, per macOS build and GPU |
 | `export/estimate.blood`, `export/motion.blood`, `export/sound.blood` | how long an export will take, what moves in a film, level of the soundtrack |
 | `export/through.blood` | one frame at every focus |

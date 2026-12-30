@@ -56,10 +56,9 @@ pub struct Options {
     pub audio: str = ""
     /// EXR only: also write the four G-buffer planes, one folder each.
     pub passes: bool = false
-    /// Sequences only: keep the files a previous run of this same export finished.
+    /// Sequences only: keep the files a previous run finished for frames that have not changed since
+    /// (`plan`).
     pub resume: bool = false
-    /// Identifies the export for `resume`: same film, settings and engine, same bytes.
-    pub job: str = ""
     /// Writes `progress N/M left SECONDS` to stderr about once a second.
     pub progress: bool = false
 }
@@ -82,7 +81,7 @@ pub struct Report {
     /// Most and total simulation steps the reverse pass of `--verify` replayed for a frame.
     pub longest_replay: f32 = 0.0
     pub replayed: f32 = 0.0
-    /// Frames kept from a previous run.
+    /// Frames kept from a previous run, those that had another number then included.
     pub kept: u64 = 0
     /// FFV1 with `--verify`: the file, decoded again, is the rendered frames bit for bit.
     pub lossless: Option<bool> = .None
@@ -112,7 +111,7 @@ priv fn Meter.tick(mut m: Meter) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("progress ${m.done}/${m.total} left ${m.left(now)}")
 }
 
-priv fn frame_name(i: u64, ext: str) -> str {
+fn frame_name(i: u64, ext: str) -> str {
     let s = "$i"
     let pad = ""
     for _ in s.len()..5 { pad.push("0") }
@@ -135,9 +134,12 @@ pub fn push_timings(e: pblood.engine.Engine, mut rep: Report) needs { pblood.eng
 pub struct FrameFile { pub path: str, pub bytes: Vec<u8> }
 
 /// Paths of the files `frame` produces, in the order `render_files` returns them.
-pub fn frame_paths(fmt: Format, passes: bool, frame: u64) -> Vec<str> {
-    if fmt != .Exr { return [frame_name(frame, ".png")] }
-    let name = frame_name(frame, ".exr")
+pub fn frame_paths(fmt: Format, passes: bool, frame: u64) -> Vec<str> { named_paths(fmt, passes, frame_name(frame, "")) }
+
+/// The same for a frame called `stem`.
+fn named_paths(fmt: Format, passes: bool, stem: str) -> Vec<str> {
+    if fmt != .Exr { return ["$stem.png"] }
+    let name = "$stem.exr"
     if !passes { return [name] }
     let out: Vec<str> = ["beauty/$name"]
     for p in pblood.contract.Plane.all() { out.push("${p.label()}/$name") }
@@ -219,40 +221,10 @@ priv fn note_replay(e: pblood.engine.Engine, mut rep: Report) needs { pblood.eng
     rep.replayed += n
 }
 
-priv fn hex(b: Vec<u8>) -> str { std.text.to_hex(std.hash.blake3(b).to_vec()) }
+fn hex(b: Vec<u8>) -> str { std.text.to_hex(std.hash.blake3(b).to_vec()) }
 
-/// `journal.txt` holds one line per finished file: job, content hash, path. A file is reused only
-/// if its last line names this very job and its content still has that hash.
-const JOURNAL: str = "journal.txt"
-
-priv fn read_journal(dir: str, job: str) -> std.Map<str, str> needs { std.sys.Fs } {
-    let out: std.Map<str, str> = std.Map.new()
-    let text = std.sys.Fs.read_text(std.path.join(dir, JOURNAL)) catch { std.sys.IoError { .. } | std.Malformed { .. } => return out }
-    for line in text.split("\n") {
-        let w = line.split(" ")
-        if w.len() != 3 { continue }
-        if w[0] == job { out.insert(w[2].clone(), w[1].clone()) } else { out.remove(w[2]) }
-    }
-    out
-}
-
-/// The hashes of `frame`'s files if a previous run finished them all.
-priv fn finished(o: Options, done: std.Map<str, str>, frame: u64, mut bytes: u64) -> Option<Vec<str>> needs { std.sys.Fs } {
-    let out: Vec<str> = []
-    let total: u64 = 0
-    for p in frame_paths(o.format, o.passes, frame) {
-        let want = done.get(p) ?? return .None
-        let b = std.sys.Fs.read(std.path.join(o.dir, p)) catch { std.sys.IoError { .. } => return .None }
-        total += b.len()
-        if hex(b) != want { return .None }
-        out.push(want.clone())
-    }
-    bytes += total
-    .Some(out)
-}
-
-/// Renders a PNG16 or EXR sequence and its BLAKE3 manifest.
-pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { ExportError, image.Error, std.sys.IoError } {
+/// Renders a PNG16 or EXR sequence and its BLAKE3 manifest, keeping what `plan` says it can.
+pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, ground: Ground, o: Options) -> Report needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { ExportError, image.Error, std.sys.IoError } {
     let rep = Report {}
     let m = meter(o)
     let t0 = std.perf.now_ns()
@@ -260,28 +232,39 @@ pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Ass
     defer e.set_output(.Export)
     std.sys.Fs.make_dir_all(o.dir)?
     if o.passes { for p in frame_paths(o.format, true, o.first) { std.sys.Fs.make_dir_all(std.path.parent(std.path.join(o.dir, p)) ?? ".")? } }
-    let done: std.Map<str, str> = if o.resume { read_journal(o.dir, o.job) } else { std.Map.new() }
+    let past = read_past(o.dir)
+    let p = plan_over(film, a, ground, o, past)
     let log = std.sys.Fs.open(std.path.join(o.dir, JOURNAL), .Append)?
     defer std.sys.Fs.close_quiet(move log)
+    if p.moved() > 0 {
+        set_aside(o, p, past, log)?
+        past = read_past(o.dir)
+    }
     let hashes: Vec<Vec<str>> = []
-    for f in o.first..o.last + 1 {
+    for s in p.steps {
         rep.frames += 1
         m.tick()
-        if finished(o, done, f, mut rep.bytes) is .Some(h) {
+        let name = frame_name(s.frame, "")
+        let from = if s.fate is .Moved { .. } { aside_name(s.frame) } else { name.clone() }
+        // read again: a file that was damaged since is drawn again
+        if !(s.fate is .Drawn { .. }) && finished(o, past, from, s.key.key, true, mut rep.bytes) is .Some(h) {
+            if from != name { settle(o, s, from, h, log)? }
             hashes.push(h)
             rep.kept += 1
             continue
         }
         let hs: Vec<str> = []
-        for x in render_files(e, film, a, f, o, mut rep)? {
+        for x in render_files(e, film, a, s.frame, o, mut rep)? {
             let hx = hex(x.bytes)
             rep.bytes += x.bytes.len()
             std.sys.Fs.write_atomic(std.path.join(o.dir, x.path), x.bytes)?
-            std.sys.Fs.write_all(log, std.bytes.of_str("${o.job} $hx ${x.path}\n"))?
+            note(log, "${s.key.key} $hx ${x.path}")?
             hs.push(hx)
         }
+        note(log, s.key.line(name))?
         hashes.push(hs)
     }
+    if o.resume { drop_aside(o, past)? }
     if o.verify {
         let f = o.last + 1
         while f > o.first {
@@ -295,20 +278,20 @@ pub fn run(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Ass
             if !same { rep.mismatches += 1 }
         }
     }
-    rep.manifest = manifest(film, o, e.strict, hashes)
+    rep.manifest = manifest(film, o, e.strict, p, hashes)
     std.sys.write_text(std.path.join(o.dir, "manifest.json"), rep.manifest)?
     rep.wall_ms = ms_since(t0)
     rep
 }
 
-priv fn manifest(film: pblood.shots.Film, o: Options, strict: bool, hashes: Vec<Vec<str>>) -> str {
+priv fn manifest(film: pblood.shots.Film, o: Options, strict: bool, p: Plan, hashes: Vec<Vec<str>>) -> str {
     let encoding = if o.format == .Exr { "exr half linear bt709" } else { "png rgb16 srgb" }
-    let m = "{\n  \"film\": \"${film.name}\",\n  \"fps\": ${film.fps},\n  \"width\": ${o.width},\n  \"height\": ${o.height},\n  \"format\": \"$encoding\",\n  \"strict\": $strict,\n  \"job\": \"${o.job}\",\n  \"files\": [\n"
+    let m = "{\n  \"film\": \"${film.name}\",\n  \"fps\": ${film.fps},\n  \"width\": ${o.width},\n  \"height\": ${o.height},\n  \"format\": \"$encoding\",\n  \"strict\": $strict,\n  \"files\": [\n"
     for f in o.first..o.last + 1 {
         let paths = frame_paths(o.format, o.passes, f)
         for i in 0..paths.len() {
             let sep = if f == o.last && i + 1 == paths.len() { "" } else { "," }
-            m.push("    { \"frame\": $f, \"file\": \"${paths[i]}\", \"blake3\": \"${hashes[f - o.first][i]}\" }$sep\n")
+            m.push("    { \"frame\": $f, \"file\": \"${paths[i]}\", \"blake3\": \"${hashes[f - o.first][i]}\", \"inputs\": \"${p.steps[f - o.first].key.key}\" }$sep\n")
         }
     }
     m.push("  ]\n}\n")
