@@ -1,0 +1,104 @@
+namespace pblood.app
+
+priv fn on_specimen() -> State {
+    // three shots of 4 s, cuts at 4 and 8 s
+    let film = pblood.shots.specimen_01()
+    open_state(film, pblood.shots.encode_film(film))
+}
+
+test "a loop is set at the playhead, one end after the other" {
+    let s = on_specimen()
+    s.frame = 100
+    update(mut s, Msg.LoopFrom, 0)
+    assert s.span == .Some(Span { first: 100, last: s.total - 1 })
+    s.frame = 180
+    update(mut s, Msg.LoopTo, 0)
+    assert s.span == .Some(Span { first: 100, last: 180 })
+    // past the other end, that one goes back to the end of the film
+    s.frame = 300
+    update(mut s, Msg.LoopFrom, 0)
+    assert s.span == .Some(Span { first: 300, last: s.total - 1 })
+    s.frame = s.total - 1
+    update(mut s, Msg.LoopFrom, 0)
+    assert s.span == .Some(Span { first: s.total - 15, last: s.total - 1 })
+    update(mut s, Msg.Home, 0)
+    assert s.frame == s.total - 15
+    update(mut s, Msg.Loop, 0)
+    assert s.span is .None && !s.doc.dirty()
+}
+
+test "looping over the nearest cut takes its transition and a second on each side" {
+    let s = on_specimen()
+    let starts = s.film.starts()
+    let i: u64 = 1
+    let fps = s.fps.to_f64()
+    s.frame = (starts[i] * fps).to_u64() - 20
+    update(mut s, Msg.Loop, 0)
+    let tr = s.film.shots[i].transition
+    let tail = if tr.kind == .Cut { 0.0 } else { tr.seconds }
+    let .Some(p) = s.span else { assert false; return }
+    assert p.first == ((starts[i] - 1.0) * fps).round().to_u64() && p.last == ((starts[i] + tail + 1.0) * fps).round().to_u64() - 1
+    // the specimens of the cut inside are wanted too, not those before the loop
+    let ways = p.ways_in(s.film)
+    assert ways.len() == 2 && ways[0] == p.first && ways[1] == (starts[i] * fps).round().to_u64()
+}
+
+test "play goes round over the loop, picture and sound alike" {
+    let s = on_specimen()
+    s.sound_len = 12.0
+    s.span = .Some(Span { first: 120, last: 239 })
+    s.frame = 180
+    update(mut s, Msg.Play, 1_000_000_000)
+    assert s.playing && s.arming && s.frame == 180
+    assert s.play_frame(0) == (0, 180) && s.play_frame(59) == (0, 239) && s.play_frame(60) == (1, 120) && s.play_frame(300) == (3, 120)
+    assert (play_second(s, 2_500_000_000) - 2.5).abs() < 0.000001
+    // silent until the loop is ready, then with a clip that starts again by itself
+    s.clip = s.span
+    assert sound_cue(s, 0.5, -1.0) == .Leave && sound_cue(s, 0.5, 0.5) == .Stop
+    s.arming = false
+    assert (clip_second(s, 2.5) - 0.5).abs() < 0.000001
+    assert sound_cue(s, 1.99, -1.0) == .Start && sound_cue(s, 0.01, 1.99) == .Leave && sound_cue(s, 0.1, 1.95) == .Start
+    // the clip of another loop is not to be heard
+    s.span = .Some(Span { first: 130, last: 239 })
+    assert sound_cue(s, 0.5, 0.5) == .Stop
+    // from outside, play starts at the beginning of the loop
+    update(mut s, Msg.Seek { f: 10.0 }, 0)
+    update(mut s, Msg.Play, 0)
+    assert s.frame == 130 && s.arming
+    // without a loop, the whole film
+    update(mut s, Msg.Loop, 0)
+    assert s.span is .None && s.playing && !s.arming && s.play_frame(s.total) == (1, 130)
+}
+
+test "a hand draws the loop, then moves the end it is put on" {
+    let s = on_specimen()
+    update(mut s, Msg.Lane { f: 210, from: 200, near: 5 }, 0)
+    update(mut s, Msg.Lane { f: 300, from: 200, near: 5 }, 0)
+    update(mut s, Msg.LaneOff, 0)
+    assert s.span == .Some(Span { first: 200, last: 300 }) && s.grip is .None
+    update(mut s, Msg.Lane { f: 150, from: 203, near: 5 }, 0)
+    update(mut s, Msg.LaneOff, 0)
+    assert s.span == .Some(Span { first: 150, last: 300 })
+    // over the other end
+    update(mut s, Msg.Lane { f: 100, from: 298, near: 5 }, 0)
+    update(mut s, Msg.LaneOff, 0)
+    assert s.span == .Some(Span { first: 100, last: 150 })
+    update(mut s, Msg.Lane { f: 420, from: 400, near: 5 }, 0)
+    assert s.span == .Some(Span { first: 400, last: 420 })
+}
+
+test "a loop past the end of a film made shorter goes" {
+    let p = Span { first: 100, last: 200 }
+    assert p.within(400, 60) == .Some(p) && p.within(150, 60) == .Some(Span { first: 100, last: 149 })
+    assert p.within(110, 60) is .None && p.within(90, 60) is .None
+}
+
+test "the sound of a loop is as long as its frames, and enters and leaves softly" {
+    let b = audio.Buffer.silent(48000, 48000)
+    for i in 0..b.samples.len() { b.samples[i] = 0.5 }
+    let c = Span { first: 30, last: 44 }.cut(b, 60)
+    assert c.frames() == 12000 && c.samples[0] == 0.0 && c.samples[12000] == 0.5 && c.samples[23999] == 0.0
+    // past the end of the soundtrack, silence
+    let d = Span { first: 50, last: 79 }.cut(b, 60)
+    assert d.frames() == 24000 && d.samples[2 * 7999] == 0.5 && d.samples[2 * 8000] == 0.0
+}

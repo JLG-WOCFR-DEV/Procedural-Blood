@@ -454,7 +454,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             else if a.cmd == "view" { 
                 return pblood.app.run(pblood.app.ViewOptions {
                     width: a.width, height: a.height, frame: a.frame, quit_after: a.quit_after, strict: a.strict, film: a.film, lut: a.lut,
-                    debug_view: a.debug_view, replay: a.replay, headless: a.headless,
+                    debug_view: a.debug_view, replay: a.replay, loops: a.first > 0 || a.last < std.u64.MAX, from: a.first, to: a.last, headless: a.headless,
                 })
             }
             else { say("pblood: unknown command ${a.cmd}"); return 2 }

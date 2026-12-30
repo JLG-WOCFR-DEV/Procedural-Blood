@@ -6,7 +6,10 @@
 ///   Space          play / pause
 ///   M              sound on / off
 ///   Left / Right   step +-1 frame (Shift +-10)
-///   Home / End     jump to start / end
+///   Home / End     jump to start / end, of the loop when there is one
+///   I / O          the loop starts / ends here
+///   L              loop over the nearest cut, or no loop any more
+///   C              copy the loop's bounds, as options of `pblood render`
 ///   Up / Down      turn the selected knob one step (Shift: ten)
 ///   Backspace      selected knob back to its default
 ///   K              add or remove a keyframe of the selected knob
@@ -38,6 +41,15 @@ pub enum Msg {
     Seek { f: f32 }
     Home
     End
+    LoopFrom
+    LoopTo
+    /// Loops over the nearest cut, or stops looping.
+    Loop
+    CopyLoop
+    /// A hand on the loop's lane, at frame `f`, that was put on `from`; `near` is how many frames
+    /// a press may miss an end by.
+    Lane { f: u64, from: u64, near: u64 }
+    LaneOff
     Mode { m: u32 }
     Debug { d: u32 }
     DebugNext
@@ -94,6 +106,24 @@ pub struct State {
     pub playing: bool = false
     pub play_t0: u64 = 0
     pub play_f0: u64 = 0
+    /// What play goes round over, the whole film without one.
+    pub span: Option<Span> = .None
+    /// The end of `span` that stays while a hand moves the other.
+    pub grip: Option<u64> = .None
+    /// Play waits for what the loop starts from.
+    pub arming: bool = false
+    /// Turns made since the play clock was set, and in all.
+    pub lap: u64 = 0
+    pub turns: u64 = 0
+    /// Longest time the last picture of a turn stayed, any other one, in milliseconds, and pictures
+    /// shown with a trail that skipped its beginning, from the second turn on.
+    pub turn_ms: f64 = 0.0
+    pub wait_ms: f64 = 0.0
+    /// When the loop last began to get ready, and how long that took, in milliseconds.
+    pub arm_t0: u64 = 0
+    pub ready_ms: f64 = 0.0
+    pub cut_short: u64 = 0
+    pub want_copy: bool = false
     pub next_due: u64 = 0
     /// 0 = follow the film, 1..4 = brightfield / phase / dark field / DIC.
     pub mode_ov: u32 = 0
@@ -145,6 +175,8 @@ pub struct State {
     pub wave: Vec<f32> = []
     /// Seconds of soundtrack there are to hear, 0 for a silent film.
     pub sound_len: f64 = 0.0
+    /// The part of it the player holds, to play round and round; none when it holds it all.
+    pub clip: Option<Span> = .None
     pub muted: bool = false
     /// Furthest the sound was from the play clock when it was looked at, in milliseconds, and how
     /// many times it had to be put back.
@@ -181,6 +213,7 @@ priv fn follow(mut s: State) {
     s.fps = s.film.fps
     s.shots = s.film.shots.len()
     if s.frame >= s.total { s.frame = s.total - 1 }
+    if s.span is .Some(p) { s.span = p.within(s.total, s.fps) }
 }
 
 /// Takes `s.doc.text` as the film. The text was checked when it was written.
@@ -260,15 +293,22 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
     match move msg {
         Msg.Play => {
             s.playing = !s.playing
-            s.play_t0 = now
-            s.play_f0 = s.frame
-            s.next_due = now
+            start_play(mut s, now)
         },
         Msg.Mute => { s.muted = !s.muted; s.status = if s.muted { "sound off" } else { "sound on" } },
         Msg.Step { n } => { s.playing = false; s.frame = clamp_frame(s, s.frame.to_i64() + n); s.dirty = true },
         Msg.Seek { f } => { s.playing = false; s.frame = clamp_frame(s, f.round().to_i64()); s.dirty = true },
-        Msg.Home => { s.frame = 0; s.play_t0 = now; s.play_f0 = 0; s.dirty = true },
-        Msg.End => { s.playing = false; s.frame = s.total - 1; s.dirty = true },
+        Msg.Home => { s.frame = if s.span is .Some(p) { p.first } else { 0 }; start_play(mut s, now); s.dirty = true },
+        Msg.End => { s.playing = false; s.frame = if s.span is .Some(p) { p.last } else { s.total - 1 }; s.dirty = true },
+        Msg.LoopFrom => { let to = if s.span is .Some(p) { if p.last > s.frame { p.last } else { s.total - 1 } } else { s.total - 1 }; loop_over(mut s, s.frame, to, now) },
+        Msg.LoopTo => { let from = if s.span is .Some(p) { if p.first < s.frame { p.first } else { 0 } } else { 0 }; loop_over(mut s, from, s.frame, now) },
+        Msg.Loop => {
+            if s.span is .Some(_) { s.span = .None; start_play(mut s, now) }
+            else { let p = near_cut(s); loop_over(mut s, p.first, p.last, now) }
+        },
+        Msg.CopyLoop => { s.want_copy = s.span is .Some(_) },
+        Msg.Lane { f, from, near } => { slide(mut s, f, from, near, now) },
+        Msg.LaneOff => { if s.grip is .Some(_) { s.grip = .None; start_play(mut s, now) } },
         Msg.Mode { m } => { s.mode_ov = m; s.dirty = true },
         Msg.Debug { d } => { s.debug_ov = d % 6; s.dirty = true },
         Msg.DebugNext => { s.debug_ov = (s.debug_ov + 1) % 6; s.dirty = true },
@@ -405,6 +445,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Backspace, none, Msg.Reset)
     v.key(.Char('k'), none, Msg.KeyActive)
     v.key(.Char('n'), none, Msg.Graph)
+    v.key(.Char('i'), none, Msg.LoopFrom)
+    v.key(.Char('o'), none, Msg.LoopTo)
+    v.key(.Char('l'), none, Msg.Loop)
+    v.key(.Char('c'), none, Msg.CopyLoop)
     if on_board(s) {
         v.key(.Char('x'), none, Msg.CutOut)
         v.key(.Delete, none, Msg.CutOut)
@@ -427,7 +471,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     // the picture takes all the room the strip and the panel leave, at the film's aspect ratio
     let aspect = s.width.to_f32() / std.num.max(s.height, 1).to_f32()
     let room_w = std.num.max(v.width() - 2.0 * GAP - panel, 160.0)
-    let room_h = std.num.max(v.height() - 3.0 * GAP - STRIP_H, 90.0)
+    let room_h = std.num.max(v.height() - 3.0 * GAP - STRIP_H - LANE_H, 90.0)
     let pic_w = std.num.min(room_w, room_h * aspect).floor()
     v.row("root", ui.Box { style: root, gap: GAP, pad: ui.Insets.all(GAP), h: .Fill }) { mut v =>
         v.col("stage", ui.Box { gap: GAP, w: .Fixed { pt: room_w } }) { mut v =>
@@ -441,7 +485,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 }
                 board_view(s, room_w, room_h - top_h - GAP, mut v)
             } else { v.image("frame", ui.Size { w: pic_w, h: (pic_w / aspect).round() }, ui.ImageId.external(slot)) }
-            strip(s, room_w, mut v)
+            v.col("time", ui.Box { gap: 0.0 }) { mut v =>
+                lane(s, room_w, mut v)
+                strip(s, room_w, mut v)
+            }
         }
         if s.hud {
             v.col("hud", ui.Box { gap: 7.0, w: .Fixed { pt: PANEL_W } }) { mut v =>
@@ -456,6 +503,13 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     v.button("snap_b", "snap", Msg.Snap)
                     if s.sound_len > 0.0 { v.button("mute_b", if s.muted { "muted" } else { "sound" }, Msg.Mute) }
                 }
+                v.row("loop", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                    v.button("loop_b", if s.span is .Some(_) { "no loop" } else { "loop the cut" }, Msg.Loop)
+                    if s.span is .Some(p) {
+                        v.button("copy_b", "copy", Msg.CopyLoop)
+                        line(mut v, "bounds", "${p.first} to ${p.last}   ${pblood.stats.f2(p.seconds(s.fps).to_f32())} s", mono)
+                    }
+                }
                 ui.kit.segments(mut v, "tabs", ["shot", "look", "stats", "graph"], s.tab.to_u64(), PANEL_W, .Dark, { i => Msg.Tab { i: i.to_u32() } })
                 if s.tab == 0 {
                     ui.kit.segments(mut v, "modes", ["bright", "phase", "dark", "dic"], s.film.shots[shot].mode.id().to_u64(), PANEL_W, .Dark, { i => Msg.SetMode { m: i.to_u32() } })
@@ -468,7 +522,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     line(mut v, "sub", "${s.width}x${s.height}  Metal ($prec)", dim)
                     line(mut v, "shot", "shot ${s.shot + 1}/${s.shots}  ${s.gen_label}  ${s.mode_label}", mono)
                     line(mut v, "view", "view $dbg_label  focus ${pblood.stats.f2(s.focus)} ${if s.focus_ov < 0.0 { "(film)" } else { "(preview)" }}", mono)
-                    line(mut v, "play", if s.playing { "playing  ${pblood.stats.f2(s.fps_ema)} fps" } else if s.rough { "paused  finishing the trail" } else if s.readying { "paused  getting ready for jumps" } else { "paused" }, mono)
+                    line(mut v, "play", if s.playing && s.arming { "getting the loop ready" } else if s.playing { "playing  ${pblood.stats.f2(s.fps_ema)} fps" } else if s.rough { "paused  finishing the trail" } else if s.readying { "paused  getting ready for jumps" } else { "paused" }, mono)
                     line(mut v, "g0", "sim+gen   ${pblood.stats.f2(s.timings.sim + s.timings.gen)}   B+blend ${pblood.stats.f2(s.timings.blend)}", mono)
                     line(mut v, "g1", "optics    ${pblood.stats.f2(s.timings.optics)}", mono)
                     line(mut v, "g2", "dof/mb    ${pblood.stats.f2(s.timings.dof)}", mono)
@@ -477,7 +531,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     line(mut v, "g5", "total     ${pblood.stats.f2(s.timings.gpu_total)} ms   cpu ${pblood.stats.f2(s.timings.cpu_encode)}", mono)
                     line(mut v, "mem", "rss ${pblood.stats.mib(s.rss)} MiB  gpu ${pblood.stats.mib(s.gpu_mem)} MiB", mono)
                     line(mut v, "keys", "space play   arrows step   [ ] focus   0..4 mode   v view", dim)
-                    line(mut v, "keys2", "up/down turn   k key   backspace default   r reload", dim)
+                    line(mut v, "keys2", "i o loop from, to   l loop the cut   c copy   r reload", dim)
                 }
                 if s.mode_ov != 0 || s.gen_ov != 0 || s.focus_ov >= 0.0 { line(mut v, "ov", "preview only: 0, g and f go back to the film", mono) }
                 line(mut v, "status", s.status.clone(), dim)
@@ -492,6 +546,7 @@ priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots
     let _ = pblood.engine.Native.present(e.handle, host, SLOT.to_u64())
     s.timings = e.timings()
     s.rough = inp.shortened()
+    if s.rough && s.playing && s.turns > 0 { s.cut_short += 1 }
     s.shot = inp.cursor.shot
     s.mode_label = pblood.contract.Mode.from_id(inp.u.mode).label()
     s.gen_label = pblood.contract.Generator.from_id(inp.u.gen_kind).label()
@@ -569,29 +624,41 @@ const SOUND_GAP: f64 = 0.045
 
 /// Second of the film the play clock is at.
 priv fn play_second(s: State, now: u64) -> f64 {
-    let t = s.play_f0.to_f64() / s.fps.to_f64() + (now - std.num.min(s.play_t0, now)).to_f64() / 1000000000.0
-    t % (s.total.to_f64() / s.fps.to_f64())
+    let p = s.span ?? s.whole()
+    let gone = (s.play_f0 - std.num.min(p.first, s.play_f0)).to_f64() / s.fps.to_f64() + (now - std.num.min(s.play_t0, now)).to_f64() / 1000000000.0
+    p.first.to_f64() / s.fps.to_f64() + gone % p.seconds(s.fps)
 }
 
-/// `heard` is the second being played, negative when nothing is.
+/// Second of what the player holds that goes with second `t` of the film.
+priv fn clip_second(s: State, t: f64) -> f64 { if s.clip is .Some(c) { t - c.first.to_f64() / s.fps.to_f64() } else { t } }
+
+/// How far `heard` is from `at`, either way round a clip that starts again.
+priv fn sound_gap(s: State, at: f64, heard: f64) -> f64 {
+    let gap = (heard - at).abs()
+    if s.clip is .Some(c) { std.num.min(gap, (c.seconds(s.fps) - gap).abs()) } else { gap }
+}
+
+/// `at` is the second to play and `heard` the one being played, negative when nothing is.
 priv fn sound_cue(s: State, at: f64, heard: f64) -> SoundCue {
-    if !s.playing || s.muted || at >= s.sound_len { return if heard >= 0.0 { .Stop } else { .Leave } }
+    let round = s.clip is .Some(_)
+    // under a moving hand, the clip is not the one of the loop yet
+    if !s.playing || s.arming || s.muted || (round && s.clip != s.span) || (!round && at >= s.sound_len) { return if heard >= 0.0 { .Stop } else { .Leave } }
     if heard < 0.0 {
         // too close to the end for the player to start
-        return if at + 0.1 < s.sound_len { .Start } else { .Leave }
+        return if round || at + 0.1 < s.sound_len { .Start } else { .Leave }
     }
-    if (heard - at).abs() > SOUND_GAP { .Start } else { .Leave }
+    if sound_gap(s, at, heard) > SOUND_GAP { .Start } else { .Leave }
 }
 
 /// Keeps the soundtrack on the play clock. Without a visible window it plays at volume 0.
 priv fn follow_sound(mut s: State, now: u64, volume: f32) needs { pblood.engine.Native } {
     if s.sound_len <= 0.0 { return }
-    let at = play_second(s, now)
+    let at = clip_second(s, play_second(s, now))
     let heard = pblood.engine.Native.sound_at()
     // a player that has just been started does not know its time yet
-    if s.playing && !s.muted && heard >= 0.0 && now < s.sound_since + 150_000_000 { return }
+    if s.playing && !s.arming && !s.muted && heard >= 0.0 && now < s.sound_since + 150_000_000 { return }
     match sound_cue(s, at, heard) {
-        .Leave => { if s.playing && heard >= 0.0 { s.sound_off = std.num.max(s.sound_off, (heard - at).abs() * 1000.0) } },
+        .Leave => { if s.playing && heard >= 0.0 { s.sound_off = std.num.max(s.sound_off, sound_gap(s, at, heard) * 1000.0) } },
         .Stop => { pblood.engine.Native.sound_stop() },
         .Start => { if pblood.engine.Native.sound_play(at, volume) != 0 { s.sound_cues += 1; s.sound_since = now } },
     }
@@ -609,7 +676,31 @@ priv fn show_wave(ready: pblood.assets.Prepared, mut s: State) needs { pblood.en
         wav = audio.encode_wav_i16(b) ?? []
         s.sound_len = b.frames().to_f64() / b.sample_rate.to_f64()
     }
-    if pblood.engine.Native.sound_load(wav) == 0 { s.sound_len = 0.0 }
+    if pblood.engine.Native.sound_load(wav, 0) == 0 { s.sound_len = 0.0 }
+    s.clip = .None
+}
+
+/// Hands the player the part of the soundtrack that is about to be played round and round, or all of it.
+priv fn hold_clip(ready: pblood.assets.Prepared, mut s: State) needs { pblood.engine.Native } {
+    if s.sound_len <= 0.0 || s.clip == s.span || s.grip is .Some(_) { return }
+    if ready.sound is .Some(b) {
+        let round: u64 = if s.span is .Some(_) { 1 } else { 0 }
+        let wav = if s.span is .Some(p) { audio.encode_wav_i16(p.cut(b, s.fps)) ?? [] } else { audio.encode_wav_i16(b) ?? [] }
+        if pblood.engine.Native.sound_load(wav, round) == 0 { s.sound_len = 0.0 }
+        s.clip = s.span
+    }
+}
+
+/// Brings what the loop goes back to, and starts the play clock once it is there.
+priv fn arm(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots.Assets, mut s: State, mut at_once: u64) needs { pblood.engine.Native } {
+    let t0 = std.perf.now_ns()
+    let left = if s.span is .Some(p) { e.pin(film, a, p.ways_in(film), overrides(s), at_once) } else { Option<pblood.engine.Missing>.Some(pblood.engine.Missing { trails: 0, sims: 0 }) }
+    let .Some(m) = left else { s.arming = false; s.playing = false; s.status = e.last_error(); return }
+    if m.trails > 0 { at_once = pace(at_once, std.perf.now_ns() - t0); return }
+    // a simulation that is only previewed cannot be waited for
+    if m.sims > 0 && e.look_ahead(film.simulations(a, film.cursor(s.frame).shot), at_once) == .Some(false) { at_once = pace(at_once, std.perf.now_ns() - t0); return }
+    s.arming = false
+    s.dirty = true
 }
 
 /// Hands the edited film to the engine, redoing only what the edit changed.
@@ -713,6 +804,10 @@ pub struct ViewOptions {
     pub debug_view: u32 = 0
     /// Path of an event script (see `parse_replay`).
     pub replay: str = ""
+    /// First and last frame of the loop to open with, when `loops`.
+    pub loops: bool = false
+    pub from: u64 = 0
+    pub to: u64 = 0
     /// Runs the same loop without a visible window.
     pub headless: bool = false
 }
@@ -743,6 +838,7 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
     s.debug_ov = o.debug_view % 6
     s.frame = std.num.min(o.frame, s.total - 1)
     show_wave(ready, mut s)
+    if o.loops { loop_over(mut s, o.from, std.num.min(o.to, s.total - 1), 0) }
     let st_shader = stamp_of(SHADER_PATH)
     let st_film = stamp_of(o.film)
     let st_assets = asset_stamps(film)
@@ -750,6 +846,8 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
     let sims = pblood.shots.Simulations {}
     let sims_of: u64 = 0
     let at_once: u64 = 8
+    let pinned = false
+    let turned: u64 = 0
 
     let r = if o.headless { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
     defer r.close()
@@ -801,16 +899,38 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
             take_up(e, mut film, mut ready, mut s)
             st_assets = asset_stamps(film)
         }
-        if s.playing {
+        if s.span is .None && pinned { pinned = false; let _ = e.pin(film, ready.assets, [], overrides(s), 0) }
+        if s.playing && s.arming && !s.pending {
+            pinned = true
+            arm(e, film, ready.assets, mut s, mut at_once)
+            s.play_t0 = r.now_ns()
+            s.play_f0 = s.frame
+            s.next_due = s.play_t0 + 1_000_000
+            if !s.arming { hold_clip(ready, mut s); s.play_t0 = ui.WindowHost.now_ns(); s.ready_ms = (s.play_t0 - std.num.min(s.arm_t0, s.play_t0)).to_f64() / 1000000.0; s.next_due = s.play_t0; r.invalidate(ui.app.MAIN) }
+        } else if s.playing {
             let step_ns = 1_000_000_000 / s.fps.to_u64()
             let k = (now - std.num.min(s.play_t0, now)) / step_ns
-            let f = (s.play_f0 + k) % s.total
-            if f != s.frame { s.frame = f; s.dirty = true }
+            let (lap, f) = s.play_frame(k)
+            if lap > s.lap {
+                s.lap = lap
+                s.turns += 1
+                turned = s.last_present
+                // an edit may have changed what the loop starts from: wait for it, with the last picture
+                if s.span is .Some(p) {
+                    let ready_now = if e.pin(film, ready.assets, p.ways_in(film), overrides(s), 0) is .Some(m) { m.none() } else { false }
+                    if !ready_now { s.frame = p.first; start_play(mut s, now) }
+                }
+            }
+            if !s.arming {
+                if f != s.frame { s.frame = f; s.dirty = true }
+                hold_clip(ready, mut s)
+            }
             s.next_due = s.play_t0 + (k + 1) * step_ns
         }
         follow_sound(mut s, ui.WindowHost.now_ns(), volume)
         if s.snap { s.snap = false; snapshot(e, film, ready.assets, mut s) }
-        if s.dirty {
+        if s.want_copy { s.want_copy = false; copy_loop(mut s, r.window_handle(ui.app.MAIN), o.headless) }
+        if s.dirty && !(s.playing && s.arming) {
             s.dirty = false
             let host = r.window_handle(ui.app.MAIN)
             if host != 0 && render(e, film, ready.assets, mut s, host) {
@@ -818,6 +938,8 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
                     let inst = 1000000000.0 / (now - s.last_present).to_f32()
                     s.fps_ema = if s.fps_ema == 0.0 { inst } else { s.fps_ema * 0.9 + inst * 0.1 }
                 }
+                if turned > 0 { s.turn_ms = std.num.max(s.turn_ms, (now - std.num.min(turned, now)).to_f64() / 1000000.0); turned = 0 }
+                else if s.playing && s.turns > 0 { s.wait_ms = std.num.max(s.wait_ms, (now - std.num.min(s.last_present, now)).to_f64() / 1000000.0) }
                 s.last_present = now
                 s.ahead = true
                 s.ahead_at = now + AHEAD_NS
@@ -834,10 +956,12 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
             // since the last picture, the film or the shot at hand may have changed
             if sims_of != s.rendered { sims_of = s.rendered; sims = film.simulations(ready.assets, film.cursor(s.frame).shot) }
             let t0 = std.perf.now_ns()
-            match e.look_ahead(sims, at_once) {
+            // a loop is ready to play before anything else
+            let trails = if s.span is .Some(p) { pinned = true; if e.pin(film, ready.assets, p.ways_in(film), overrides(s), at_once) is .Some(m) { m.trails } else { 0 } } else { 0 }
+            if trails > 0 { at_once = pace(at_once, std.perf.now_ns() - t0) } else { match e.look_ahead(sims, at_once) {
                 .Some(done) => { s.ahead = !done; at_once = pace(at_once, std.perf.now_ns() - t0) },
                 .None => { s.ahead = false; s.status = e.last_error() },
-            }
+            } }
             // a new time each time: an alarm rings once
             s.ahead_at = r.now_ns() + 1_000_000
             if s.readying != s.ahead { s.readying = s.ahead; r.invalidate(ui.app.MAIN) }
@@ -867,9 +991,7 @@ pub fn run(o: ViewOptions) -> u8 needs { ui.WindowHost, pblood.engine.Native, st
                 r.invalidate(ui.app.MAIN)
             } else if !s.playing && s.rendered >= 1 {
                 s.playing = true
-                s.play_t0 = now
-                s.play_f0 = s.frame
-                s.next_due = now
+                start_play(mut s, now)
             }
         }
     }
@@ -885,7 +1007,7 @@ priv fn State.report(s: State) -> str {
         for k in shown_knobs(s) { if k.target == want { t = "${k.label}=${dec(k.value.to_f64())} ${k.mark}" } }
         t
     } else { "-" }
-    "studio: ${if s.sound_len > 0.0 { "sound at most ${dec(s.sound_off)} ms off, ${s.sound_cues} starts, " } else { "" }}frame ${s.frame}/${s.total - 1} shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered}${if s.rough { " rough" } else if s.readying { " ahead" } else { "" }} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
+    "studio: ${if s.sound_len > 0.0 { "sound at most ${dec(s.sound_off)} ms off, ${s.sound_cues} starts, " } else { "" }}frame ${s.frame}/${s.total - 1} ${if s.span is .Some(p) { "loop ${p.first}..${p.last} turns ${s.turns} at most ${dec(s.turn_ms)} ms at the turn and ${dec(s.wait_ms)} elsewhere, ${s.cut_short} short, ready in ${dec(s.ready_ms)} ms, " } else { "" }}shot ${c.shot + 1} tab ${s.tab} knob $near edited ${s.doc.dirty()} node '${s.board.pick}'${if s.board.draft { " draft (${s.board.why})" } else { "" }} at ${dec(s.board.lens.x.to_f64())} ${dec(s.board.lens.y.to_f64())} x${dec(s.board.lens.z.to_f64())} undo ${s.doc.past.len()} redo ${s.doc.future.len()} rendered ${s.rendered}${if s.rough { " rough" } else if s.readying { " ahead" } else { "" }} fps ${pblood.stats.f2(s.fps_ema)} status '${s.status}'"
 }
 
 /// The window closed on unsaved edits: keep them in a file of their own.

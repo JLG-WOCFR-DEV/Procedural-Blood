@@ -6,6 +6,8 @@ namespace pblood.app
 pub const PANEL_W: f32 = 330.0
 pub const STRIP_H: f32 = 92.0
 pub const GAP: f32 = 12.0
+/// Height of the lane above the timeline where the loop is drawn.
+pub const LANE_H: f32 = 13.0
 const KNOB_H: f32 = 21.0
 const LABEL_W: f32 = 96.0
 const VALUE_W: f32 = 52.0
@@ -111,6 +113,30 @@ priv fn block_color(g: pblood.contract.Generator) -> ui.Color {
         .Cells => ink(34, 104, 96, 1.0), .Laminar => ink(38, 84, 122, 1.0), .Voronoi => ink(92, 82, 128, 1.0),
         .Vogel => ink(138, 98, 46, 1.0), .Fern => ink(66, 112, 58, 1.0), .Venation => ink(128, 66, 66, 1.0),
         .Physarum => ink(140, 118, 40, 1.0),
+    }
+}
+
+/// The frame at share `x` of the lane: the last one is as wide as the others.
+priv fn lane_frame(x: f32, total: u64) -> u64 { std.num.min((std.num.clamp(x, 0.0, 1.0) * total.to_f32()).to_u64(), total - 1) }
+
+/// The loop, over the timeline: drag to draw it, or to move one of its ends.
+priv fn lane(s: State, w: f32, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(ink(8, 22, 24, 1.0)), radius: 3.0, clip_children: true })
+    v.stack("lane", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: LANE_H - 3.0 }, style: bg }) { mut v =>
+        v.on_drag { ev =>
+            if ev.kind is .Cancel | .End { return .Some(Msg.LaneOff) }
+            // a press alone draws nothing: it may be on its way to an end
+            if (ev.x - ev.start_x).abs() < 2.0 && s.grip is .None { return .None }
+            .Some(Msg.Lane { f: lane_frame(ev.ratio_x(), s.total), from: lane_frame((ev.start_x - ev.rect.x) / std.num.max(ev.rect.w, 1.0), s.total), near: (7.0 / std.num.max(ev.rect.w, 1.0) * s.total.to_f32()).to_u64() })
+        }
+        v.describe_label("loop")
+        if s.span is .Some(p) {
+            let x0 = p.first.to_f32() / s.total.to_f32() * w
+            let x1 = (p.last + 1).to_f32() / s.total.to_f32() * w
+            bar(mut v, x0, 0.0, std.num.max(x1 - x0, 2.0), LANE_H - 3.0, ink(255, 214, 120, 0.30))
+            bar(mut v, x0, 0.0, 3.0, LANE_H - 3.0, ink(255, 214, 120, 1.0))
+            bar(mut v, std.num.max(x1 - 3.0, x0), 0.0, 3.0, LANE_H - 3.0, ink(255, 214, 120, 1.0))
+        } else { word(mut v, "drag here to loop", 5.0, 0.0, 120.0, LANE_H - 3.0, ink(80, 112, 102, 1.0), 8.5) }
     }
 }
 

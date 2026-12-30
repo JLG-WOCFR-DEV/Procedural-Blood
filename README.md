@@ -9,7 +9,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) and renders through
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test                                   # 184 tests
+blood test                                   # 190 tests
 blood build pblood.main -o build/pblood      # binary in build/
 
 # The light studio: live knobs, timeline, histogram, hot-reload of shader, film JSON and .cube LUT
@@ -328,6 +328,11 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 - **Keyframes**: a look knob is a constant until you press ◇, which sets a key at the playhead. From then on, turning it sets a key.
 - **Timeline**: shots, transitions, soundtrack and keyframes. Press or drag to scrub.
 - **Sound**: playing the film plays its soundtrack, kept within 45 ms of the picture's clock. An edit that changes the score is heard at once.
+- **Loops**: press `L` near a cut to play it round and round, with a second on each side, or drag in the lane above the timeline (its ends can be
+  moved), or press `I` and `O` at the playhead. The sound goes round with the picture, without a gap. What each turn starts from (trails, simulations)
+  is kept ready, so that every turn shows, bit for bit, the frames of the film played from its beginning; when an edit changes it, the last
+  picture stays while it is redone. `C` copies the bounds as `--from A --to B`, which `pblood render` takes, and `pblood view` to open on the same loop.
+  The loop is not written to the film.
 - **Jumps in simulations**: while the film rests, the studio runs its simulations (`laminar`, `venation`, `physarum`) ahead and keeps up to
   16 of their states, spread over the film, so that a jump replays few steps. The stats tab says "getting ready for jumps" meanwhile.
   They take 17 MB each (21 for `physarum`), given back when the film has no simulation left. The picture is the same with or without them.
@@ -346,7 +351,10 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 | K | add or remove a keyframe of the selected knob |
 | Cmd+Z / Cmd+Shift+Z | undo / redo |
 | Cmd+S | write the film file |
-| Home / End | jump to start / end |
+| Home / End | jump to start / end, of the loop when there is one |
+| L | loop over the nearest cut, or no loop any more |
+| I / O | the loop starts / ends at the playhead |
+| C | copy the loop's bounds for `pblood render` |
 | 0 / 1 / 2 / 3 / 4 | preview: film / brightfield / phase contrast / dark field / DIC (Nomarski) |
 | F1..F6 or V | debug view: final / `g0` density / `g1` normal+OPD / `g2` depth+CoC / `g3` velocity / false-color |
 | G | preview another generator |
@@ -430,6 +438,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `export/bench.blood`, `export/stats.blood` | benchmark suite with baselines, p50/p95 |
 | `agent/server.blood`, `agent/edit.blood`, `agent/preview.blood` | `pblood mcp`: film tools for agents, validated JSON edits, strip and motion curve of a preview |
 | `app/viewer.blood`, `app/panel.blood` | `pkg/ui` window and its loop; knobs, timeline strip, histogram |
+| `app/looping.blood` | the loop: its bounds, its sound, what each turn starts from |
 | `app/studio.blood`, `app/replay.blood` | what a knob edits, undo and keyframes; event scripts for tests |
 | `app/nodes.blood`, `app/board.blood`, `app/board_view.blood` | graph editor: placement of the cards and hit tests; wiring, drafts and pieces; drawing |
 | `native/pb_engine.m` | Metal engine (1 CB, `MTLCounterSampleBuffer`, atomic hot-reload, async readback ring) |

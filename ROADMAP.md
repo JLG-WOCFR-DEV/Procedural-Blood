@@ -369,9 +369,14 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
 
 ### Monter et comparer dans le studio
 
-- [ ] **Rejouer un raccord en boucle.** Poser deux bornes dans la timeline, écouter l’extrait en boucle et reprendre ces
-  bornes pour `render --from … --to …`. Sur la deuxième transition de [`trail_01`](films/trail_01.json), vérifier après
-  dix tours que le son reste à moins de 45 ms de l’image et que la traînée à l’entrée est celle du film lu depuis le début.
+- [x] **Rejouer un raccord en boucle.** Touche `L` près d'une coupe, bande à tracer au-dessus de la timeline, ou `I` et `O` ; `C` copie les bornes
+  pour `render --from … --to …`, que `view` accepte aussi. Le son est un extrait que le lecteur répète lui-même, sans trou.
+  Les états (traînées, simulations) de l'entrée et des coupes comprises dans la boucle restent épinglés tant qu'elle existe.
+  - **Vérifié** sur la deuxième transition de [`trail_01`](films/trail_01.json) : deux fois onze tours dans le studio, son à 19 ms au plus de
+    l'image, recalé une fois sur machine très chargée. Au banc, sur `trail_01`, `wake_01` et `physarum_01`, toutes les images de quatre tours sont identiques, bit à bit, à
+    celles du film lu depuis le début, avec un ou deux pas de calcul à l'entrée.
+  - **Limite** : changer pendant la lecture ce qui fait une traînée la recalcule en entier au tour suivant ; la dernière image reste
+    affichée pendant ce temps.
 - [ ] **Isoler une couche.** Dans le graphe, afficher un spécimen seul ou le masquer le temps de régler la fusion.
   Si sa forme alimente une autre traînée par `trail.of`, continuer à la calculer. En quittant ce mode à la même image,
   retrouver le rendu initial bit à bit, sans toucher au JSON ni à l’historique d’annulation.

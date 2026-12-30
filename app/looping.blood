@@ -1,0 +1,132 @@
+/// The loop of the studio: play goes round over a part of the film, sound included. Nothing of it is
+/// written to the film.
+namespace pblood.app
+
+/// Frames `first` to `last`, both in.
+@derive(Copy, Eq, Show)
+pub struct Span { pub first: u64, pub last: u64 }
+
+/// Shorter than this, in seconds, there is nothing to see or hear.
+const MIN_LOOP: f64 = 0.25
+
+/// What is played before the cut and after the transition when looping over one, in seconds.
+const AROUND: f64 = 1.0
+
+/// Samples over which the sound of a loop comes in and goes out, so that its ends do not click.
+const RAMP: u64 = 96
+
+pub fn Span.frames(p: Span) -> u64 { p.last + 1 - p.first }
+
+pub fn Span.seconds(p: Span, fps: u32) -> f64 { p.frames().to_f64() / fps.to_f64() }
+
+/// The same in a film of `total` frames, none when too little is left of it.
+fn Span.within(p: Span, total: u64, fps: u32) -> Option<Span> {
+    if p.first >= total { return .None }
+    let q = Span { first: p.first, last: std.num.min(p.last, total - 1) }
+    if q.seconds(fps) < MIN_LOOP { .None } else { .Some(q) }
+}
+
+/// The frames a turn comes to without playing up to them: its first, and those that open a shot,
+/// whose specimens may already have a past.
+fn Span.ways_in(p: Span, film: pblood.shots.Film) -> Vec<u64> {
+    let out = [p.first]
+    for t in film.starts() {
+        let f = (t * film.fps.to_f64()).round().to_u64()
+        if f > p.first && f <= p.last { out.push(f) }
+    }
+    out
+}
+
+/// The part of the soundtrack heard over the loop, exactly as long as its frames.
+fn Span.cut(p: Span, b: audio.Buffer, fps: u32) -> audio.Buffer {
+    let rate = b.sample_rate.to_u64()
+    let from = p.first * rate / fps.to_u64()
+    let n = p.frames() * rate / fps.to_u64()
+    let have = b.frames()
+    let out = audio.Buffer.silent(b.sample_rate, n)
+    for i in 0..n {
+        if from + i >= have { break }
+        let g = std.num.min(std.num.min(i, n - 1 - i).to_f32() / RAMP.to_f32(), 1.0)
+        out.samples[i * 2] = b.samples[(from + i) * 2] * g
+        out.samples[i * 2 + 1] = b.samples[(from + i) * 2 + 1] * g
+    }
+    out
+}
+
+fn State.whole(s: State) -> Span { Span { first: 0, last: s.total - 1 } }
+
+/// Turns made and frame shown `k` frames after the play clock was set.
+fn State.play_frame(s: State, k: u64) -> (u64, u64) {
+    let p = s.span ?? s.whole()
+    let at = s.play_f0 - std.num.min(p.first, s.play_f0) + k
+    (at / p.frames(), p.first + at % p.frames())
+}
+
+/// Sets the play clock on the frame shown, brought into the loop. A loop first gets ready.
+fn start_play(mut s: State, now: u64) {
+    if s.playing && s.span is .Some(p) {
+        if s.frame < p.first || s.frame > p.last { s.frame = p.first; s.dirty = true }
+        s.arming = true
+        s.arm_t0 = now
+    } else { s.arming = false }
+    s.play_t0 = now
+    s.play_f0 = s.frame
+    s.next_due = now
+    s.lap = 0
+}
+
+/// Loops over frames `a` to `b`, or as many more as it takes to hear something.
+fn loop_over(mut s: State, a: u64, b: u64, now: u64) {
+    let least = std.num.min((MIN_LOOP * s.fps.to_f64()).ceil().to_u64(), s.total)
+    let first = std.num.min(std.num.min(a, b), s.total - least)
+    let p = Span { first, last: std.num.min(std.num.max(std.num.max(a, b), first + least - 1), s.total - 1) }
+    if s.span == .Some(p) { return }
+    s.span = .Some(p)
+    s.turns = 0
+    s.cut_short = 0
+    s.turn_ms = 0.0
+    s.wait_ms = 0.0
+    if s.grip is .None { start_play(mut s, now) }
+    else if s.playing && (s.frame < p.first || s.frame > p.last) { start_play(mut s, now) }
+    else { s.play_t0 = now; s.play_f0 = s.frame; s.lap = 0 }
+    // what it starts from is prepared while the film rests
+    s.ahead = true
+}
+
+/// The cut closest to the playhead, with its transition and a moment on each side.
+fn near_cut(s: State) -> Span {
+    let starts = s.film.starts()
+    let fps = s.fps.to_f64()
+    let here = s.frame.to_f64() / fps
+    let best: Option<u64> = .None
+    for i in 1..starts.len() {
+        if best is .Some(j) { if (starts[i] - here).abs() >= (starts[j] - here).abs() { continue } }
+        best = .Some(i)
+    }
+    let i = best ?? return s.whole()
+    let tr = s.film.shots[i].transition
+    let from = ((starts[i] - AROUND) * fps).round()
+    let to = ((starts[i] + (if tr.kind == .Cut { 0.0 } else { tr.seconds }) + AROUND) * fps).round().to_u64()
+    Span { first: if from > 0.0 { from.to_u64() } else { 0 }, last: std.num.min(to, s.total) - 1 }
+}
+
+/// Moves the end of the loop that was pressed, or draws a new one from there.
+fn slide(mut s: State, f: u64, from: u64, near: u64, now: u64) {
+    if s.grip is .None {
+        s.grip = .Some(from)
+        if s.span is .Some(p) {
+            let to_first = if from > p.first { from - p.first } else { p.first - from }
+            let to_last = if from > p.last { from - p.last } else { p.last - from }
+            if std.num.min(to_first, to_last) <= near { s.grip = .Some(if to_first < to_last { p.last } else { p.first }) }
+        }
+    }
+    loop_over(mut s, s.grip ?? from, f, now)
+}
+
+/// Puts the bounds in the clipboard, as `pblood render` and `pblood view` take them.
+fn copy_loop(mut s: State, host: u64, headless: bool) needs { ui.WindowHost } {
+    let .Some(p) = s.span else { return }
+    let text = "--from ${p.first} --to ${p.last}"
+    // a test must not take over the clipboard
+    s.status = if headless || ui.engine.host_clipboard_write(host, text) { "copied $text" } else { "cannot copy: $text" }
+}

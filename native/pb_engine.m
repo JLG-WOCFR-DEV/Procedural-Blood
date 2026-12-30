@@ -101,6 +101,7 @@ enum {
     PB_CKPT_STRIDE = 30,
     PB_MARKS = 16,
     PB_PLAN_MAX = 64, // simulations of a film that can have marks
+    PB_PINS = 12, // trails, and simulations, a loop can keep ready
     PB_WALKER = PB_SIM_SLOTS, // the slot after those of the frames
     PB_TRAIL_SLOTS = PB_MAX_GENS,
     PB_TRAIL_HEIGHT = 720,
@@ -204,16 +205,20 @@ typedef struct {
     uint64_t sim_lru_clock, sim_frame; // counts encoded frames
     int sim_slots; // live simulations allowed: two, or what the frame needs
     // Marks: every `mark_stride` frames of the simulations in `plan`. Empty but in the studio.
-    id<MTLTexture> mark_tex[PB_MARKS];
-    id<MTLBuffer> mark_agents[PB_MARKS];
-    PbCkptMeta mark_meta[PB_MARKS];
+    // Pins follow them in the same arrays: see `pb_engine_pin`.
+    id<MTLTexture> mark_tex[PB_MARKS + PB_PINS];
+    id<MTLBuffer> mark_agents[PB_MARKS + PB_PINS];
+    PbCkptMeta mark_meta[PB_MARKS + PB_PINS];
     PbPlan plan[PB_PLAN_MAX];
     int plan_n;
     uint32_t mark_stride;
     // Trails, allocated by the first one. After a step, `trail_b` holds what the picture lacks of it.
-    id<MTLTexture> trail_g[4], trail_a[PB_TRAIL_SLOTS], trail_b[PB_TRAIL_SLOTS], trail_ckpt[PB_TRAIL_CKPTS];
+    id<MTLTexture> trail_g[4], trail_a[PB_TRAIL_SLOTS], trail_b[PB_TRAIL_SLOTS], trail_ckpt[PB_TRAIL_CKPTS + PB_PINS];
     PbSimMeta trail[PB_TRAIL_SLOTS];
-    PbCkptMeta trail_meta[PB_TRAIL_CKPTS];
+    PbCkptMeta trail_meta[PB_TRAIL_CKPTS + PB_PINS];
+    // States the pins are for; pin i of each kind is there once its `*_meta` is valid.
+    PbCkptMeta pin_trail[PB_PINS], pin_sim[PB_PINS];
+    int pin_trails, pin_sims;
     uint32_t trail_w, trail_idle, trail_steps; // steps run since the last frame
     int trail_room, trail_less; // trails there is memory for, and frames that needed fewer
     uint64_t trail_clock; // counts the frames that show trails
@@ -538,9 +543,9 @@ static int trail_place(const PbEngine *e) {
 
 static void invalidate_sim_cache(PbEngine *e) {
     for (int i = 0; i < PB_TRAIL_SLOTS; i++) e->trail[i].valid = false;
-    for (int i = 0; i < PB_TRAIL_CKPTS; i++) e->trail_meta[i].valid = false;
+    for (int i = 0; i < PB_TRAIL_CKPTS + PB_PINS; i++) e->trail_meta[i].valid = false;
     for (int i = 0; i <= PB_WALKER; i++) e->sim[i].valid = false;
-    for (int i = 0; i < PB_MARKS; i++) e->mark_meta[i].valid = false;
+    for (int i = 0; i < PB_MARKS + PB_PINS; i++) e->mark_meta[i].valid = false;
     for (int i = 0; i < PB_CKPT_SLOTS; i++) e->ckpt_meta[i].valid = false;
 }
 
@@ -690,13 +695,8 @@ static int kept_before(const PbCkptMeta *kept, int n, uint64_t key, uint32_t fra
     return best;
 }
 
-// Keeps the state of (`key`, `frame`) if the plan wants it. Without memory for it, does nothing.
-static void save_mark(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, uint64_t key, uint32_t frame, bool agents) {
-    if (!mark_wanted(e, key, frame)) return;
-    int at = kept_before(e->mark_meta, PB_MARKS, key, frame), place = -1;
-    if (at >= 0 && e->mark_meta[at].frame == frame) return;
-    for (int i = 0; i < PB_MARKS && place < 0; i++) if (!e->mark_meta[i].valid) place = i;
-    if (place < 0) return;
+// Copies the state in `slot` to place `place` of the marks. Without memory for it, does nothing.
+static void fill_mark(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, int place, uint64_t key, uint32_t frame, bool agents) {
     if (!e->mark_tex[place]) e->mark_tex[place] = make_tex(e->device, MTLPixelFormatRGBA16Float, e->sim_w, e->sim_h, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, MTLStorageModePrivate);
     if (agents && !e->mark_agents[place]) e->mark_agents[place] = [e->device newBufferWithLength:PB_AGENTS * 16u options:MTLResourceStorageModePrivate];
     if (!e->mark_tex[place] || (agents && !e->mark_agents[place])) return;
@@ -706,6 +706,40 @@ static void save_mark(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, u
     dispatch2d(enc, e->p.sim_copy, e->sim_w, e->sim_h);
     if (agents) copy_buffer(e, enc, e->agents[slot], e->mark_agents[place]);
     e->mark_meta[place] = (PbCkptMeta){ .key = key, .frame = frame, .valid = true };
+}
+
+// Keeps the state of (`key`, `frame`) if the plan wants it.
+static void save_mark(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, uint64_t key, uint32_t frame, bool agents) {
+    if (!mark_wanted(e, key, frame)) return;
+    int at = kept_before(e->mark_meta, PB_MARKS, key, frame), place = -1;
+    if (at >= 0 && e->mark_meta[at].frame == frame) return;
+    for (int i = 0; i < PB_MARKS && place < 0; i++) if (!e->mark_meta[i].valid) place = i;
+    if (place < 0) return;
+    fill_mark(e, enc, slot, place, key, frame, agents);
+}
+
+// Keeps the state of (`key`, `frame`) if a loop starts from it.
+static void pin_sim_state(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, uint64_t key, uint32_t frame, bool agents) {
+    for (int i = 0; i < e->pin_sims; i++) {
+        const PbCkptMeta *want = &e->pin_sim[i];
+        if (want->key == key && want->frame == frame && !e->mark_meta[PB_MARKS + i].valid) fill_mark(e, enc, slot, PB_MARKS + i, key, frame, agents);
+    }
+}
+
+// The same for the state trail slot `slot` holds. One that skipped its beginning will not do.
+static void pin_trail_state(PbEngine *e, id<MTLComputeCommandEncoder> enc, int slot, uint64_t key, uint32_t since, uint32_t frame) {
+    if (since) return;
+    for (int i = 0; i < e->pin_trails; i++) {
+        const PbCkptMeta *want = &e->pin_trail[i];
+        int place = PB_TRAIL_CKPTS + i;
+        if (want->key != key || want->frame != frame || e->trail_meta[place].valid) continue;
+        if (!e->trail_ckpt[place] && !(e->trail_ckpt[place] = make_trail(e))) continue;
+        [enc setComputePipelineState:e->p.trail_copy];
+        [enc setTexture:e->trail_a[slot] atIndex:0];
+        [enc setTexture:e->trail_ckpt[place] atIndex:1];
+        dispatch2d(enc, e->p.trail_copy, e->trail_w, PB_TRAIL_HEIGHT);
+        e->trail_meta[place] = (PbCkptMeta){ .key = key, .frame = frame, .valid = true };
+    }
 }
 
 uint64_t pb_engine_create(uint64_t w, uint64_t h, const uint8_t *header, size_t header_len,
@@ -1017,7 +1051,7 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> __strong
     }
 
     // A kept state closer to `target` wins (and is required when scrubbing backward)
-    int best = kept_before(e->ckpt_meta, PB_CKPT_SLOTS, key, target), mark = kept_before(e->mark_meta, PB_MARKS, key, target);
+    int best = kept_before(e->ckpt_meta, PB_CKPT_SLOTS, key, target), mark = kept_before(e->mark_meta, PB_MARKS + PB_PINS, key, target);
     bool marked = mark >= 0 && (best < 0 || e->mark_meta[mark].frame > e->ckpt_meta[best].frame);
     if (marked || best >= 0) {
         uint32_t at = marked ? e->mark_meta[mark].frame : e->ckpt_meta[best].frame;
@@ -1043,6 +1077,7 @@ static id<MTLTexture> advance_class_b(PbEngine *e, id<MTLCommandBuffer> __strong
         step_sim(e, enc, slot, &su, s, e->segs[cslot]);
         if (s % PB_CKPT_STRIDE == 0u) save_ckpt(e, enc, slot, key, s, target, agents);
         save_mark(e, enc, slot, key, s, agents);
+        pin_sim_state(e, enc, slot, key, s, agents);
     }
     [enc endEncoding];
     m->key = key;
@@ -1074,9 +1109,9 @@ static int trail_slot(const PbEngine *e, uint64_t key) {
     return -1;
 }
 
-// The checkpoint of step `frame` of trail `key` started at `since`, -1 if none.
+// The checkpoint or pin of step `frame` of trail `key` started at `since`, -1 if none.
 static int trail_ckpt_at(const PbEngine *e, uint64_t key, uint32_t since, uint32_t frame) {
-    for (int i = 0; i < PB_TRAIL_CKPTS; i++) {
+    for (int i = 0; i < PB_TRAIL_CKPTS + PB_PINS; i++) {
         const PbCkptMeta *c = &e->trail_meta[i];
         if (c->valid && c->key == key && c->since == since && c->frame == frame) return i;
     }
@@ -1444,8 +1479,8 @@ uint64_t pb_engine_trail_begin(uint64_t h, const uint64_t *keys, size_t n) {
 uint64_t pb_engine_trail_from(uint64_t h, uint64_t key, uint64_t target, uint64_t window) {
     PbEngine *e = engine_of(h);
     if (!e) return 0;
-    uint64_t from = 0, since = 0;
-    for (int i = 0; i < PB_TRAIL_SLOTS + PB_TRAIL_CKPTS; i++) {
+    uint64_t whole = 0, from = 0, since = 0;
+    for (int i = 0; i < PB_TRAIL_SLOTS + PB_TRAIL_CKPTS + PB_PINS; i++) {
         const PbSimMeta *m = i < PB_TRAIL_SLOTS ? &e->trail[i] : NULL;
         const PbCkptMeta *c = m ? NULL : &e->trail_meta[i - PB_TRAIL_SLOTS];
         if (!(m ? m->valid && m->key == key : c->valid && c->key == key)) continue;
@@ -1453,8 +1488,12 @@ uint64_t pb_engine_trail_from(uint64_t h, uint64_t key, uint64_t target, uint64_
         // showing a trail takes the step that led to it: a checkpoint of `target` itself is no use
         if (m ? frame > target : frame >= target) continue;
         if (start && (!window || target - start < window)) continue;
-        if (frame + 1u > from || (frame + 1u == from && !start)) { from = frame + 1u; since = start; }
+        if (!start) whole = MAX(whole, frame + 1u);
+        else if (frame + 1u > from) { from = frame + 1u; since = start; }
     }
+    // a state that skipped its beginning must spare a real replay: a film that plays and drops a few
+    // frames would leave its whole trail for one
+    if (whole + PB_CKPT_STRIDE >= from) { from = whole; since = 0; }
     uint64_t reach = window + PB_CKPT_STRIDE;
     if (window && target + 1u - from > reach && target > reach) from = since = target - reach;
     return from | since << 32;
@@ -1515,6 +1554,7 @@ uint64_t pb_engine_trail_steps(uint64_t h, const FrameU *us, size_t n, const Tra
             e->trail_a[slot] = e->trail_b[slot];
             e->trail_b[slot] = t;
             uint32_t s = trails[i].step;
+            pin_trail_state(e, enc, slot, key, since, s);
             if (s % PB_CKPT_STRIDE != 0u) continue;
             PbCkptMeta mine = { .key = key, .frame = s, .head = (uint32_t)target, .reach = (uint32_t)target, .asked = e->trail_clock, .since = since, .valid = true };
             int place = trail_ckpt_place(e, &mine);
@@ -1581,6 +1621,12 @@ uint64_t pb_engine_sim_ahead(uint64_t h, const FrameU *us, size_t n, const uint3
     }
     const PbPlan *p = NULL;
     uint32_t target = 0;
+    int pin = -1;
+    // a loop waits for its pins: they come first
+    for (int i = 0; i < e->pin_sims && !p; i++) {
+        if (e->mark_meta[PB_MARKS + i].valid) continue;
+        for (int j = 0; j < e->plan_n && !p; j++) if (e->plan[j].key == e->pin_sim[i].key) { p = &e->plan[j]; target = e->pin_sim[i].frame; pin = i; }
+    }
     for (int i = 0; i < e->plan_n && !p; i++) {
         for (uint32_t f = MAX(e->plan[i].lo / e->mark_stride, 1u) * e->mark_stride; f <= e->plan[i].hi && !p; f += e->mark_stride) {
             int at = kept_before(e->mark_meta, PB_MARKS, e->plan[i].key, f);
@@ -1603,8 +1649,8 @@ uint64_t pb_engine_sim_ahead(uint64_t h, const FrameU *us, size_t n, const uint3
         id<MTLCommandBuffer> cb = [e->queue commandBuffer];
         // from the closest state there is: where it stopped, a mark, or a checkpoint a frame left
         PbSimMeta *m = &e->sim[PB_WALKER];
-        uint32_t start = m->valid && m->key == p->key && m->frame < target ? m->frame + 1u : 0u;
-        int best = kept_before(e->ckpt_meta, PB_CKPT_SLOTS, p->key, target), mark = kept_before(e->mark_meta, PB_MARKS, p->key, target);
+        uint32_t start = m->valid && m->key == p->key && m->frame <= target ? m->frame + 1u : 0u;
+        int best = kept_before(e->ckpt_meta, PB_CKPT_SLOTS, p->key, target), mark = kept_before(e->mark_meta, PB_MARKS + PB_PINS, p->key, target);
         bool marked = mark >= 0 && (best < 0 || e->mark_meta[mark].frame >= e->ckpt_meta[best].frame);
         if (marked || best >= 0) {
             uint32_t at = marked ? e->mark_meta[mark].frame : e->ckpt_meta[best].frame;
@@ -1617,7 +1663,10 @@ uint64_t pb_engine_sim_ahead(uint64_t h, const FrameU *us, size_t n, const uint3
         uint32_t last = (uint32_t)MIN((uint64_t)target, (uint64_t)start + most - 1u);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         for (uint32_t s = start; s <= last; s++) step_sim(e, enc, PB_WALKER, &su, s, veins);
-        if (last == target) {
+        if (last == target && pin >= 0) {
+            pin_sim_state(e, enc, PB_WALKER, p->key, target, agents);
+            if (!e->mark_meta[PB_MARKS + pin].valid) most = 0;
+        } else if (last == target) {
             save_mark(e, enc, PB_WALKER, p->key, target, agents);
             // no memory for this one: do without the rest
             int at = kept_before(e->mark_meta, PB_MARKS, p->key, target);
@@ -1634,6 +1683,68 @@ uint64_t pb_engine_sim_ahead(uint64_t h, const FrameU *us, size_t n, const uint3
         }
         return most ? 2 : 1;
     }
+}
+
+// Puts the pins of one kind in the order of `want`: those already there stay, the others lose their
+// state, and the places nothing wants any more their memory.
+static void sort_pins(id<MTLTexture> __strong *tex, id<MTLBuffer> __strong *agents, PbCkptMeta *meta, const PbCkptMeta *want, int n) {
+    id<MTLTexture> t[PB_PINS];
+    id<MTLBuffer> b[PB_PINS];
+    PbCkptMeta m[PB_PINS];
+    for (int i = 0; i < PB_PINS; i++) { t[i] = tex[i]; b[i] = agents ? agents[i] : nil; m[i] = meta[i]; tex[i] = nil; if (agents) agents[i] = nil; meta[i].valid = false; }
+    for (int i = 0; i < n; i++) for (int j = 0; j < PB_PINS && !meta[i].valid; j++) {
+        if (!m[j].valid || m[j].key != want[i].key || m[j].frame != want[i].frame) continue;
+        tex[i] = t[j]; t[j] = nil;
+        if (agents) { agents[i] = b[j]; b[j] = nil; }
+        meta[i] = m[j];
+        m[j].valid = false;
+    }
+    for (int i = 0, j = 0; i < n; i++) {
+        if (meta[i].valid) continue;
+        while (j < PB_PINS && !t[j]) j++;
+        if (j == PB_PINS) break;
+        tex[i] = t[j]; t[j] = nil;
+        if (agents) { agents[i] = b[j]; b[j] = nil; }
+    }
+}
+
+static int add_pin(PbCkptMeta *want, int n, uint64_t key, uint32_t frame) {
+    for (int i = 0; i < n; i++) if (want[i].key == key && want[i].frame == frame) return n;
+    if (n < PB_PINS) want[n++] = (PbCkptMeta){ .key = key, .frame = frame };
+    return n;
+}
+
+// Pins what playing goes back to at each turn of a loop: the frames of the simulations among `us`,
+// and the step before that of each trail, the last one it takes to show it. A pin is taken when a
+// state goes past it, stays until another call does without it, and serves as a checkpoint. Bit 0 is
+// set on success; bit i + 1 when trail i is still missing; the high half counts such simulations.
+uint64_t pb_engine_pin(uint64_t h, const FrameU *us, size_t n, const TrailU *trails, size_t trail_n) {
+    PbEngine *e = engine_of(h);
+    if (!e || trail_n > PB_PINS) return 0;
+    e->pin_sims = e->pin_trails = 0;
+    for (size_t i = 0; i < n; i++) if (is_simulated(us[i].gen_kind)) e->pin_sims = add_pin(e->pin_sim, e->pin_sims, sim_key_of(&us[i]), us[i].local_frame);
+    for (size_t i = 0; i < trail_n; i++) if (trails[i].step) e->pin_trails = add_pin(e->pin_trail, e->pin_trails, trail_key(&trails[i]), trails[i].step - 1u);
+    @autoreleasepool {
+        sort_pins(&e->mark_tex[PB_MARKS], &e->mark_agents[PB_MARKS], &e->mark_meta[PB_MARKS], e->pin_sim, e->pin_sims);
+        sort_pins(&e->trail_ckpt[PB_TRAIL_CKPTS], NULL, &e->trail_meta[PB_TRAIL_CKPTS], e->pin_trail, e->pin_trails);
+        // a trail that stands there already will not go past it
+        id<MTLCommandBuffer> cb = nil;
+        id<MTLComputeCommandEncoder> enc = nil;
+        for (int i = 0; i < e->pin_trails; i++) {
+            int slot = e->trail_meta[PB_TRAIL_CKPTS + i].valid ? -1 : trail_slot(e, e->pin_trail[i].key);
+            if (slot < 0 || e->trail[slot].frame != e->pin_trail[i].frame) continue;
+            if (!enc) { cb = [e->queue commandBuffer]; enc = [cb computeCommandEncoder]; }
+            pin_trail_state(e, enc, slot, e->trail[slot].key, e->trail[slot].since, e->trail[slot].frame);
+        }
+        [enc endEncoding];
+        [cb commit];
+    }
+    uint64_t missing = 1;
+    for (int i = 0; i < e->pin_sims; i++) if (!e->mark_meta[PB_MARKS + i].valid) missing += 1ull << 32;
+    for (size_t i = 0; i < trail_n; i++) for (int k = 0; k < e->pin_trails && trails[i].step; k++) {
+        if (e->pin_trail[k].key == trail_key(&trails[i]) && e->pin_trail[k].frame == trails[i].step - 1u && !e->trail_meta[PB_TRAIL_CKPTS + k].valid) missing |= 2ull << i;
+    }
+    return missing;
 }
 
 // Waits for the steps run since the last frame, so that no frame has to: for those run between
@@ -1878,13 +1989,15 @@ uint64_t pb_gpu_allocated(uint64_t h) {
 
 static AVAudioPlayer *gSound;
 
-// Takes the bytes of a WAV file; none empties the player. Returns 0 if there is nothing to play.
-uint64_t pb_sound_load(const uint8_t *wav, size_t n) {
+// Takes the bytes of a WAV file, to play once or round and round; none empties the player. Returns 0
+// if there is nothing to play.
+uint64_t pb_sound_load(const uint8_t *wav, size_t n, uint64_t round) {
     @autoreleasepool {
         [gSound stop];
         gSound = nil;
         if (!wav || !n) return 0;
         gSound = [[AVAudioPlayer alloc] initWithData:[NSData dataWithBytes:wav length:n] error:nil];
+        gSound.numberOfLoops = round ? -1 : 0;
         return [gSound prepareToPlay] ? 1 : 0;
     }
 }
@@ -1893,11 +2006,13 @@ uint64_t pb_sound_load(const uint8_t *wav, size_t n) {
 // is given one, and the soundtrack enters that much later.
 uint64_t pb_sound_play(double at, float volume) {
     const double lead = 0.08;
-    if (!gSound || !(at >= 0.0) || at + lead >= gSound.duration) return 0;
+    if (!gSound || !(at >= 0.0)) return 0;
+    double from = gSound.numberOfLoops ? fmod(at + lead, gSound.duration) : at + lead;
+    if (from >= gSound.duration) return 0;
     // stopped and prepared again: a player that was only paused comes back some 60 ms off
     [gSound stop];
     gSound.volume = volume;
-    gSound.currentTime = at + lead;
+    gSound.currentTime = from;
     [gSound prepareToPlay];
     return [gSound playAtTime:gSound.deviceCurrentTime + lead] ? 1 : 0;
 }

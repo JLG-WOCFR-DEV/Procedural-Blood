@@ -18,6 +18,7 @@ pub extern service Native {
     fn trail_from(h: u64, key: u64, target: u64, window: u64) -> u64 = "pb_engine_trail_from"
     fn trail_steps(h: u64, us: [pblood.contract.FrameU], trails: [pblood.contract.TrailU], target: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], fields: [pblood.contract.FieldInst]) -> u64 = "pb_engine_trail_steps"
     fn sim_ahead(h: u64, us: [pblood.contract.FrameU], lo: [u32], hi: [u32], segs: [pblood.contract.SegInst], most: u64) -> u64 = "pb_engine_sim_ahead"
+    fn pin(h: u64, us: [pblood.contract.FrameU], trails: [pblood.contract.TrailU]) -> u64 = "pb_engine_pin"
     fn trail_wait(h: u64) -> u64 = "pb_engine_trail_wait"
     fn render_async(h: u64, u: pblood.contract.FrameU, ub: pblood.contract.FrameU, layers: [pblood.contract.FrameU], layers_a: u64, cells: [pblood.contract.CellInst], segs: [pblood.contract.SegInst], parts: [pblood.contract.CellInst], fields: [pblood.contract.FieldInst], overlays: [pblood.contract.OverlayInst], trails: [pblood.contract.TrailU], slot: u64) -> u64 = "pb_engine_render_async"
     fn readback_rgb48_wait(h: u64, slot: u64, mut dst: [u8]) -> u64 = "pb_engine_readback_rgb48_wait"
@@ -33,7 +34,7 @@ pub extern service Native {
     fn height(h: u64) -> u64 = "pb_engine_height"
     fn gpu_busy() -> u64 = "pb_gpu_busy"
     fn cpu_load() -> u64 = "pb_cpu_load"
-    fn sound_load(wav: [u8]) -> u64 = "pb_sound_load"
+    fn sound_load(wav: [u8], round: u64) -> u64 = "pb_sound_load"
     fn sound_play(at: f64, volume: f32) -> u64 = "pb_sound_play"
     fn sound_stop() = "pb_sound_stop"
     fn sound_at() -> f64 = "pb_sound_at"
@@ -192,6 +193,65 @@ pub fn Engine.settle(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets,
 /// jump starts from a close one. True once they are all there; none when the engine failed.
 pub fn Engine.look_ahead(e: Engine, p: pblood.shots.Simulations, most: u64) -> Option<bool> needs { Native } {
     match Native.sim_ahead(e.handle, p.us, p.lo, p.hi, p.segs, most) { 0 => .None, 1 => .Some(true), _ => .Some(false) }
+}
+
+/// What a loop still lacks to start a turn: trails, and simulations.
+@derive(Copy, Eq, Show)
+pub struct Missing { pub trails: u64, pub sims: u64 }
+
+pub fn Missing.none(m: Missing) -> bool { m.trails + m.sims == 0 }
+
+/// Most trails, and simulations, that can be pinned (`PB_PINS`).
+const MAX_PINS: u64 = 12
+
+/// The generators of the frame, or those of the incoming shot alone.
+priv fn gens_of(x: pblood.shots.FrameInputs, incoming: bool) -> Vec<pblood.contract.FrameU> {
+    let moving = x.u.trans_kind != 0
+    let out: Vec<pblood.contract.FrameU> = []
+    if !moving || !incoming { out.push(x.u) }
+    if moving { out.push(x.ub) }
+    for i in (if moving && incoming { x.layers_a } else { 0 })..x.layers.len() { out.push(x.layers[i]) }
+    out
+}
+
+/// Keeps at hand what it takes to show the first of `frames`, and the shots that open on the others,
+/// so that going back there takes one step and shows the whole trails. Says what was missing, then
+/// runs up to `most` steps of a trail among it (`look_ahead` runs those of the simulations). An
+/// empty list gives the memory back. None when the engine failed.
+pub fn Engine.pin(e: Engine, film: pblood.shots.Film, a: pblood.shots.Assets, frames: [u64], ov: pblood.shots.Overrides, most: u64) -> Option<Missing> needs { Native } {
+    let whole = pblood.shots.Overrides { trail_reach: 0.0, ..ov }
+    let us: Vec<pblood.contract.FrameU> = []
+    let trails: Vec<pblood.contract.TrailU> = []
+    let xs: Vec<pblood.shots.FrameInputs> = []
+    let of: Vec<(u64, u64)> = []
+    for f in frames {
+        let x = pblood.shots.compose(film, a, f, e.width, e.height, whole)
+        for u in gens_of(x, xs.len() > 0) { if us.len() < MAX_PINS && pblood.contract.Generator.from_id(u.gen_kind).simulated() { us.push(u) } }
+        for i in 0..x.trails.len() {
+            // the shot going out has been playing: only the first frame has to bring it back
+            if trails.len() == MAX_PINS || (xs.len() > 0 && x.trail_of[i].shot != x.cursor.shot) { continue }
+            trails.push(x.trails[i])
+            of.push((xs.len(), i))
+        }
+        xs.push(x)
+    }
+    let got = Native.pin(e.handle, us, trails)
+    if got == 0 { return .None }
+    let m = Missing { trails: ((got >> 1) & 0x7fff_ffff).popcount(), sims: got >> 32 }
+    if most == 0 || m.trails == 0 { return .Some(m) }
+    for k in 0..trails.len() {
+        if (got >> (k + 1)) & 1 == 0 { continue }
+        let (at, i) = of[k]
+        // the step before is the last one it takes
+        let t = trails[k]
+        t.step -= 1
+        xs[at].trail_of = [xs[at].trail_of[i]]
+        xs[at].trails = [t]
+        let _ = e.advance(film, a, whole, mut xs[at], most) ?? return .None
+        if Native.trail_wait(e.handle) == 0 { return .None }
+        break
+    }
+    .Some(m)
 }
 
 /// Composes frame `frame` of `film`, renders it and waits for it.
