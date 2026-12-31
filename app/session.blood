@@ -17,6 +17,7 @@ priv fn render(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.shots
         s.mode_label = "-> ${pblood.contract.Generator.from_id(inp.ub.gen_kind).label()}  ${film.shots[inp.cursor.shot].transition.kind.label()} ${pblood.stats.f2(inp.u.trans_p)}"
     }
     s.focus = inp.u.focus
+    s.lens = Lens.of(if inp.u.trans_kind != 0 { inp.ub } else { inp.u })
     s.rendered += 1
     if s.hud && !s.light {
         let h = e.histogram()
@@ -534,7 +535,8 @@ priv fn session(o: ViewOptions, steps: [Step], face: bool, mut movies: Movies) -
         if s.dirty && !(s.playing && s.arming) {
             s.dirty = false
             let allow_async = o.quit_after == 0 || s.rendered + 1 < o.quit_after
-            if render(e, film, ready.assets, mut s, allow_async) {
+            let drawn = if s.ghosting() { render(e, ghosted(film), ready.assets, mut s, allow_async) } else { render(e, film, ready.assets, mut s, allow_async) }
+            if drawn {
                 if s.last_present > 0 && now > s.last_present {
                     let inst = 1000000000.0 / (now - s.last_present).to_f32()
                     s.fps_ema = if s.fps_ema == 0.0 { inst } else { s.fps_ema * 0.9 + inst * 0.1 }
@@ -551,7 +553,8 @@ priv fn session(o: ViewOptions, steps: [Step], face: bool, mut movies: Movies) -
                 if s.playing && s.rendered % KEEP_UP == 0 && std.perf.now_ns() < s.next_due + 1_000_000_000 / s.fps.to_u64() { for b in beside { if !b.keep_up(s) { s.status = b.e.last_error() } } }
             }
         } else if s.rough && !s.playing && !s.pending {
-            match e.settle(film, ready.assets, s.frame, overrides(s)) {
+            let settled = if s.ghosting() { e.settle(ghosted(film), ready.assets, s.frame, overrides(s)) } else { e.settle(film, ready.assets, s.frame, overrides(s)) }
+            match settled {
                 .Some(done) => { s.dirty = done },
                 .None => { s.rough = false; s.status = e.last_error() },
             }

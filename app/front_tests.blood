@@ -1,0 +1,119 @@
+namespace pblood.app
+
+priv fn grown_film() -> str {
+    "{ \"name\": \"t\", \"fps\": 30, \"shots\": [
+      { \"generator\": \"cells\", \"seconds\": 2.0, \"seed\": 4 },
+      { \"generator\": \"fern\", \"seconds\": 4.0, \"start\": 5, \"seed\": 4, \"zoom_from\": 1.5, \"zoom_to\": 1.5, \"fields\": [{ \"kind\": \"wave\", \"target\": \"size\", \"amount\": 0.1 }],
+        \"layers\": [{ \"generator\": \"physarum\", \"seed\": 2 }] } ] }"
+}
+
+priv fn drawing() -> State fails { pblood.shots.SpecError } {
+    let s = open_state(pblood.shots.decode_film(grown_film())?, grown_film())
+    s.lens = Lens { zoom: 1.5, ratio: 1.7777778 }
+    update(mut s, Msg.Seek { f: 90.0 }, 0)
+    done(mut s, "{\"act\":\"draw\"}")
+    s
+}
+
+const STROKE: str = "{\"act\":\"stroke\",\"text\":\"0.2 0.8 0.3 0.6 0.4 0.45 0.5 0.4 0.7 0.35\"}"
+
+test "a point of the picture is brought back onto the specimen" {
+    let l = Lens { x: 0.2, y: -0.1, zoom: 2.0, roll: 0.4, ratio: 1.7777778 }
+    let (cx, cy) = l.under(0.5, 0.5)
+    assert (cx - 0.2).abs() < 0.00001 && (cy + 0.1).abs() < 0.00001
+    for (u, v) in [(0.1f32, 0.2f32), (0.9f32, 0.4f32), (0.5f32, 1.0f32)] {
+        let (x, y) = l.under(u, v)
+        let (a, b) = l.seen(x, y)
+        assert (a - u).abs() < 0.0001 && (b - v).abs() < 0.0001
+    }
+}
+
+test "a stroke becomes a front of the shot, in one step of undo" {
+    let s = drawing()?
+    let before = s.doc.text.clone()
+    assert s.drawing && s.ghosting()
+    done(mut s, STROKE)
+    assert s.film.shots[1].fields.len() == 2 && s.film.shots[0].fields.len() == 0
+    let f = s.film.shots[1].fields[1]
+    // it leaves with the shot, whose specimen is 5 s old, and gets to its end before it ends
+    assert f.kind == .Path && f.target == .Reveal && f.path.at == 5.0 && f.path.pose == .Some(6.0f32)
+    assert (f.path.length / f.speed - 3.0).abs() < 0.05
+    // seen at (0.2, 0.8) of a picture that shows two thirds of a height
+    assert (f.path.points[0] - -0.3 * 1.7777778 / 1.5).abs() < 0.001 && (f.path.points[1] - 0.2).abs() < 0.001
+    let (line, run) = front_shown(s)
+    assert line.len() == 96 && (line[0] - 0.2).abs() < 0.001 && (line[95] - 0.35).abs() < 0.001 && run > 0.3 && run < 0.4
+    update(mut s, Msg.Undo, 0)
+    assert s.doc.text == before && s.film.shots[1].fields.len() == 1
+}
+
+test "drawn again, a front keeps its settings and its time" {
+    let s = drawing()?
+    done(mut s, STROKE)
+    done(mut s, "{\"act\":\"write\",\"id\":\"target\",\"text\":\"opacity\"}")
+    done(mut s, "{\"act\":\"turn\",\"id\":\"radius\",\"v\":0.4}")
+    done(mut s, "{\"act\":\"release\"}")
+    let a = s.film.shots[1].fields[1]
+    assert a.target == .Opacity && a.radius == 0.4
+    done(mut s, "{\"act\":\"stroke\",\"text\":\"0.1 0.1 0.9 0.9\"}")
+    let b = s.film.shots[1].fields[1]
+    assert s.film.shots[1].fields.len() == 2 && b.radius == 0.4 && b.target == .Opacity && b.path.count == 2
+    assert (a.path.length / a.speed - b.path.length / b.speed).abs() < 0.05
+    done(mut s, "{\"act\":\"cut_front\"}")
+    assert s.film.shots[1].fields.len() == 1 && front_at_hand(s) is .None
+}
+
+test "each specimen of a shot has its own front" {
+    let s = drawing()?
+    assert specimens(s.film.shots[1]) == ["fern", "physarum"]
+    done(mut s, "{\"act\":\"draw_on\",\"n\":1}")
+    done(mut s, STROKE)
+    let x = s.film.shots[1]
+    // a simulation does not move: nothing to pose
+    assert x.fields.len() == 1 && x.layers[0].fields.len() == 1 && x.layers[0].fields[0].path.pose is .None && x.layers[0].fields[0].path.at == 5.0
+    done(mut s, "{\"act\":\"draw_on\",\"n\":9}")
+    assert front_at_hand(s) is .Some(_)
+}
+
+test "a slip of the hand changes nothing" {
+    let s = drawing()?
+    let before = s.doc.text.clone()
+    done(mut s, "{\"act\":\"stroke\",\"text\":\"0.5 0.5 0.501 0.5\"}")
+    assert s.doc.text == before && s.status.starts_with("too short")
+    for odd in ["", "0.5", "0.5 x", "0.5 0.5 0.6", "nan 0.5 0.2 0.2", "0.5 900 0.2 0.2"] { assert understood(s, "{\"act\":\"stroke\",\"text\":\"$odd\"}") is .None }
+    // the hand is only heard while drawing
+    done(mut s, "{\"act\":\"draw\"}")
+    assert !s.drawing
+    done(mut s, STROKE)
+    assert s.doc.text == before
+}
+
+test "the departure of a front is counted from the start of its shot" {
+    let s = drawing()?
+    done(mut s, STROKE)
+    let at = front_knobs(s)[1]
+    assert at.label == "at" && at.value == 0.0
+    done(mut s, "{\"act\":\"turn\",\"id\":\"at\",\"v\":1.5}")
+    assert s.film.shots[1].fields[1].path.at == 6.5
+    update(mut s, Msg.Reset, 0)
+    assert s.film.shots[1].fields[1].path.at == 5.0
+}
+
+test "on the graph, the front is for the specimen selected there" {
+    let s = drawing()?
+    done(mut s, "{\"act\":\"draw\"}")
+    update(mut s, Msg.Graph, 0)
+    let last = ""
+    for n in s.board.net.nodes { if n.kind == .Generator { last = n.id.clone() } }
+    update(mut s, Msg.PickNode { id: last }, 0)
+    done(mut s, "{\"act\":\"draw\"}")
+    assert s.drawing && s.front_on == 1 && s.tab == 0
+}
+
+test "what a front hides shows through while it is drawn, not in the film" {
+    let s = drawing()?
+    done(mut s, STROKE)
+    assert ghosted(s.film).shots[1].fields[1].amount == GHOST && s.film.shots[1].fields[1].amount == 1.0
+    assert ghosted(s.film).shots[1].fields[0].amount == s.film.shots[1].fields[0].amount
+    update(mut s, Msg.Play, 0)
+    assert !s.ghosting()
+}

@@ -68,7 +68,7 @@ test "every setting of every kind has a control and, unless it must be written, 
                     for w in of { if w == v { known = true } }
                     assert of.len() > 1 && known
                 },
-                .Fixed => { if !(key is "speed" | "titles" | "fps") { odd.push(key.clone()) } },
+                .Fixed => { if !(key is "speed" | "titles" | "fps" | "points") { odd.push(key.clone()) } },
                 _ => {},
             }
         }

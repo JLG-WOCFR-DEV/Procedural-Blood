@@ -1,16 +1,19 @@
 /// Cavalry-style spatial falloffs: a value in [0, 1] per point and time, routed to a per-instance
 /// property. The GPU evaluates the same formulas for lattice generators (`field_value` in
 /// `shaders/pblood.metal`); this side drives the instances Blood builds itself (hero cells, fern
-/// and vein segments). `Noise` uses the shader's integer-hash value noise.
+/// and vein segments). `Noise` uses the shader's integer-hash value noise. `Path` is another kind of
+/// thing: a growth front that runs along a curve drawn by hand.
 namespace pblood.fields
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Radial, Linear, Wave, Noise }
+pub enum Kind { Radial, Linear, Wave, Noise, Path }
 
-pub fn Kind.id(k: Kind) -> u32 { match k { .Radial => 0, .Linear => 1, .Wave => 2, .Noise => 3 } }
-pub fn Kind.label(k: Kind) -> str { match k { .Radial => "radial", .Linear => "linear", .Wave => "wave", .Noise => "noise" } }
+pub fn Kind.all() -> Vec<Kind> { [.Radial, .Linear, .Wave, .Noise, .Path] }
+
+pub fn Kind.id(k: Kind) -> u32 { match k { .Radial => 0, .Linear => 1, .Wave => 2, .Noise => 3, .Path => 4 } }
+pub fn Kind.label(k: Kind) -> str { match k { .Radial => "radial", .Linear => "linear", .Wave => "wave", .Noise => "noise", .Path => "path" } }
 pub fn Kind.parse(s: str) -> Option<Kind> {
-    for k in [Kind.Radial, .Linear, .Wave, .Noise] { if k.label() == s { return .Some(k) } }
+    for k in Kind.all() { if k.label() == s { return .Some(k) } }
     .None
 }
 
@@ -38,9 +41,11 @@ pub struct Field {
     pub soft: f32 = 0.25
     pub angle: f32 = 0.0
     pub freq: f32 = 2.0
-    /// Radial / linear: units per second the falloff travels. Wave / noise: cycles per second.
+    /// Radial / linear: units per second the falloff travels. Wave / noise: cycles per second. Path: units
+    /// per second along the curve; at 0 the whole curve has grown already.
     pub speed: f32 = 0.0
     pub amount: f32 = 1.0
+    pub path: Path = Path {}
 }
 
 pub fn Field.inst(f: Field) -> pblood.contract.FieldInst {
@@ -48,6 +53,7 @@ pub fn Field.inst(f: Field) -> pblood.contract.FieldInst {
         kind: f.kind.id(), target: f.target.id(), invert: if f.invert { 1 } else { 0 }, seed: f.seed,
         x: f.x, y: f.y, radius: f.radius, soft: std.num.max(f.soft, 0.0001),
         angle: f.angle, freq: f.freq, speed: f.speed, amount: f.amount,
+        at: f.path.at, spread: f.path.spread, ragged: f.path.ragged, pose: f.path.pose ?? -1.0, length: f.path.length, line: f.path.line,
     }
 }
 
@@ -62,7 +68,7 @@ pub fn reveal(t: f32) -> f32 {
     std.num.max(1.0 - e * ((wd * t).cos() + REVEAL_ZETA * REVEAL_OMEGA / wd * (wd * t).sin()), 0.0)
 }
 
-priv fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let u = std.num.clamp((x - a) / (b - a), 0.0, 1.0)
     u * u * (3.0 - 2.0 * u)
 }
@@ -72,7 +78,7 @@ priv fn h3(x: i32, y: i32, z: i32, seed: u32) -> f32 {
     pblood.rng.u01(pblood.rng.pcg(x.to_u32() * 0x8da6b343 ^ pblood.rng.pcg(y.to_u32() * 0xd8163841 ^ pblood.rng.pcg(z.to_u32() * 0xcb1ab31f ^ seed))))
 }
 
-priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 
 /// Value noise in [-1, 1], the shader's `vnoise3`.
 pub fn vnoise3(x: f32, y: f32, z: f32, seed: u32) -> f32 {
@@ -109,16 +115,20 @@ pub fn Field.value(f: Field, x: f32, y: f32, t: f32) -> f32 {
             let n = 0.5 + 0.5 * vnoise3(x * f.freq, y * f.freq, t * f.speed, f.seed)
             smoothstep(0.5 - 0.5 * soft, 0.5 + 0.5 * soft, n)
         },
+        // a front is no falloff: see `Field.grown`
+        .Path => 1.0,
     }
     if f.invert { 1.0 - v } else { v }
 }
 
-/// Combined per-instance scale of `fields` (size and reveal; opacity is a separate channel).
+/// Combined per-instance scale of `fields` (size and reveal; opacity is a separate channel), but for the
+/// growth fronts.
 pub fn scale_at(fields: [Field], x: f32, y: f32, t: f32) -> f32 {
     let size: f32 = 1.0
     let delay: f32 = 0.0
     let staged = false
     for f in fields {
+        if f.kind == .Path { continue }
         let v = f.value(x, y, t)
         match f.target {
             .Size => { size = size * mix(1.0, v, f.amount) },

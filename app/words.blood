@@ -30,6 +30,21 @@ priv fn setting_called(s: State, id: str) -> Option<u32> {
     .None
 }
 
+/// `u v u v …`, fractions of the picture.
+priv fn points_in(text: str) -> Option<Vec<(f32, f32)>> {
+    let w = text.split(" ")
+    let out: Vec<(f32, f32)> = []
+    if w.len() % 2 != 0 { return .None }
+    for i in 0..w.len() / 2 {
+        let u = std.num.parse_f32(w[2 * i]) ?? return .None
+        let v = std.num.parse_f32(w[2 * i + 1]) ?? return .None
+        // a hand may leave the picture, not by far
+        if !(u.abs() < 8.0 && v.abs() < 8.0) { return .None }
+        out.push((u, v))
+    }
+    .Some(out)
+}
+
 priv fn frames(n: i64) -> u64 { if n < 0 { 0 } else { n.to_u64() } }
 
 priv fn piece_called(name: str) -> Option<Piece> {
@@ -44,6 +59,11 @@ priv fn kind_called(name: str) -> Option<pblood.graph.Kind> {
 
 /// A word taken from a list, or typed, in the open tab.
 priv fn written_in(s: State, id: str, text: str) -> Option<Msg> {
+    if s.drawing {
+        if id == "target" && pblood.fields.Target.parse(text) is .Some(_) { return .Some(Msg.FrontWord { key: id.clone(), json: std.json.encode(text) }) }
+        if id == "invert" && text is "true" | "false" { return .Some(Msg.FrontWord { key: id.clone(), json: text.clone() }) }
+        return .None
+    }
     if s.tab == TITLES_TAB {
         let (i, name) = title_word(id) ?? return .None
         for k in 0..4 { if TITLE_WORDS[k] == name { return .Some(Msg.TitleWords { i, key: k.to_u32(), text: text.clone() }) } }
@@ -123,6 +143,10 @@ fn understood(s: State, line: str) -> Option<Msg> {
         "write" => written_in(s, d.id, d.text),
         "add_title" => .Some(Msg.AddTitle),
         "cut_title" => .Some(Msg.CutTitle { i: frames(n).to_u32() }),
+        "draw" => .Some(Msg.Draw),
+        "draw_on" => .Some(Msg.DrawOn { i: frames(n) }),
+        "stroke" => .Some(Msg.Stroke { points: points_in(d.text) ?? return .None }),
+        "cut_front" => .Some(Msg.CutFront),
         "add_shot" => .Some(Msg.AddShot),
         "cut_shot" => .Some(Msg.CutShot),
         "move_shot" => .Some(Msg.MoveShot { later: n > 0 }),

@@ -4,7 +4,7 @@ test "uniform, cell, and segment layouts hold nothing but their fields" {
     assert std.mem.size_of<FrameU>() == 340
     assert std.mem.size_of<CellInst>() == 32
     assert std.mem.size_of<SegInst>() == 48
-    assert std.mem.size_of<FieldInst>() == 48
+    assert std.mem.size_of<FieldInst>() == 452
     assert std.mem.size_of<OverlayInst>() == 52
     assert std.mem.size_of<TrailU>() == 64
 }

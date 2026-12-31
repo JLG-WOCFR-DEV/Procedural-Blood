@@ -84,7 +84,7 @@ Everything in a shot is optional except what you want to change; unknown keys ar
 | Key | Values |
 |---|---|
 | `transition.kind` | `cut`, `dissolve`, `depth`, `noise`, `focus_whip`, `transfer`; it starts on the cut, so cuts never move |
-| `fields[].kind` / `target` | `radial`, `linear`, `wave`, `noise` / `size`, `opacity`, `reveal` (up to 4 fields) |
+| `fields[].kind` / `target` | `radial`, `linear`, `wave`, `noise`, `path` / `size`, `opacity`, `reveal` (up to 4 fields); `path` is a [growth front](#growth-fronts) |
 | `audio[].band` | `sub`, `bass`, `mid`, `high`, `onset` |
 | `layers[].merge` | `stack`, `depth`, `noise` (up to 2 layers, see below) |
 | `transition.open_x`, `open_y`, `open_pull` | `noise` only: the membrane opens first around a point, in picture heights from the centre; `open_pull` goes from 0 (the seed decides) to 1 (one ragged hole there) |
@@ -95,6 +95,31 @@ Everything in a shot is optional except what you want to change; unknown keys ar
 
 `density`, `scale` and `wobble` cannot be animated on the simulated generators (`laminar`, `venation`, `physarum`): they define the simulation.
 Simulations run on a fixed 1080-line grid, so a 720p draft and a 4K master show the same shapes.
+
+### Growth fronts
+
+A field of kind `path` lets a specimen grow along a curve: what its front has reached is there, the rest is not yet. In the studio, press `D` and draw it on
+the picture. In a film:
+
+```json
+"fields": [{ "kind": "path", "target": "reveal", "points": [[-0.36, 0.38], [-0.15, 0.07], [0.08, -0.21], [0.32, -0.18]],
+             "at": 5.0, "speed": 0.32, "radius": 0.3, "soft": 0.05, "spread": 0.6, "ragged": 0.02, "freq": 6, "pose": 6.0 }]
+```
+
+| Setting | What it does |
+|---|---|
+| `points` | 2 to 32 points `[x, y]` in specimen units (1 is a picture height at zoom 1, the centre is 0, 0): the curve follows the specimen, not the screen, at any zoom and size |
+| `at` | age of the specimen, in seconds, at which the front leaves (its `start` is the age the shot takes it at) |
+| `speed` | specimen units per second along the curve; at 0, the whole curve has grown already |
+| `radius`, `soft` | how far aside it goes, and over how much it fades there and at its edge |
+| `spread` | its pace aside next to `speed`, from 0.05 (a thin tongue) to 1 (a round wave) |
+| `ragged`, `freq` | how uneven its edge is, and how fine |
+| `pose` | age of the specimen the curve was drawn on: what moves (`fern`, `cells`, `vogel`, `voronoi`) is reached where it was then, so the front stays on its branch |
+| `target` | `reveal` springs out, `size` swells, `opacity` appears; `invert` makes what the front reaches go away |
+
+A simulation is hidden by its front, not steered by it: it goes on as if the front were not there. [`films/growth_01.json`](films/growth_01.json) has four of them.
+
+![films/growth_01.json: a fern, veins, cells and a slime mould, each along its own curve](docs/growth.jpg)
 
 ### Gels, and titles made of light
 
@@ -430,6 +455,9 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 - **Knobs** (`Shot`, `Look`) drive the shot under the playhead; only those that act on its generator and microscope mode are shown.
   They edit the film in memory. **Cmd+S writes the file**, touching only the values you turned.
 - **Keyframes**: a look knob is a constant until you press ◇, which sets a key at the playhead. From then on, turning it sets a key.
+- **Growth fronts**: the pencil at the top, or `D`, then draw on the picture: the specimen grows [along that curve](#growth-fronts), and the panel holds the
+  settings of its front. What is still to grow shows faintly while you draw. Drawing again replaces the curve and keeps the settings; a shot with
+  layers has one front for each of its specimens, chosen above the picture.
 - **Shape**: 16:9, 1:1 or 9:16, next to the title, or `W`. The knobs of its own framing (`tall_*`, `square_*`) appear with it, and `P` copies the
   export command for it.
 - **Timeline**: shots, transitions, soundtrack and keyframes. Press or drag to scrub.
@@ -466,6 +494,7 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 | ↑ ↓ | turn the selected knob one step (`Shift` = ±10) |
 | Backspace | selected knob back to its default |
 | K | add or remove a keyframe of the selected knob |
+| D | draw a growth front on the picture, or stop (Escape too) |
 | T | cuts on the beats of the film's music, or free |
 | W | the picture in 16:9, square, then 9:16 |
 | Cmd+Z / Cmd+Shift+Z | undo / redo |
@@ -565,6 +594,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `app/home.blood`, `app/movie.blood`, `app/titles.blood` | the list of films and their pictures; exports started from the window; titles of a shot |
 | `engine/face.blood`, `native/pb_face.m` | loads the window's library, runs it on the main thread, hands it the pictures |
 | `studio/` | the window, in Rust with Rune: home, panel, timeline, graph, dialogs. It draws what it is told and says what was done; `build.sh` makes the application |
+| `core/path.blood`, `app/front.blood` | growth fronts: the curve and who it reaches when; drawing one on the picture |
 | `app/looping.blood` | the loop: its bounds, its sound, what each turn starts from |
 | `app/isolate.blood` | a specimen shown alone or hidden while a merge is being set |
 | `app/versus.blood` | two variations compared in motion, each on its engine; the export command |

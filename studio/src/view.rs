@@ -5,7 +5,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, IconButton, Kit, Segm
 
 use crate::link::{Did, did};
 use crate::ui::{BAR, Export, GRAPH, Leaving, PREVIEW, Place, Ui, ink};
-use crate::{board, home, icons, panel, timeline};
+use crate::{board, front, home, icons, panel, timeline};
 
 pub const SHAPES: [&str; 3] = ["16:9", "1:1", "9:16"];
 
@@ -91,6 +91,7 @@ fn studio(s: &Ui, k: &Kit, cx: &mut Cx<Ui>, layer: &mut Vec<El>) -> El {
         .child(el().w(6.0))
         .child(SegmentedControl::new(&SHAPES, shape).key("shape").label("Shape of the picture").width(Some(168.0)).on_pick(|s: &mut Ui, i, _| s.tell(did("shape").n(i as i64))).build(k))
         .child(el().w(6.0))
+        .child(IconButton::new(&icons::PENCIL).label("Draw a growth front").help("Draw a growth front").shortcut("D").pressed(s.now.drawing).on_press(|s: &mut Ui| s.tell(did("draw"))).build(k))
         .child(does(k, &icons::CAMERA, "Save this frame as a picture", "S", || did("snap")))
         .child(Button::new("Export").icon(&icons::EXPORT).variant(ButtonVariant::Neutral).shortcut("⌘E").on_press(|s: &mut Ui| s.start_export()).build(k))
         .child(
@@ -126,7 +127,8 @@ fn stage(s: &Ui, k: &Kit, cx: &mut Cx<Ui>, layer: &mut Vec<El>) -> El {
         let small = picture(s, "small").size(w, h).radius(k.radius.md).border(1.0, k.c.border_strong).absolute(size[0] - w - 14.0, size[1] - h - 14.0);
         base.child(board::graph(s, k, size)).child(small).child(board::tools(s, k, layer))
     } else {
-        base.child(picture(s, "picture").grow(1.0).w_full().min_h(0.0))
+        let base = base.child(picture(s, "picture").grow(1.0).w_full().min_h(0.0));
+        if s.now.drawing { front::over(s, k, size).into_iter().fold(base, El::child) } else { base }
     };
     let base = if s.film.sides.len() > 1 { base.child(compared(s, k)) } else { base };
     if s.film.aside.is_empty() { base } else { base.child(note(k, &s.film.aside, small(k, "Show all", || did("show_all"))).absolute(14.0, size[1] - 50.0)) }

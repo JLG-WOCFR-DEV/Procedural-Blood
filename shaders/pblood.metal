@@ -197,12 +197,89 @@ inline float reveal_spring(float t) {
     return max(1.0 - exp(-ze * om * t) * (cos(wd * t) + ze * om / wd * sin(wd * t)), 0.0);
 }
 
-// Combined effect of the layer's fields on an instance centred at `p`
+// A field that is a growth front along a drawn curve (`Path` in core/path.blood)
+constant uint FIELD_PATH = 4u;
+// Whether the layer has one. The generators exist both ways: without, they are what they were before
+// there were fronts, down to the last bit, and cost what they did.
+constant bool FRONTS [[function_constant(2)]];
+constant int PATH_LINE = 48;
+
+// What such a field leaves of what lies at `p`: 0 ahead of its front, 1 behind it
+inline float path_gain(constant FieldInst &f, float2 p, float t) {
+    p -= float2(f.x, f.y);
+    float c = clamp(f.spread, 0.05, 0.999);
+    float lean = c / sqrt(1.0 - c * c);
+    float stride = f.length / float(PATH_LINE - 1);
+    float since = t - f.at;
+    float gone = f.speed * since;
+    // the shortest way there, along the curve then aside, and the distance from the curve; past these
+    // the front has not come, or never will, and it does not matter by how much
+    float first = f.speed > 0.0 ? gone : 0.0, near = f.radius + f.soft;
+    // before that, it has come for good: a spring is still, to a ten-thousandth, after 1.9 s
+    float old = f.speed <= 0.0 ? 1e6 : gone - f.ragged - (f.target == 2u ? f.speed * 1.9 : f.soft);
+    float deep = f.radius - f.ragged;
+    // eight steps at a time: no point of them is farther than four from the one in the middle
+    for (int g = 0; g < PATH_LINE - 1; g += 8) {
+        float off_mid = max(distance(p, float2(f.line.xy[2 * g + 8], f.line.xy[2 * g + 9])) - 4.001 * stride, 0.0);
+        if (off_mid >= near && float(g) * stride + off_mid / c >= first) continue;
+        float2 a = float2(f.line.xy[2 * g], f.line.xy[2 * g + 1]);
+        for (int i = g + 1; i < min(g + 9, PATH_LINE); i++) {
+            float2 b = float2(f.line.xy[2 * i], f.line.xy[2 * i + 1]);
+            float2 e = b - a, d = p - a;
+            float len = max(length(e), 1e-6);
+            e /= len;
+            float along = dot(d, e), off = abs(d.x * e.y - d.y * e.x);
+            float s = clamp(along - off * lean, 0.0, len), q = clamp(along, 0.0, len);
+            first = min(first, (float(i - 1) + s / len) * stride + length(float2(off, along - s)) / c);
+            near = min(near, length(float2(off, along - q)));
+            a = b;
+        }
+        if (first <= old && near <= deep) break;
+    }
+    float v = 0.0;
+    if (near < f.radius + f.soft && (f.speed <= 0.0 || first < gone)) {
+        if (f.ragged > 0.0) {
+            float late = f.ragged * (0.5 + 0.5 * vnoise3(float3(p * f.freq, 0.37), f.seed));
+            first += late;
+            near += late;
+        }
+        float come = 1.0;
+        if (f.target == 2u) come = reveal_spring(f.speed > 0.0 ? since - first / f.speed : since);
+        else if (f.speed > 0.0) come = 1.0 - smoothstep(-f.soft, 0.0, first - gone);
+        v = come * (1.0 - smoothstep(f.radius, f.radius + f.soft, near));
+    }
+    if (f.invert != 0u) v = 1.0 - clamp(v, 0.0, 1.0);
+    return max(mix(1.0, v, f.amount), 0.0);
+}
+
+// The age at which a front takes the place of things
+inline float path_pose(constant FieldInst &f, constant FrameU &u) { return f.pose >= 0.0 ? f.pose : u.t; }
+
+inline void path_fx(thread FieldFx &fx, constant FieldInst &f, float2 p, float t) {
+    float v = path_gain(f, p, t);
+    if (f.target == 1u) fx.alpha *= min(v, 1.0);
+    else fx.size *= v;
+}
+
+// The growth fronts of a layer that does not move, at `p`
+inline void fronts_fx(thread FieldFx &fx, constant FieldInst *fields, constant FrameU &u, float2 p) {
+    if (!FRONTS) return;
+    for (uint i = 0; i < u.field_count; i++) if (fields[i].kind == FIELD_PATH) path_fx(fx, fields[i], p, u.t);
+}
+
+// The same where Blood has already given things their size: what hides them is left
+inline void fronts_alpha(thread FieldFx &fx, constant FieldInst *fields, constant FrameU &u, float2 p) {
+    if (!FRONTS) return;
+    for (uint i = 0; i < u.field_count; i++) if (fields[i].kind == FIELD_PATH && fields[i].target == 1u) path_fx(fx, fields[i], p, u.t);
+}
+
+// Combined effect of the layer's falloffs on an instance centred at `p`, its growth fronts aside
 inline FieldFx field_fx(constant FieldInst *fields, constant FrameU &u, float2 p) {
     FieldFx fx = {1.0, 1.0};
     float delay = 0.0;
     bool staged = false;
     for (uint i = 0; i < u.field_count; i++) {
+        if (FRONTS && fields[i].kind == FIELD_PATH) continue;
         float v = field_value(fields[i], p, u.t);
         if (fields[i].target == 0u) fx.size *= mix(1.0, v, fields[i].amount);
         else if (fields[i].target == 1u) fx.alpha *= clamp(mix(1.0, v, fields[i].amount), 0.0, 1.0);
@@ -322,6 +399,12 @@ inline CellSample shade_cell(float d, float2 dp, float R, float in_d, float nuc_
     return s;
 }
 
+// How the cells of the lattice float around their places
+inline float2 lattice_sway(float t, float phase) {
+    return float2(sin(t * 0.23 + phase) + 0.5 * sin(t * 0.53 + phase * 1.7),
+                  cos(t * 0.19 + phase * 1.3) + 0.5 * sin(t * 0.41 + phase * 0.6));
+}
+
 inline TileHero hero_setup(CellInst c, constant FrameU &u, constant FieldInst *fields) {
     TileHero h;
     float R = c.radius, coc = coc_px(c.depth, u);
@@ -339,7 +422,10 @@ inline TileHero hero_setup(CellInst c, constant FrameU &u, constant FieldInst *f
     // the wobble moves the outline by 0.05 R at most, the blend of the two halves by k / 4
     h.reach2 = pow(h.sep + h.rl + 0.25 * h.k + R * 0.05 * abs(u.wobble) + cell_margin(h.lens), 2.0);
     h.wob = wobble_of(uint(c.phase * 1000.0) ^ u.seed, u.t * 1.2);
-    h.alpha = field_fx(fields, u, h.c).alpha;
+    // Blood has given them their size
+    FieldFx fx = field_fx(fields, u, h.c);
+    fronts_alpha(fx, fields, u, h.c);
+    h.alpha = fx.alpha;
     return h;
 }
 
@@ -416,9 +502,15 @@ kernel void gen_cells(constant FrameU &u [[buffer(0)]],
             float2 jit = h22(id, lseed);
             float2 c = float2(id) + 0.5 + (jit - 0.5) * 0.7;
             float phase = h2(id, lseed ^ 0x77u) * 6.2831;
-            c += 0.10 * float2(sin(u.t * 0.23 + phase) + 0.5 * sin(u.t * 0.53 + phase * 1.7),
-                               cos(u.t * 0.19 + phase * 1.3) + 0.5 * sin(u.t * 0.41 + phase * 0.6));
+            float2 rest = c;
+            c += 0.10 * lattice_sway(u.t, phase);
             FieldFx fx = field_fx(fields, u, (c - drift) / (lsc * sc));
+            if (FRONTS) for (uint i = 0; i < u.field_count; i++) {
+                if (fields[i].kind != FIELD_PATH) continue;
+                float then = path_pose(fields[i], u);
+                float2 then_drift = float2(0.35, 0.12) * u.flow * then * par * (1.0 + 0.2 * float(l));
+                path_fx(fx, fields[i], (rest + 0.10 * lattice_sway(then, phase) - then_drift) / (lsc * sc), u.t);
+            }
             float R = (0.30 + 0.16 * h2(id, lseed ^ 0x99u)) * fx.size;
             float dj = (h2(id, lseed ^ 0x4242u) - 0.5) * 0.16;
             float depth = clamp(base_depths[l] + dj, 0.04, 0.98);
@@ -656,6 +748,7 @@ kernel void gen_laminar(constant FrameU &u [[buffer(0)]],
     float micro = pow(1.0 - abs(sin(psi * 58.0 + st.z * 6.2831)), 8.0) * st.x;
     // Falloffs act on the display only: the simulation's state must not depend on them
     FieldFx fx = field_fx(fields, u, p);
+    fronts_fx(fx, fields, u, p);
     float gate = clamp(fx.size, 0.0, 1.5) * fx.alpha;
     st.xyw *= gate;
     micro *= gate;
@@ -810,6 +903,14 @@ kernel void gen_voronoi(constant FrameU &u [[buffer(0)]],
     float3 V = float3(0.0, 0.0, 1.0);
 
     FieldFx fx = field_fx(fields, u, p);
+    // the slabs slide at about this pace
+    FieldFx come = {1.0, 1.0};
+    if (FRONTS) {
+        for (uint i = 0; i < u.field_count; i++)
+            if (fields[i].kind == FIELD_PATH) path_fx(come, fields[i], p + float2(0.08, 0.03) * u.flow * (u.t - path_pose(fields[i], u)), u.t);
+        fx.size *= come.size;
+        fx.alpha *= come.alpha;
+    }
 
     float3 tint = float3(0.0);
     float alpha = 0.0, opd = 0.0, emission = 0.0;
@@ -876,6 +977,13 @@ kernel void gen_voronoi(constant FrameU &u [[buffer(0)]],
         wsum += wl;
     }
 
+    // ahead of a front there is not even a ground
+    if (FRONTS) {
+        float ground = come.alpha * smoothstep(0.02, 0.35, come.size);
+        opd *= ground;
+        emission *= ground;
+        normal = normalize(mix(float3(0.0, 0.0, 1.0), normal, ground));
+    }
     float depth = wsum > 1e-4 ? dsum / wsum : clamp(0.5 + 0.6 * (p.y - u.cam_y), 0.05, 0.95);
     float2 vpx = velocity_px(p, vel / max(seen, 1e-3) * u.dt, u);
     g0.write(half4(half3(tint * alpha), half(alpha)), gid);
@@ -894,6 +1002,10 @@ inline float2 vogel_pos(float n, float c, float twist) {
     return float2(cos(th), sin(th)) * r;
 }
 
+// Smooth morph from classic botanical Vogel phyllotaxis -> contra-rotating double-spiral vortex
+inline float vogel_twist(float t, constant FrameU &u) { return (0.25 + 2.2 * smoothstep(0.15, 2.8, t)) * (0.7 + 0.5 * u.wobble); }
+inline float vogel_turn(float t, constant FrameU &u) { return t * (0.12 + 0.28 * u.flow); }
+
 inline float wrap_pi(float a) {
     return a - TAU * round(a / TAU);
 }
@@ -910,12 +1022,11 @@ kernel void gen_vogel(constant FrameU &u [[buffer(0)]],
     if (gid.x >= uint(u.width) || gid.y >= uint(u.height)) return;
     float2 p = field_of(float2(gid) + 0.5, u);
 
-    // Smooth morph from classic botanical Vogel phyllotaxis -> contra-rotating double-spiral vortex
     float morph = smoothstep(0.15, 2.8, u.t);
-    float rot_ang = u.t * (0.12 + 0.28 * u.flow);
+    float rot_ang = vogel_turn(u.t, u);
     float2 pr = rot(p, -rot_ang);
     float r = length(pr);
-    float twist = (0.25 + 2.2 * morph) * (0.7 + 0.5 * u.wobble);
+    float twist = vogel_twist(u.t, u);
 
     float c = 0.028 / max(u.scale, 0.35);
     float n_est = (r / c) * (r / c);
@@ -992,6 +1103,11 @@ kernel void gen_vogel(constant FrameU &u [[buffer(0)]],
         best_R = min(best_R, gap * 0.47);
     }
     FieldFx fx = field_fx(fields, u, rot(vogel_pos(best_n, c, twist), rot_ang));
+    if (FRONTS) for (uint i = 0; i < u.field_count; i++) {
+        if (fields[i].kind != FIELD_PATH) continue;
+        float then = path_pose(fields[i], u);
+        path_fx(fx, fields[i], rot(vogel_pos(best_n, c, vogel_twist(then, u)), vogel_turn(then, u)), u.t);
+    }
     best_R = max(best_R * fx.size, 1e-4);
     best_d = length(best_dp) - best_R;
     float shown = fx.alpha * smoothstep(0.02, 0.2, fx.size);
@@ -1124,7 +1240,10 @@ kernel void gen_fern(constant FrameU &u [[buffer(0)]],
     float emission = rim * 0.28 + ridge * 0.10 + hair_em * 0.75 + (stem_kind > 0.5 ? cyl * 0.06 : 0.0);
     float3 base_tint = (stem_kind < 0.5) ? float3(0.42, 0.74, 0.62) : float3(0.62, 0.90, 0.76);
     float3 tint = mix(mix(base_tint, float3(0.92, 1.0, 0.95), rim), float3(0.95, 1.0, 0.96), hair_a * 0.8);
-    float shown = field_fx(fields, u, p).alpha;
+    FieldFx fx = field_fx(fields, u, p);
+    // Blood has let the stems grow as far as the fronts have come
+    fronts_alpha(fx, fields, u, p);
+    float shown = fx.alpha;
     alpha *= shown;
     opd *= shown;
     emission *= shown;
@@ -1258,6 +1377,9 @@ kernel void gen_venation(constant FrameU &u [[buffer(0)]],
     float d_vein = 1e6;
     float v_r = 0.004, v_depth = 0.45, v_birth = 0.0;
     float2 v_dp = float2(0.0);
+    // the veins do not move: the fronts are the same for all that is at this point
+    FieldFx come = {1.0, 1.0};
+    fronts_fx(come, fields, u, p);
 
     for (uint wi = 0; wi < SEG_WORDS; wi++)
     for (uint m = atomic_load_explicit(&tg_mask[wi], memory_order_relaxed); m != 0u; m &= m - 1u) {
@@ -1267,6 +1389,7 @@ kernel void gen_venation(constant FrameU &u [[buffer(0)]],
         float2 b_cur = mix(float2(sg.ax, sg.ay), float2(sg.bx, sg.by), grow);
         float grow_f = u.field_count > 0u ? field_fx(fields, u, 0.5 * float2(sg.ax + sg.bx, sg.ay + sg.by)).size : 1.0;
         if (grow_f < 0.02) continue;
+        if (FRONTS) grow_f *= come.size;
         CapHit ch = sd_tapered_capsule(p, float2(sg.ax, sg.ay), b_cur, sg.r0 * grow_f, sg.r1 * grow * grow_f);
         float d_prev = d_vein;
         d_vein = smin(d_vein, ch.d, 0.0022);
@@ -1305,6 +1428,7 @@ kernel void gen_venation(constant FrameU &u [[buffer(0)]],
     float emission = vein_a * (0.05 + 0.34 * pulse * pulse) * mix(0.35, 1.0, rr) + vein_rim * 0.18 + tip_spark * 0.70 + pglow * 0.30;
     float3 tint = mix(float3(0.32, 0.68, 0.62), float3(0.86, 1.0, 0.94), clamp(vein_a * 0.7 + pglow * 0.5, 0.0, 1.0));
     float shown = field_fx(fields, u, p).alpha;
+    if (FRONTS) shown *= come.alpha * smoothstep(0.02, 0.35, come.size);
     alpha *= shown;
     opd *= shown;
     emission *= shown;
@@ -1484,6 +1608,7 @@ kernel void gen_physarum(constant FrameU &u [[buffer(0)]],
 
     // Falloffs act on the display only: the simulation's state must not depend on them
     FieldFx fx = field_fx(fields, u, p);
+    fronts_fx(fx, fields, u, p);
     float gate = clamp(fx.size, 0.0, 1.5) * fx.alpha;
     float tube = (1.0 - exp(-st.x * 0.85)) * gate;     // living plasmodium
     float vein = smoothstep(0.10, 0.75, st.y) * gate;  // matured transport veins
@@ -1722,6 +1847,7 @@ kernel void gen_gel(constant FrameU &u [[buffer(0)]],
     }
 
     FieldFx fx = field_fx(fields, u, p);
+    fronts_fx(fx, fields, u, p);
     c *= clamp(fx.size, 0.0, 1.5) * fx.alpha;
     float em = max(max(c.r, c.g), max(c.b, 1e-5));
     float a = 1.0 - exp(-2.2 * em);

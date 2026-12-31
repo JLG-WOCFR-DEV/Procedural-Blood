@@ -1,0 +1,180 @@
+/// A growth front that runs along a curve drawn by hand: what it has reached has grown, the rest has
+/// not. The curve is kept in specimen units, so it stays on what it was drawn on whatever the camera
+/// does and however large the picture is. The GPU evaluates the same formulas (`path_gain` in
+/// `shaders/pblood.metal`).
+namespace pblood.fields
+
+/// Points a film may give for one curve.
+pub const MAX_POINTS: u64 = 32
+
+/// The curve of a `Path` field, and what its front does there.
+@derive(Copy, Show)
+pub struct Path {
+    /// Seconds of the specimen's life at which the front leaves.
+    pub at: f32 = 0.0
+    /// How fast it spreads on both sides, next to how fast it runs along the curve.
+    pub spread: f32 = 0.6
+    /// How far behind its own front a place may be, in specimen units.
+    pub ragged: f32 = 0.0
+    /// The age the specimen was drawn on at. What moves is reached where it was then.
+    pub pose: Option<f32> = .None
+    /// The points as they were given, `count` of them.
+    pub count: u64 = 0
+    pub points: [f32; 64] = [0.0; 64]
+    pub length: f32 = 0.0
+    pub line: pblood.contract.Curve = pblood.contract.Curve {}
+}
+
+/// A smooth curve through `points`, none when they are too few, too many or in the same place.
+pub fn Path.through(points: [(f32, f32)]) -> Option<Path> {
+    let kept: Vec<(f32, f32)> = []
+    for (x, y) in points {
+        if kept.len() > 0 { let (a, b) = kept[kept.len() - 1]; if apart(a, b, x, y) < 0.0001 { continue } }
+        kept.push((x, y))
+    }
+    if kept.len() < 2 || points.len() > MAX_POINTS { return .None }
+    let out = Path { count: points.len() }
+    for i in 0..points.len() { let (x, y) = points[i]; out.points[2 * i] = x; out.points[2 * i + 1] = y }
+    let fine = smooth(kept)
+    let along: Vec<f32> = [0.0]
+    for i in 1..fine.len() {
+        let (a, b) = fine[i - 1]
+        let (x, y) = fine[i]
+        along.push(along[i - 1] + apart(a, b, x, y))
+    }
+    out.length = along[along.len() - 1]
+    if out.length < 0.005 { return .None }
+    let last = pblood.contract.PATH_LINE - 1
+    let i: u64 = 1
+    for k in 0..last + 1 {
+        let s = out.length * k.to_f32() / last.to_f32()
+        while i + 1 < fine.len() && along[i] < s { i += 1 }
+        let u = std.num.clamp((s - along[i - 1]) / std.num.max(along[i] - along[i - 1], 0.0000001), 0.0, 1.0)
+        let (a, b) = fine[i - 1]
+        let (x, y) = fine[i]
+        out.line.xy[2 * k] = mix(a, x, u)
+        out.line.xy[2 * k + 1] = mix(b, y, u)
+    }
+    .Some(out)
+}
+
+/// The points as they were given.
+pub fn Path.given(p: Path) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for i in 0..p.count { out.push((p.points[2 * i], p.points[2 * i + 1])) }
+    out
+}
+
+fn apart(ax: f32, ay: f32, bx: f32, by: f32) -> f32 { ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)).sqrt() }
+
+/// A centripetal Catmull-Rom spline: it goes through every point and makes no loop between two of them,
+/// however unevenly they are spread.
+priv fn smooth(p: [(f32, f32)]) -> Vec<(f32, f32)> {
+    let n = p.len()
+    let out: Vec<(f32, f32)> = [p[0]]
+    for i in 0..n - 1 {
+        let (bx, by) = p[i]
+        let (cx, cy) = p[i + 1]
+        // the ends go on straight
+        let (ax, ay) = if i > 0 { p[i - 1] } else { (2.0 * bx - cx, 2.0 * by - cy) }
+        let (dx, dy) = if i + 2 < n { p[i + 2] } else { (2.0 * cx - bx, 2.0 * cy - by) }
+        let t1 = apart(ax, ay, bx, by).sqrt()
+        let t2 = t1 + apart(bx, by, cx, cy).sqrt()
+        let t3 = t2 + apart(cx, cy, dx, dy).sqrt()
+        for k in 1..17u32 {
+            let t = mix(t1, t2, k.to_f32() / 16.0)
+            out.push((knot(ax, bx, cx, dx, t1, t2, t3, t), knot(ay, by, cy, dy, t1, t2, t3, t)))
+        }
+    }
+    out
+}
+
+priv fn knot(a: f32, b: f32, c: f32, d: f32, t1: f32, t2: f32, t3: f32, t: f32) -> f32 {
+    let p = mix(a, b, t / t1)
+    let q = mix(b, c, (t - t1) / (t2 - t1))
+    let r = mix(c, d, (t - t2) / (t3 - t2))
+    mix(mix(p, q, t / t2), mix(q, r, (t - t1) / (t3 - t1)), (t - t1) / (t2 - t1))
+}
+
+/// How far along the curve the front is when it reaches `(x, y)`, and how far from the curve that is. The
+/// first is the shortest of all ways there, along the curve then aside, the latter at the pace `spread`:
+/// the front has no seam where two parts of the curve are as near.
+fn Path.reach(p: Path, x: f32, y: f32) -> (f32, f32) {
+    let c = std.num.clamp(p.spread, 0.05, 0.999)
+    let lean = c / (1.0 - c * c).sqrt()
+    let n = pblood.contract.PATH_LINE - 1
+    let step = p.length / n.to_f32()
+    let first: f32 = 1000000.0
+    let near: f32 = 1000000.0
+    for i in 0..n {
+        let ax = p.line.xy[2 * i]
+        let ay = p.line.xy[2 * i + 1]
+        let ex = p.line.xy[2 * i + 2] - ax
+        let ey = p.line.xy[2 * i + 3] - ay
+        let long = std.num.max((ex * ex + ey * ey).sqrt(), 0.000001)
+        let along = ((x - ax) * ex + (y - ay) * ey) / long
+        let off = ((x - ax) * ey - (y - ay) * ex).abs() / long
+        let s = std.num.clamp(along - off * lean, 0.0, long)
+        let q = std.num.clamp(along, 0.0, long)
+        first = std.num.min(first, i.to_f32() * step + s / long * step + (off * off + (along - s) * (along - s)).sqrt() / c)
+        near = std.num.min(near, (off * off + (along - q) * (along - q)).sqrt())
+    }
+    (first, near)
+}
+
+/// What a `Path` field leaves of an instance at `(x, y)`: 0 ahead of the front, 1 behind it.
+pub fn Field.grown(f: Field, x: f32, y: f32, t: f32) -> f32 {
+    let px = x - f.x
+    let py = y - f.y
+    let (first, near) = f.path.reach(px, py)
+    if f.path.ragged > 0.0 {
+        let late = f.path.ragged * (0.5 + 0.5 * vnoise3(px * f.freq, py * f.freq, 0.37, f.seed))
+        first += late
+        near += late
+    }
+    let soft = std.num.max(f.soft, 0.0001)
+    let since = t - f.path.at
+    let come = if f.target == .Reveal { reveal(if f.speed > 0.0 { since - first / f.speed } else { since }) }
+        else if f.speed > 0.0 { 1.0 - smoothstep(-soft, 0.0, first - f.speed * since) } else { 1.0 }
+    let v = come * (1.0 - smoothstep(f.radius, f.radius + soft, near))
+    if f.invert { v = 1.0 - std.num.clamp(v, 0.0, 1.0) }
+    std.num.max(mix(1.0, v, f.amount), 0.0)
+}
+
+/// The curve of a stroke of the hand, in at most `MAX_POINTS` points: those without which it would be
+/// more than `close` away, and a little more when that is too many.
+pub fn thin(stroke: [(f32, f32)], close: f32) -> Vec<(f32, f32)> {
+    let e = close
+    loop {
+        let keep: Vec<bool> = Vec.filled(stroke.len(), false)
+        if stroke.len() > 0 { keep[0] = true; keep[stroke.len() - 1] = true }
+        // the parts still to look at, first and last point of each
+        let todo: Vec<(u64, u64)> = [(0, std.num.max(stroke.len(), 1) - 1)]
+        while !todo.is_empty() {
+            let (from, to) = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            let worst: f32 = e
+            let at: Option<u64> = .None
+            for i in from + 1..to {
+                let d = aside(stroke[from], stroke[to], stroke[i])
+                if d > worst { worst = d; at = .Some(i) }
+            }
+            if at is .Some(i) { keep[i] = true; todo.push((from, i)); todo.push((i, to)) }
+        }
+        let out: Vec<(f32, f32)> = []
+        for i in 0..stroke.len() { if keep[i] { out.push(stroke[i]) } }
+        if out.len() <= MAX_POINTS { return out }
+        e *= 1.4
+    }
+}
+
+/// Distance of `p` from the line between `a` and `b`.
+priv fn aside(a: (f32, f32), b: (f32, f32), p: (f32, f32)) -> f32 {
+    let (ax, ay) = a
+    let (bx, by) = b
+    let (x, y) = p
+    let (ex, ey) = (bx - ax, by - ay)
+    let long = ex * ex + ey * ey
+    let u = if long < 0.0000001 { 0.0 } else { std.num.clamp(((x - ax) * ex + (y - ay) * ey) / long, 0.0, 1.0) }
+    apart(ax + u * ex, ay + u * ey, x, y)
+}

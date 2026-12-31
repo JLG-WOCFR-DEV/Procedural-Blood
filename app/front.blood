@@ -1,0 +1,236 @@
+/// Growth fronts under the hand: a curve drawn on the picture becomes a field of kind `path` of one of
+/// the shot's specimens, in specimen units, and its settings are turned beside it. The film is edited
+/// through its text, like everything else.
+namespace pblood.app
+
+/// How the last picture was taken: what brings a point of the screen back onto the specimen.
+@derive(Copy)
+pub struct Lens { pub x: f32 = 0.0, pub y: f32 = 0.0, pub zoom: f32 = 1.0, pub roll: f32 = 0.0, pub ratio: f32 = 1.7777778 }
+
+pub fn Lens.of(u: pblood.contract.FrameU) -> Lens { Lens { x: u.cam_x, y: u.cam_y, zoom: std.num.max(u.cam_zoom, 0.001), roll: u.cam_roll, ratio: u.width / std.num.max(u.height, 1.0) } }
+
+/// The point of the specimen seen at `(u, v)`, fractions of the picture: `field_of` in the shader.
+pub fn Lens.under(l: Lens, u: f32, v: f32) -> (f32, f32) {
+    let (x, y) = ((u - 0.5) * l.ratio, v - 0.5)
+    let (c, s) = (l.roll.cos(), l.roll.sin())
+    ((c * x - s * y) / l.zoom + l.x, (s * x + c * y) / l.zoom + l.y)
+}
+
+/// Where the picture shows a point of the specimen.
+pub fn Lens.seen(l: Lens, x: f32, y: f32) -> (f32, f32) {
+    let (a, b) = ((x - l.x) * l.zoom, (y - l.y) * l.zoom)
+    let (c, s) = (l.roll.cos(), l.roll.sin())
+    ((c * a + s * b) / l.ratio + 0.5, c * b - s * a + 0.5)
+}
+
+/// The dials of a front, in the order of `Target.Front`, as a film names them.
+const FRONT_DIALS: [str; 10] = ["speed", "at", "radius", "soft", "spread", "ragged", "freq", "amount", "x", "y"]
+
+/// How much of a front there is while it is drawn: what it has not reached must be seen a little.
+const GHOST: f32 = 0.6
+
+/// True when the specimen shows through what its front hides.
+pub fn State.ghosting(s: State) -> bool { s.drawing && !s.playing }
+
+/// `f` with its fronts letting everything through a little.
+fn ghosted(f: pblood.shots.Film) -> pblood.shots.Film {
+    let g = f.clone()
+    for i in 0..g.shots.len() {
+        for k in 0..g.shots[i].fields.len() { if g.shots[i].fields[k].kind == .Path { g.shots[i].fields[k].amount *= GHOST } }
+        for j in 0..g.shots[i].layers.len() { for k in 0..g.shots[i].layers[j].fields.len() { if g.shots[i].layers[j].fields[k].kind == .Path { g.shots[i].layers[j].fields[k].amount *= GHOST } } }
+    }
+    g
+}
+
+/// The shot at hand and which of its generators the front is for: 0 for its own, then its layers.
+priv fn front_place(s: State) -> (u64, u64) {
+    let shot = s.film.cursor(s.frame).shot
+    (shot, std.num.min(s.front_on, s.film.shots[shot].layers.len()))
+}
+
+priv fn fields_of(x: pblood.shots.Shot, on: u64) -> Vec<pblood.fields.Field> { if on == 0 { x.fields.clone() } else { x.layers[on - 1].fields.clone() } }
+
+/// The generators of a shot, as the window names them.
+fn specimens(x: pblood.shots.Shot) -> Vec<str> {
+    let out: Vec<str> = [x.generator.label()]
+    for l in x.layers { out.push(l.generator.label()) }
+    out
+}
+
+/// The front of the generator at hand, and its place among its fields.
+fn front_at_hand(s: State) -> Option<(u64, pblood.fields.Field)> {
+    let (shot, on) = front_place(s)
+    let all = fields_of(s.film.shots[shot], on)
+    for i in 0..all.len() { if all[i].kind == .Path { return .Some((i, all[i])) } }
+    .None
+}
+
+/// The age of the generator at hand `local` frames into its shot.
+priv fn age_at(s: State, local: u64) -> f32 {
+    let (shot, on) = front_place(s)
+    let x = s.film.shots[shot]
+    s.film.lived(shot, local, (if on == 0 { x.generator } else { x.layers[on - 1].generator }).simulated()).to_f32()
+}
+
+/// The JSON of the fields of the generator at hand, as their author wrote them, and of the layers.
+priv fn written_fields(s: State) -> Option<(Vec<str>, Vec<str>)> {
+    let (shot, on) = front_place(s)
+    let film: Option<std.json.Value> = try std.json.Value.parse(s.doc.text)
+    let shots = pblood.json.items(film ?? return .None, "shots")
+    if shot >= shots.len() { return .None }
+    let x: Option<std.json.Value> = try std.json.Value.parse(shots[shot])
+    let own = x ?? return .None
+    let layers = pblood.json.items(own, "layers")
+    if on == 0 { return .Some((pblood.json.items(own, "fields"), layers)) }
+    let l: Option<std.json.Value> = try std.json.Value.parse(layers[on - 1])
+    .Some((pblood.json.items(l ?? return .None, "fields"), layers))
+}
+
+priv fn put_fields(mut s: State, fields: [str], layers: [str], by: Option<Target>, now: u64) {
+    let (shot, on) = front_place(s)
+    let list: Option<str> = if fields.len() > 0 { .Some(pblood.json.list(fields)) } else { .None }
+    let json = if on == 0 { "{\"fields\":${list ?? "null"}}" } else {
+        let all = layers.to_vec()
+        all[on - 1] = with_setting(all[on - 1], "fields", list)
+        "{\"layers\":${pblood.json.list(all)}}"
+    }
+    // a trail starts over with what leaves it
+    edit(mut s, pblood.agent.Edit.Patch { json }, by, s.film.shots[shot].leaves_trail(), now)
+}
+
+/// Starts or stops drawing. On the graph, it is for the generator selected there.
+fn flip_drawing(mut s: State) {
+    if s.board.draft { s.status = "the graph is unfinished: a front can be drawn once it is a film"; return }
+    s.drawing = !s.drawing
+    s.active = .None
+    s.dirty = true
+    if !s.drawing { s.status = ""; return }
+    if on_board(s) { s.front_on = specimen_picked(s) ?? 0 }
+    s.tab = 0
+    s.status = if front_at_hand(s) is .Some(_) { "draw again to replace the curve" } else { "draw on the picture where the specimen should grow" }
+}
+
+/// Which generator of its shot the selected node is, or belongs to.
+priv fn specimen_picked(s: State) -> Option<u64> {
+    let i = s.board.picked() ?? return .None
+    let id = s.board.net.nodes[i].id.clone()
+    let j = if s.board.net.nodes[i].kind == .Generator { i } else { reader(s.board.net, id) ?? return .None }
+    let (shot, _) = front_place(s)
+    let net = pblood.graph.from_film(s.doc.text) catch { pblood.graph.Bad { .. } => return .None }
+    // the generators of a shot come in the order of its layers
+    let lanes = net.shots_of()
+    let n: u64 = 0
+    for k in 0..net.nodes.len() {
+        if lanes[k] != .Some(shot) || net.nodes[k].kind != .Generator { continue }
+        if net.nodes[k].id == s.board.net.nodes[j].id { return .Some(n) }
+        n += 1
+    }
+    .None
+}
+
+/// To a thousandth: a finer figure would not show.
+priv fn milli(v: f32) -> str { dec((v.to_f64() * 1000.0).round() / 1000.0) }
+
+/// Gives the generator at hand a front along `stroke`, points in fractions of the picture, or draws the
+/// one it has again. A new one crosses the curve in the first three quarters of the shot.
+fn draw_front(mut s: State, stroke: [(f32, f32)], now: u64) {
+    if !s.drawing { return }
+    let lens = s.lens
+    let there: Vec<(f32, f32)> = []
+    for (u, v) in stroke { there.push(lens.under(u, v)) }
+    // two pixels of a full HD picture
+    let points = pblood.fields.thin(there, 0.002 / lens.zoom)
+    let json: Vec<str> = []
+    let round: Vec<(f32, f32)> = []
+    for (x, y) in points {
+        json.push("[${milli(x)},${milli(y)}]")
+        round.push(((x * 1000.0).round() / 1000.0, (y * 1000.0).round() / 1000.0))
+    }
+    let path = pblood.fields.Path.through(round)
+    let long = if path is .Some(p) { p.length } else { 0.0f32 }
+    if long * lens.zoom < 0.02 { s.status = "too short: draw a line across the specimen"; return }
+    let (fields, layers) = written_fields(s) ?? return
+    let c = s.film.cursor(s.frame)
+    let x = s.film.shots[c.shot]
+    let g = if s.front_on == 0 || x.layers.len() == 0 { x.generator } else { x.layers[std.num.min(s.front_on, x.layers.len()) - 1].generator }
+    // what stays in place is reached where it is, whatever its age
+    let pose: Option<str> = if g is .Cells | .Voronoi | .Vogel | .Fern { .Some(milli(age_at(s, c.local_frame))) } else { .None }
+    if front_at_hand(s) is .Some((i, old)) {
+        let f = with_setting(fields[i], "points", .Some(pblood.json.list(json)))
+        f = with_setting(f, "pose", pose)
+        // it takes as long as before, whatever the way
+        if old.speed > 0.0 { f = with_setting(f, "speed", .Some(milli(std.num.max(old.speed * long / old.path.length, 0.001)))) }
+        for k in ["x", "y"] { f = with_setting(f, k, .None) }
+        fields[i] = f
+    } else {
+        let f = "{\"kind\":\"path\",\"target\":\"reveal\",\"points\":${pblood.json.list(json)}}"
+        for (key, v) in [("at", milli(age_at(s, 0))), ("speed", milli(std.num.max(long / (0.75 * x.seconds.to_f32()), 0.001))), ("radius", "0.25"), ("soft", "0.05"), ("ragged", "0.02"), ("freq", "6")] { f = with_setting(f, key, .Some(v.clone())) }
+        fields.push(with_setting(f, "pose", pose))
+    }
+    let was = s.doc.text.clone()
+    put_fields(mut s, fields, layers, .None, now)
+    if s.doc.text != was { s.status = "front drawn: Home then Space to see it grow" }
+}
+
+fn cut_front(mut s: State, now: u64) {
+    let (i, _) = front_at_hand(s) ?? return
+    let (fields, layers) = written_fields(s) ?? return
+    let _gone = fields.remove(i) ?? ""
+    s.active = .None
+    put_fields(mut s, fields, layers, .None, now)
+}
+
+/// The dials of the front at hand. Its departure is counted from the start of the shot, not from the
+/// birth of the specimen.
+fn front_knobs(s: State) -> Vec<Knob> {
+    let out: Vec<Knob> = []
+    let (_, f) = front_at_hand(s) ?? return out
+    let (shot, _) = front_place(s)
+    let long = s.film.shots[shot].seconds.to_f32()
+    let values: [f32; 10] = [f.speed, f.path.at - age_at(s, 0), f.radius, f.soft, f.path.spread, f.path.ragged, f.freq, f.amount, f.x, f.y]
+    let ranges: [Range; 10] = [
+        Range { lo: 0.0, hi: 2.0, step: 0.005 }, Range { lo: -5.0, hi: long, step: 0.05 }, Range { lo: 0.0, hi: 1.5, step: 0.005 }, Range { lo: 0.005, hi: 0.5, step: 0.005 },
+        Range { lo: 0.05, hi: 1.0, step: 0.01 }, Range { lo: 0.0, hi: 0.3, step: 0.005 }, Range { lo: 0.5, hi: 24.0, step: 0.5 }, Range { lo: 0.0, hi: 1.0, step: 0.01 },
+        Range { lo: -1.0, hi: 1.0, step: 0.005 }, Range { lo: -1.0, hi: 1.0, step: 0.005 },
+    ]
+    for k in 0..10 {
+        // the size of what makes the edge uneven, when it is
+        if k == 6 && f.path.ragged == 0.0 { continue }
+        out.push(Knob { target: Target.Front { key: k.to_u32() }, label: FRONT_DIALS[k].clone(), value: values[k], range: Range { lo: std.num.min(ranges[k].lo, values[k]), hi: std.num.max(ranges[k].hi, values[k]), step: ranges[k].step } })
+    }
+    out
+}
+
+/// Writes one setting of the front at hand, none for its default.
+fn set_front(mut s: State, key: str, json: Option<str>, by: Option<Target>, now: u64) {
+    let (i, _) = front_at_hand(s) ?? return
+    let (fields, layers) = written_fields(s) ?? return
+    fields[i] = with_setting(fields[i], key, json)
+    put_fields(mut s, fields, layers, by, now)
+}
+
+fn turn_front(mut s: State, key: u32, v: f32, now: u64) {
+    if key >= 10 { return }
+    s.active = .Some(Target.Front { key })
+    set_front(mut s, FRONT_DIALS[key.to_u64()], .Some(milli(if key == 1 { v + age_at(s, 0) } else { v })), .Some(Target.Front { key }), now)
+}
+
+fn reset_front(mut s: State, key: u32, now: u64) {
+    if key >= 10 { return }
+    set_front(mut s, FRONT_DIALS[key.to_u64()], if key == 1 { .Some(milli(age_at(s, 0))) } else if key == 0 { .None } else { .None }, .None, now)
+}
+
+/// The curve of the front at hand where the picture shows it, `u`, `v` after `u`, `v`, and how much of it
+/// the front has run.
+fn front_shown(s: State) -> (Vec<f64>, f64) {
+    let out: Vec<f64> = []
+    if !s.drawing { return (out, 0.0) }
+    let (_, f) = front_at_hand(s) ?? return (out, 0.0)
+    for k in 0..pblood.contract.PATH_LINE {
+        let (u, v) = s.lens.seen(f.path.line.xy[2 * k] + f.x, f.path.line.xy[2 * k + 1] + f.y)
+        out.push((u.to_f64() * 10000.0).round() / 10000.0)
+        out.push((v.to_f64() * 10000.0).round() / 10000.0)
+    }
+    let gone = f.speed * (age_at(s, s.film.cursor(s.frame).local_frame) - f.path.at) / f.path.length
+    (out, if f.speed > 0.0 { (std.num.clamp(gone, 0.0, 1.0).to_f64() * 1000.0).round() / 1000.0 } else { 1.0 })
+}

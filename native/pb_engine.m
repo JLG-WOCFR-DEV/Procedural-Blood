@@ -86,6 +86,7 @@ enum {
     PB_GEN_PHYSARUM = 6,
     PB_GEN_GEL = 7,
     PB_GEN_COUNT = 8,
+    PB_FIELD_PATH = 4, // `FieldInst.kind` of a growth front
     PB_AGENTS = 1 << 18,
     PB_PHYS_HZ = 120, // simulation steps per second of film, whatever its frame rate
     PB_DISPLAY_RING = 3,
@@ -119,7 +120,8 @@ enum {
 };
 
 typedef struct {
-    id<MTLComputePipelineState> gen[PB_GEN_COUNT];
+    // gen[1] for the layers that have a growth front, gen[0] for the others
+    id<MTLComputePipelineState> gen[2][PB_GEN_COUNT];
     id<MTLComputePipelineState> sim_laminar_step;
     id<MTLComputePipelineState> sim_venation_step;
     id<MTLComputePipelineState> sim_copy, buffer_copy;
@@ -306,16 +308,21 @@ static bool build_pipelines(id<MTLDevice> dev, const uint8_t *header, size_t hea
     if (!lib) return false;
 
     PbPipelines tmp = {0};
-    if (!(tmp.gen[PB_GEN_CELLS] = make_pipe(dev, lib, @"gen_cells", err))) return false;
-    if (!(tmp.gen[PB_GEN_LAMINAR] = make_pipe(dev, lib, @"gen_laminar", err))) return false;
-    if (!(tmp.gen[PB_GEN_VORONOI] = make_pipe(dev, lib, @"gen_voronoi", err))) return false;
-    if (!(tmp.gen[PB_GEN_VOGEL] = make_pipe(dev, lib, @"gen_vogel", err))) return false;
-    if (!(tmp.gen[PB_GEN_FERN] = make_pipe(dev, lib, @"gen_fern", err))) return false;
-    if (!(tmp.gen[PB_GEN_VENATION] = make_pipe(dev, lib, @"gen_venation", err))) return false;
+    NSString *const gens[PB_GEN_COUNT] = {
+        [PB_GEN_CELLS] = @"gen_cells", [PB_GEN_LAMINAR] = @"gen_laminar", [PB_GEN_VORONOI] = @"gen_voronoi", [PB_GEN_VOGEL] = @"gen_vogel",
+        [PB_GEN_FERN] = @"gen_fern", [PB_GEN_VENATION] = @"gen_venation", [PB_GEN_PHYSARUM] = @"gen_physarum", [PB_GEN_GEL] = @"gen_gel",
+    };
+    for (int fronts = 0; fronts < 2; fronts++) {
+        MTLFunctionConstantValues *fc = [[MTLFunctionConstantValues alloc] init];
+        BOOL on = fronts != 0;
+        [fc setConstantValue:&on type:MTLDataTypeBool atIndex:2];
+        for (int i = 0; i < PB_GEN_COUNT; i++) {
+            id<MTLFunction> f = [lib newFunctionWithName:gens[i] constantValues:fc error:err];
+            if (!f || !(tmp.gen[fronts][i] = [dev newComputePipelineStateWithFunction:f error:err])) return false;
+        }
+    }
     if (!(tmp.sim_laminar_step = make_pipe(dev, lib, @"sim_laminar_step", err))) return false;
     if (!(tmp.sim_venation_step = make_pipe(dev, lib, @"sim_venation_step", err))) return false;
-    if (!(tmp.gen[PB_GEN_PHYSARUM] = make_pipe(dev, lib, @"gen_physarum", err))) return false;
-    if (!(tmp.gen[PB_GEN_GEL] = make_pipe(dev, lib, @"gen_gel", err))) return false;
     if (!(tmp.phys_init = make_pipe(dev, lib, @"phys_init", err))) return false;
     if (!(tmp.phys_clear = make_pipe(dev, lib, @"phys_clear", err))) return false;
     if (!(tmp.phys_move = make_pipe(dev, lib, @"phys_move", err))) return false;
@@ -1129,7 +1136,9 @@ static void bind_overlays(PbEngine *e, id<MTLComputeCommandEncoder> enc, const P
 // Encodes one shot's generator into the G-buffer `g`.
 static void encode_generator(PbEngine *e, id<MTLComputeCommandEncoder> enc, const FrameU *u, PbSource from,
                              const FieldInst *fields, id<MTLTexture> sim, id<MTLTexture> __strong *g) {
-    id<MTLComputePipelineState> ps = e->p.gen[u->gen_kind];
+    bool fronts = false;
+    for (uint32_t i = 0; i < u->field_count && i < PB_LAYER_FIELDS; i++) fronts |= fields[u->field_first + i].kind == PB_FIELD_PATH;
+    id<MTLComputePipelineState> ps = e->p.gen[fronts][u->gen_kind];
     [enc setComputePipelineState:ps];
     [enc setBytes:u length:sizeof *u atIndex:0];
     [enc setBuffer:from.cells offset:u->cell_first * sizeof(CellInst) atIndex:1];

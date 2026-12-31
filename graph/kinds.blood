@@ -86,7 +86,7 @@ pub fn Kind.port(k: Kind, name: str) -> Option<Port> {
 pub fn Kind.params(k: Kind) -> Vec<str> {
     match k {
         .Clock => ["seconds", "start", "speed"],
-        .Field => ["kind", "target", "invert", "seed", "x", "y", "radius", "soft", "angle", "freq", "speed", "amount"],
+        .Field => ["kind", "target", "invert", "seed", "x", "y", "radius", "soft", "angle", "freq", "speed", "amount", "points", "at", "spread", "ragged", "pose"],
         .Track => ["param", "keys"],
         .Soundtrack => ["source", "tempo", "key", "seed"],
         .Audio => ["param", "band", "amount"],

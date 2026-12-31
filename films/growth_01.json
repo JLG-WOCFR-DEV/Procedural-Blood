@@ -1,0 +1,49 @@
+{
+  "name": "growth_01",
+  "fps": 60,
+  "seed": 2026,
+  "lut": "looks/petrol_emerald.cube",
+  "audio": "synth",
+  "score": { "tempo": 84, "key": "Dm", "seed": 5 },
+  "shots": [
+    {
+      "generator": "fern", "mode": "darkfield", "seconds": 5.5, "seed": 4, "start": 5.0, "flow": 0.25,
+      "focus_from": 0.5, "focus_to": 0.38, "zoom_from": 1.0, "zoom_to": 1.45,
+      "caption": "FIG. 1   ALONG THE STEM", "scale_bar": 20,
+      "fields": [{
+        "kind": "path", "target": "reveal", "at": 5.2, "speed": 0.32, "radius": 0.32, "soft": 0.05, "spread": 0.5, "ragged": 0.02, "freq": 6, "pose": 6.0,
+        "points": [[-0.36, 0.38], [-0.29, 0.258], [-0.148, 0.066], [0.003, -0.121], [0.083, -0.21], [0.18, -0.279], [0.295, -0.27], [0.319, -0.182]]
+      }]
+    },
+    {
+      "generator": "venation", "mode": "phase", "seconds": 5.0, "seed": 6, "start": 6.0, "density": 0.8,
+      "focus_from": 0.4, "focus_to": 0.55, "zoom_from": 1.25, "zoom_to": 1.0,
+      "caption": "FIG. 2   A CURVE, THEN ASIDE",
+      "transition": { "kind": "dissolve", "seconds": 1.0 },
+      "fields": [{
+        "kind": "path", "target": "reveal", "at": 6.1, "speed": 0.55, "radius": 0.6, "soft": 0.08, "spread": 0.45, "ragged": 0.06, "freq": 5,
+        "points": [[-0.85, 0.3], [-0.45, 0.05], [-0.1, 0.2], [0.2, -0.1], [0.55, -0.2], [0.9, 0.05]]
+      }]
+    },
+    {
+      "generator": "cells", "mode": "dic", "seconds": 5.0, "seed": 11, "start": 1.0,
+      "focus_from": 0.45, "focus_to": 0.4, "zoom_from": 1.0, "zoom_to": 1.12,
+      "caption": "FIG. 3   THE COLONY SPREADS",
+      "transition": { "kind": "noise", "seconds": 1.0 },
+      "fields": [{
+        "kind": "path", "target": "size", "at": 1.3, "speed": 0.5, "radius": 0.3, "soft": 0.12, "spread": 0.7, "ragged": 0.08, "freq": 4, "pose": 3.0,
+        "points": [[-0.6, -0.35], [-0.35, 0.1], [0.0, 0.2], [0.3, -0.05], [0.7, 0.1]]
+      }]
+    },
+    {
+      "generator": "physarum", "mode": "fluorescence", "seconds": 5.5, "seed": 8, "start": 8.0,
+      "focus_from": 0.5, "focus_to": 0.5, "zoom_from": 1.3, "zoom_to": 1.0,
+      "caption": "FIG. 4   WHAT IT LEAVES",
+      "transition": { "kind": "dissolve", "seconds": 1.0 },
+      "fields": [{
+        "kind": "path", "target": "opacity", "at": 8.4, "speed": 0.7, "radius": 0.22, "soft": 0.15, "spread": 0.6, "ragged": 0.05, "freq": 7,
+        "points": [[-0.7, 0.0], [-0.4, -0.3], [0.0, -0.25], [0.15, 0.05], [-0.1, 0.25], [-0.35, 0.1], [-0.1, -0.05], [0.4, 0.1], [0.8, -0.1]]
+      }]
+    }
+  ]
+}

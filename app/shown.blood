@@ -16,6 +16,9 @@ struct NowShown {
     /// Milliseconds of each stage, then of all of them, then of the processor.
     stages: Vec<f64>
     tab: u32, edited: bool, leaving: bool
+    /// A growth front is being drawn, for that generator of the shot: its curve on the picture, `u`, `v`
+    /// after `u`, `v`, and the share of it the front has run.
+    drawing: bool, on: u64, of: Vec<str>, front: Vec<f64>, run: f64
 }
 
 @derive(std.Json)
@@ -102,6 +105,8 @@ priv fn to(v: f64, d: f64) -> f64 { (v * d).round() / d }
 fn now_shown(s: State) -> str {
     let clock = pblood.clock.Clock { frame: s.frame, fps: s.fps }
     let t = s.timings
+    let (front, run) = front_shown(s)
+    let x = s.film.shots[s.film.cursor(s.frame).shot]
     std.json.encode(NowShown {
         frame: s.frame, shot: s.film.cursor(s.frame).shot, code: clock.timecode(), second: to(clock.t(), 100.0),
         playing: s.playing, busy: if s.playing && s.arming { "getting the loop ready" } else if s.playing { "" } else if s.rough { "finishing the trail" } else if s.readying { "getting ready to jump" } else { "" },
@@ -111,6 +116,7 @@ fn now_shown(s: State) -> str {
         fps: if s.playing { to(s.fps_ema.to_f64(), 10.0) } else { 0.0 }, rss: s.rss / 1_048_576, gpu: s.gpu_mem / 1_048_576,
         stages: [to((t.sim + t.gen).to_f64(), 100.0), to(t.blend.to_f64(), 100.0), to(t.optics.to_f64(), 100.0), to(t.dof.to_f64(), 100.0), to(t.halation.to_f64(), 100.0), to(t.finish.to_f64(), 100.0), to(t.gpu_total.to_f64(), 100.0), to(t.cpu_encode.to_f64(), 100.0)],
         tab: s.tab, edited: s.doc.dirty() || s.board.draft, leaving: s.leaving,
+        drawing: s.drawing, on: std.num.min(s.front_on, x.layers.len()), of: if s.drawing { specimens(x) } else { [] }, front, run,
     })
 }
 
@@ -169,7 +175,13 @@ fn panel_rows(s: State) -> Vec<RowShown> {
     let at = s.film.cursor(s.frame).shot
     let x = s.film.shots[at]
     let ks = shown_knobs(s)
-    if s.tab == 0 {
+    if s.drawing {
+        out.push(head("front", "Growth front"))
+        if front_at_hand(s) is .Some((_, f)) {
+            out.push(choice("target", f.target.label(), ["reveal", "size", "opacity"]))
+            out.push(choice("invert", "${f.invert}", ["false", "true"]))
+        }
+    } else if s.tab == 0 {
         out.push(choice("mode", x.mode.label(), mode_words()))
         out.push(choice("generator", x.generator.label(), generator_words()))
         if at > 0 { out.push(choice("cut", x.transition.kind.label(), cut_words())) }

@@ -33,6 +33,8 @@ pub enum Target {
     Setting { node: u32, key: u32 }
     /// Setting `key` (see `TITLE_DIALS`) of title `i` of the shot.
     Title { i: u32, key: u32 }
+    /// Setting `key` (see `FRONT_DIALS`) of the growth front being drawn.
+    Front { key: u32 }
     /// A text of the shot, for the undo steps only.
     Words { key: u32 }
 }
@@ -251,8 +253,8 @@ pub fn turn_edit(film: pblood.shots.Film, i: u64, t: f64, target: Target, v: f32
             }
             pblood.agent.Edit.Keys { param: p.label(), json: keys_json(keys) }
         },
-        // these have their own ways: `turn_setting` and `turn_title`
-        .Setting { .. } | .Title { .. } | .Words { .. } => pblood.agent.Edit.Patch { json: "{}" },
+        // these have their own ways: `turn_setting`, `turn_title` and `turn_front`
+        .Setting { .. } | .Title { .. } | .Front { .. } | .Words { .. } => pblood.agent.Edit.Patch { json: "{}" },
     }
 }
 
@@ -281,7 +283,7 @@ pub fn reset_edit(target: Target) -> pblood.agent.Edit {
             if f is .TransSeconds | .TransSoft { pblood.agent.Edit.Nested { key: "transition", json } } else { pblood.agent.Edit.Patch { json } }
         },
         .Track { p } => pblood.agent.Edit.Keys { param: p.label(), json: "[]" },
-        .Setting { .. } | .Title { .. } | .Words { .. } => pblood.agent.Edit.Patch { json: "{}" },
+        .Setting { .. } | .Title { .. } | .Front { .. } | .Words { .. } => pblood.agent.Edit.Patch { json: "{}" },
     }
 }
 
@@ -295,7 +297,7 @@ pub fn heavy(film: pblood.shots.Film, i: u64, target: Target) -> bool {
             _ => film.shots[i].leaves_trail(),
         },
         .Track { p } => p.moves_trail() && film.shots[i].leaves_trail(),
-        .Setting { .. } | .Title { .. } | .Words { .. } => false,
+        .Setting { .. } | .Title { .. } | .Front { .. } | .Words { .. } => false,
     }
 }
 

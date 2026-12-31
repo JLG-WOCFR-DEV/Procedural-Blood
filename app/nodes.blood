@@ -108,7 +108,7 @@ pub fn note_of(n: pblood.graph.Node) -> str {
     for p in n.params {
         if p.key == naming(n.kind) { continue }
         if !s.is_empty() { s.push("  ") }
-        if p.key is "keys" | "speed" | "titles" {
+        if p.key is "keys" | "titles" | "points" || (p.key == "speed" && n.kind == .Clock) {
             let v: Option<std.json.Value> = try std.json.Value.parse(p.json)
             let count = if v is .Some(l) { l.len() } else { 0 }
             s.push("$count ${if p.key == "speed" { "speeds" } else { p.key.clone() }}")
@@ -133,7 +133,8 @@ pub fn fallback(k: pblood.graph.Kind, key: str) -> str {
     if k == .Generator && key == "split" { return "0" }
     let all = match k {
         .Clock | .Generator | .Optics | .Overlay => std.json.encode(pblood.shots.ShotSpec {}),
-        .Field => std.json.encode(pblood.shots.FieldSpec { kind: "radial" }),
+        // these only mean something to a front
+        .Field => with_defaults(std.json.encode(pblood.shots.FieldSpec { kind: "radial" })),
         .Merge => std.json.encode(pblood.shots.LayerSpec {}),
         .Transition => std.json.encode(pblood.shots.TransitionSpec {}),
         .Audio => std.json.encode(pblood.shots.AudioSpec { param: "exposure", band: "bass", amount: 0.0 }),
@@ -144,6 +145,14 @@ pub fn fallback(k: pblood.graph.Kind, key: str) -> str {
     }
     let v: Option<std.json.Value> = try std.json.Value.parse(all)
     if v is .Some(x) { pblood.json.value(x, key) ?? "" } else { "" }
+}
+
+/// `field` with what a front has when its film does not say.
+priv fn with_defaults(field: str) -> str {
+    let none = pblood.fields.Path {}
+    let out = field.clone()
+    for (key, v) in [("at", none.at), ("spread", none.spread), ("ragged", none.ragged), ("pose", 0.0f32)] { out = with_setting(out, key, .Some(dec(v.to_f64()))) }
+    out
 }
 
 // --- settings ----------------------------------------------------------------------------------
@@ -196,7 +205,7 @@ pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
         "generator" => Control.Choice { of: pblood.contract.Generator.all().map({ g => g.label() }) },
         "mode" => Control.Choice { of: pblood.contract.Mode.all().map({ m => m.label() }) },
         "merge" => Control.Choice { of: ["stack", "depth", "noise"] },
-        "kind" => Control.Choice { of: if k == .Field { ["radial", "linear", "wave", "noise"] } else { ["dissolve", "depth", "noise", "focus_whip", "transfer"] } },
+        "kind" => Control.Choice { of: if k == .Field { if g.nodes[i].word("kind", "") == "path" { ["path"] } else { ["radial", "linear", "wave", "noise"] } } else { ["dissolve", "depth", "noise", "focus_whip", "transfer"] } },
         "target" => Control.Choice { of: ["size", "opacity", "reveal"] },
         "band" => Control.Choice { of: ["sub", "bass", "mid", "high", "onset"] },
         "param" => Control.Choice { of: drivable(g, i) },
@@ -205,7 +214,11 @@ pub fn control(g: pblood.graph.Graph, i: u64, key: str) -> Control {
         "dye" | "second" | "caption" | "lut" | "name" | "source" => Control.Words,
         "keys" => Control.Keys { range: named_range(g.nodes[i].word("param", "")) },
         "speed" => if k == .Field { dial(-2.0, 2.0, 0.05) } else { Control.Fixed },
-        "titles" | "fps" => Control.Fixed,
+        "titles" | "fps" | "points" => Control.Fixed,
+        "at" => dial(0.0, 30.0, 0.05),
+        "spread" => dial(0.05, 1.0, 0.01),
+        "ragged" => dial(0.0, 0.3, 0.005),
+        "pose" => dial(0.0, 30.0, 0.05),
         "seconds" => if k == .Transition { dial(0.1, 5.0, 0.05) } else if k == .Feedback { dial(0.05, 5.0, 0.05) } else { dial(0.5, 12.0, 0.1) },
         "drift_x" | "drift_y" => dial(-0.5, 0.5, 0.005),
         "grow" => dial(-0.5, 1.0, 0.01),
@@ -247,7 +260,8 @@ pub fn current(n: pblood.graph.Node, key: str) -> str { n.get(key) ?? fallback(n
 
 /// Settings without effect: a sound file keeps its own tempo, key and notes.
 fn idle(n: pblood.graph.Node, key: str) -> bool {
-    (n.kind == .Soundtrack && key != "source" && n.word("source", "synth") != "synth")
+    (n.kind == .Field && (if n.word("kind", "") == "path" { key == "angle" } else { key is "points" | "at" | "spread" | "ragged" | "pose" }))
+        || (n.kind == .Soundtrack && key != "source" && n.word("source", "synth") != "synth")
         || (n.kind == .Generator && key is "pattern" | "dye" | "second" | "split" && n.word("generator", "cells") != pblood.contract.Generator.Gel.label())
 }
 

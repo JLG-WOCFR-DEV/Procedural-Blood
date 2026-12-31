@@ -22,6 +22,7 @@ icons! {
     COPY = r#"<path d="M5.6 5.6h7.2v7.2H5.6zM10.2 5.4V3.2H3.2v7h2.2" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>"#;
     LOOP = r#"<path d="M11 2.6 13 4.6l-2 2M12.8 4.6H5.2A2.4 2.4 0 0 0 2.8 7v.6M5 13.4l-2-2 2-2M3.2 11.4h7.6a2.4 2.4 0 0 0 2.4-2.4v-.6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#;
     MAGNET = r#"<path d="M3.4 3v5a4.6 4.6 0 0 0 9.2 0V3H9.8v5a1.8 1.8 0 0 1-3.6 0V3H3.4ZM3.4 5.6h2.8M9.8 5.6h2.8" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>"#;
+    PENCIL = r#"<path d="M3 13l.7-3.1 7-7a1.4 1.4 0 0 1 2 0l.4.4a1.4 1.4 0 0 1 0 2l-7 7L3 13ZM9.5 4.1l2.4 2.4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#;
     CAMERA = r#"<path d="M2.6 5.2h2.6l1-1.6h3.6l1 1.6h2.6v7.2H2.6V5.2ZM8 10.9a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>"#;
     EXPORT = r#"<path d="M8 9.6V2.8M5.4 5.2 8 2.6l2.6 2.6M3 9.4v3.8h10V9.4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#;
     FIT = r#"<path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#;

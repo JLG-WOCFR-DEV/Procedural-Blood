@@ -415,9 +415,17 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
     [`layers_01`](films/layers_01.json) dont une en pleine transition, une de [`physarum_01`](films/physarum_01.json), deux de [`wake_01`](films/wake_01.json).
   - **Pas de simulation** : 161 à 372 pour la première case, 0 pour toutes les suivantes, et 0 pour revenir au film.
   - **Limite** : une traînée est recalculée à chaque case, car ce qui l'a laissée était vu à cette mise au point.
-- [ ] **Dessiner un front de croissance.** Ajouter un champ qui révèle le spécimen le long d’une courbe dessinée
-  dans le studio. Enregistrer les points dans les coordonnées du spécimen. Vérifier sur une fougère
-  que le front reste sur la même branche pendant un zoom et suit le même trajet en 720p et en 4K.
+- [x] **Dessiner un front de croissance.** Dans le studio, `D` ou le crayon, puis un trait sur l'image : le spécimen pousse le long de cette courbe. C'est un champ
+  de type `path`, dont les points sont gardés dans les coordonnées du spécimen. Il marche sur les huit générateurs et sur chaque couche, et se règle dans le panneau.
+  - **Même branche** : sur une fougère en plein zoom, les tiges poussées sont exactement les mêmes qu'à zoom fixe, en 720p et en 4K (test). La courbe
+    retient l'âge du spécimen dessiné (`pose`) : quand la fougère bouge, le front reste sur ses tiges.
+  - **Même trajet** : sur les images, la pointe du front est au même endroit en 720p et en 4K, à 0,003 hauteur d'image près (0,025 sur une image où elle est floue).
+  - **Rien d'autre n'a bougé** : l'ancien film de référence rend 116 images sur 116 identiques bit à bit. Un générateur sans front utilise un pipeline où ce code
+    n'existe pas. Huit plans ont été ajoutés à la référence (132 images) ; ils allongent la musique, donc les plans pilotés par le son y ont changé.
+  - **Reprise d'un export** après un trait retouché : seuls les plans qui montrent ce front sont refaits, et les 6 301 fichiers sont identiques à un export neuf.
+  - **Coût** : environ 2 ms par image en 1080p et par front (0,1 ms sur la fougère), contre 11 ms à la première version.
+  - **Limites** : un front cache une simulation, il ne la guide pas. Un seul front par spécimen peut être dessiné dans le studio (un film en accepte plusieurs).
+    La vitesse et le rayon d'un front ne s'animent pas encore par images clés.
 
 ### Adapter le film à sa diffusion
 

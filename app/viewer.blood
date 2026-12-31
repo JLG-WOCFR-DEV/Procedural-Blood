@@ -74,6 +74,13 @@ pub enum Msg {
     AddTitle
     CutTitle { i: u32 }
     TitleWords { i: u32, key: u32, text: str }
+    /// Draws a growth front on the picture, or stops; then which generator of the shot it is for, the
+    /// stroke, in fractions of the picture, one of its words, and its end.
+    Draw
+    DrawOn { i: u64 }
+    Stroke { points: Vec<(f32, f32)> }
+    FrontWord { key: str, json: str }
+    CutFront
     /// A shot like the one at hand after it, or that one taken out.
     AddShot
     CutShot
@@ -221,6 +228,11 @@ pub struct State {
     pub sound_cues: u64 = 0
     pub sound_since: u64 = 0
     pub board: Board = Board {}
+    /// The hand draws a growth front, for this generator of the shot (0 for its own, then its layers).
+    pub drawing: bool = false
+    pub front_on: u64 = 0
+    /// How the picture on screen was taken.
+    pub lens: Lens = Lens {}
     /// The specimens kept out of the picture for a while.
     pub aside: Aside = Aside {}
     /// Every edit leaves the cuts on the beat.
@@ -296,6 +308,7 @@ priv fn edit(mut s: State, move e: pblood.agent.Edit, by: Option<Target>, slow: 
 priv fn turn(mut s: State, target: Target, v: f32, now: u64) {
     if target is .Setting { node, key } { turn_setting(mut s, node, key, v, now); return }
     if target is .Title { i, key } { turn_title(mut s, i, key, v, now); return }
+    if target is .Front { key } { turn_front(mut s, key, v, now); return }
     if refused(mut s, target) { return }
     let c = s.film.cursor(s.frame)
     s.active = .Some(target)
@@ -321,6 +334,7 @@ fn shape_of(s: State) -> pblood.shots.Shape { if s.height == 0 { .Wide } else { 
 /// The knobs of the open tab, for the shot under the playhead.
 priv fn shown_knobs(s: State) -> Vec<Knob> {
     let c = s.film.cursor(s.frame)
+    if s.drawing { return front_knobs(s) }
     if s.tab == 0 { shot_knobs(s.film, c.shot, c.local_t, shape_of(s)) } else if s.tab == TITLES_TAB { title_knobs(s.film.shots[c.shot]) } else if s.tab == 1 { look_knobs(s.film, c.shot, c.local_t) }
     else if s.tab == BOARD_TAB { if s.board.picked() is .Some(i) { node_knobs(s.board.net, i, c.local_t, s.fps, shape_of(s)) } else { [] } }
     else { [] }
@@ -355,6 +369,8 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.Play => {
             s.playing = !s.playing
             start_play(mut s, now)
+            // what the front hides comes back, or goes
+            if s.drawing { s.dirty = true }
         },
         Msg.Mute => { s.muted = !s.muted; s.status = if s.muted { "sound off" } else { "sound on" } },
         Msg.Step { n } => { s.playing = false; s.frame = clamp_frame(s, s.frame.to_i64() + n); s.dirty = true },
@@ -413,6 +429,7 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
             let back = i == BOARD_TAB && s.tab != i && !s.board.draft
             s.tab = i
             s.active = .None
+            if s.drawing { s.drawing = false; s.dirty = true }
             if back { show_net(mut s) }
         },
         Msg.Pick { target } => { s.active = .Some(target) },
@@ -423,6 +440,7 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
             let target = s.active ?? return
             if target is .Setting { node, key } { reset_setting(mut s, node, key, now); return }
             if target is .Title { i, key } { reset_title(mut s, i, key, now); return }
+            if target is .Front { key } { reset_front(mut s, key, now); return }
             if refused(mut s, target) { return }
             let slow = heavy(s.film, s.film.cursor(s.frame).shot, target)
             edit(mut s, reset_edit(target), .None, slow, now)
@@ -450,6 +468,11 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         Msg.AddTitle => { add_title(mut s, now) },
         Msg.CutTitle { i } => { cut_title(mut s, i, now) },
         Msg.TitleWords { i, key, text } => { title_words(mut s, i, key, text, now) },
+        Msg.Draw => { flip_drawing(mut s) },
+        Msg.DrawOn { i } => { s.front_on = i; s.active = .None },
+        Msg.Stroke { points } => { draw_front(mut s, points, now) },
+        Msg.FrontWord { key, json } => { set_front(mut s, key, .Some(json), .None, now) },
+        Msg.CutFront => { cut_front(mut s, now) },
         Msg.AddShot => { add_shot(mut s, now) },
         Msg.CutShot => {
             if s.film.shots.len() < 2 { s.status = "a film needs a shot"; return }

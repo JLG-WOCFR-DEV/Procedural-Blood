@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use rune::{App, AppSpec, CloseResponse, Color, ColorScheme, Image, ImageCache, Key, KeyEvent, QuitResponse, TextEdit, Titlebar, Tx, Waker};
 use rune_kit::{Kit, NodeGraphState, PaletteSeed};
 
+use crate::front::Stroke;
 use crate::link::{Did, Link, did};
 use crate::parts::{Board, Film, Hist, Home, Movie, Now, Panel, Words};
 use crate::{board, view};
@@ -84,6 +85,7 @@ pub struct Ui {
     pub new_film: Option<NewFilm>,
     pub export: Option<Export>,
     pub movie: Option<Movie>,
+    pub stroke: Stroke,
     pub graph: NodeGraphState,
     /// Room the graph has, as last laid out; at first, that of the window as it opens.
     pub stage: Cell<[f32; 2]>,
@@ -186,6 +188,7 @@ impl Ui {
             new_film: None,
             export: None,
             movie: None,
+            stroke: Stroke::default(),
             graph: NodeGraphState::new(),
             stage: Cell::new([1092.0, 660.0]),
             graph_new: true,
@@ -322,8 +325,12 @@ impl Ui {
             news = true;
         }
         if let Some(x) = m.now {
-            news |= self.now != x;
+            news |= self.now != x || self.stroke.sent;
             self.now = x;
+            // the curve is where the stroke was, or the stroke was refused
+            if self.stroke.sent || !self.now.drawing {
+                self.stroke = Stroke::default();
+            }
         }
         let paneled = m.panel.is_some();
         if let Some(x) = m.panel {
@@ -451,6 +458,7 @@ fn on_key(s: &mut Ui, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Home => did("home"),
         Key::End => did("end"),
         Key::Backspace => did("reset"),
+        Key::Escape if s.now.drawing => did("draw"),
         Key::Delete if on_graph => did("cut_node"),
         Key::Function(n @ 1..=6) => did("view").n(i64::from(*n) - 1),
         Key::Text(t) => match t.as_str() {
@@ -470,6 +478,7 @@ fn on_key(s: &mut Ui, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "s" => did("snap"),
             "k" => did("key"),
             "n" => did("graph"),
+            "d" => did("draw"),
             "i" => did("loop_from"),
             "o" => did("loop_to"),
             "l" => did("loop"),

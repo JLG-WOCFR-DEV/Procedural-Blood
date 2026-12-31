@@ -226,6 +226,13 @@ static_assert(__builtin_offsetof(SegInst, was_ay) == 36, "SegInst.was_ay: offset
 static_assert(__builtin_offsetof(SegInst, was_bx) == 40, "SegInst.was_bx: offset");
 static_assert(__builtin_offsetof(SegInst, was_by) == 44, "SegInst.was_by: offset");
 
+struct Curve {
+    float xy[96];
+};
+static_assert(sizeof(Curve) == 384, "Curve: size");
+static_assert(alignof(Curve) == 4, "Curve: align");
+static_assert(__builtin_offsetof(Curve, xy) == 0, "Curve.xy: offset");
+
 struct FieldInst {
     uint kind;
     uint target;
@@ -239,8 +246,14 @@ struct FieldInst {
     float freq;
     float speed;
     float amount;
+    float at;
+    float spread;
+    float ragged;
+    float pose;
+    float length;
+    Curve line;
 };
-static_assert(sizeof(FieldInst) == 48, "FieldInst: size");
+static_assert(sizeof(FieldInst) == 452, "FieldInst: size");
 static_assert(alignof(FieldInst) == 4, "FieldInst: align");
 static_assert(__builtin_offsetof(FieldInst, kind) == 0, "FieldInst.kind: offset");
 static_assert(__builtin_offsetof(FieldInst, target) == 4, "FieldInst.target: offset");
@@ -254,6 +267,12 @@ static_assert(__builtin_offsetof(FieldInst, angle) == 32, "FieldInst.angle: offs
 static_assert(__builtin_offsetof(FieldInst, freq) == 36, "FieldInst.freq: offset");
 static_assert(__builtin_offsetof(FieldInst, speed) == 40, "FieldInst.speed: offset");
 static_assert(__builtin_offsetof(FieldInst, amount) == 44, "FieldInst.amount: offset");
+static_assert(__builtin_offsetof(FieldInst, at) == 48, "FieldInst.at: offset");
+static_assert(__builtin_offsetof(FieldInst, spread) == 52, "FieldInst.spread: offset");
+static_assert(__builtin_offsetof(FieldInst, ragged) == 56, "FieldInst.ragged: offset");
+static_assert(__builtin_offsetof(FieldInst, pose) == 60, "FieldInst.pose: offset");
+static_assert(__builtin_offsetof(FieldInst, length) == 64, "FieldInst.length: offset");
+static_assert(__builtin_offsetof(FieldInst, line) == 68, "FieldInst.line: offset");
 
 struct OverlayInst {
     float x;

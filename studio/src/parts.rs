@@ -34,6 +34,13 @@ pub struct Now {
     pub tab: usize,
     pub edited: bool,
     pub leaving: bool,
+    /// A growth front is being drawn, for the generator `on` of those `of` the shot. Its curve on the
+    /// picture, `u`, `v` after `u`, `v`, and the share of it the front has run.
+    pub drawing: bool,
+    pub on: usize,
+    pub of: Vec<String>,
+    pub front: Vec<f32>,
+    pub run: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

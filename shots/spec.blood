@@ -40,6 +40,14 @@ pub struct FieldSpec {
     pub freq: f32 = 2.0
     pub speed: f32 = 0.0
     pub amount: f32 = 1.0
+    /// Of the kind `path`: the curve its front runs along, [[x, y], …] in specimen units, the age of the
+    /// specimen it leaves at, its pace aside next to `speed`, how uneven its edge is, and the age of the
+    /// specimen the curve was drawn on.
+    @std.Json(omit_empty) pub points: Vec<Vec<f32>> = []
+    @std.Json(omit_empty) pub at: Option<f32> = .None
+    @std.Json(omit_empty) pub spread: Option<f32> = .None
+    @std.Json(omit_empty) pub ragged: Option<f32> = .None
+    @std.Json(omit_empty) pub pose: Option<f32> = .None
     /// The name of its node in the graph, when its author gave it one.
     @std.Json(omit_empty) pub name: str = ""
 }
@@ -239,6 +247,36 @@ pub fn ease_label(e: motion.Ease) -> str {
     }
 }
 
+priv fn parse_path(x: FieldSpec, i: u64) -> pblood.fields.Path fails { SpecError } {
+    if x.kind != pblood.fields.Kind.Path.label() {
+        if x.points.len() > 0 || x.at is .Some(_) || x.spread is .Some(_) || x.ragged is .Some(_) || x.pose is .Some(_) { fail SpecError { msg: "shot $i: points, at, spread, ragged and pose are settings of a field of kind path, not ${x.kind}" } }
+        return pblood.fields.Path {}
+    }
+    let most = pblood.fields.MAX_POINTS
+    if x.points.len() < 2 || x.points.len() > most { fail SpecError { msg: "shot $i: a path needs 2 to $most points, [[x, y], …] in specimen units" } }
+    let points: Vec<(f32, f32)> = []
+    for p in x.points {
+        if p.len() != 2 || !(p[0].abs() <= 20.0 && p[1].abs() <= 20.0) { fail SpecError { msg: "shot $i: a point of a path is [x, y], in specimen units" } }
+        points.push((p[0], p[1]))
+    }
+    let out = pblood.fields.Path.through(points) ?? fail SpecError { msg: "shot $i: the points of a path are all in the same place" }
+    let none = pblood.fields.Path {}
+    out.at = x.at ?? none.at
+    out.spread = x.spread ?? none.spread
+    out.ragged = x.ragged ?? none.ragged
+    out.pose = x.pose
+    if !(out.at.abs() <= 1000.0) { fail SpecError { msg: "shot $i: a path's at is an age of the specimen, in seconds" } }
+    if !(out.spread >= 0.05 && out.spread <= 1.0) { fail SpecError { msg: "shot $i: a path's spread must be in 0.05..1" } }
+    if !(out.ragged >= 0.0 && out.ragged <= 1.0) { fail SpecError { msg: "shot $i: a path's ragged must be in 0..1" } }
+    if out.pose is .Some(t) { if !(t >= 0.0 && t <= 1000.0) { fail SpecError { msg: "shot $i: a path's pose is an age of the specimen, in seconds" } } }
+    if !(x.speed >= 0.0) { fail SpecError { msg: "shot $i: a path's speed must be 0 or more" } }
+    if !(x.amount >= 0.0 && x.amount <= 1.0) { fail SpecError { msg: "shot $i: a path's amount must be in 0..1" } }
+    out
+}
+
+/// What a film writes of a path, but for its points: those at their default are left out.
+priv fn unless(v: f32, none: f32) -> Option<f32> { if v == none { .None } else { .Some(v) } }
+
 priv fn parse_fields(xs: [FieldSpec], i: u64) -> Vec<pblood.fields.Field> fails { SpecError } {
     if xs.len() > pblood.contract.MAX_FIELDS { fail SpecError { msg: "shot $i: at most ${pblood.contract.MAX_FIELDS} fields" } }
     let fields: Vec<pblood.fields.Field> = []
@@ -247,7 +285,7 @@ priv fn parse_fields(xs: [FieldSpec], i: u64) -> Vec<pblood.fields.Field> fails 
             kind: pblood.fields.Kind.parse(x.kind) ?? fail SpecError { msg: "shot $i: unknown field '${x.kind}'" },
             target: pblood.fields.Target.parse(x.target) ?? fail SpecError { msg: "shot $i: unknown field target '${x.target}'" },
             invert: x.invert, seed: x.seed, x: x.x, y: x.y, radius: x.radius, soft: x.soft,
-            angle: x.angle, freq: x.freq, speed: x.speed, amount: x.amount,
+            angle: x.angle, freq: x.freq, speed: x.speed, amount: x.amount, path: parse_path(x, i)?,
         })
     }
     fields
@@ -255,10 +293,12 @@ priv fn parse_fields(xs: [FieldSpec], i: u64) -> Vec<pblood.fields.Field> fails 
 
 priv fn field_specs(xs: [pblood.fields.Field]) -> Vec<FieldSpec> {
     let fields: Vec<FieldSpec> = []
+    let none = pblood.fields.Path {}
     for x in xs {
         fields.push(FieldSpec {
             kind: x.kind.label(), target: x.target.label(), invert: x.invert, seed: x.seed, x: x.x, y: x.y,
             radius: x.radius, soft: x.soft, angle: x.angle, freq: x.freq, speed: x.speed, amount: x.amount,
+            points: x.path.given().map({ p => { let (a, b) = p; [a, b] } }), at: unless(x.path.at, none.at), spread: unless(x.path.spread, none.spread), ragged: unless(x.path.ragged, none.ragged), pose: x.path.pose,
         })
     }
     fields

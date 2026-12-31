@@ -45,7 +45,7 @@ priv fn written(s: State) -> Vec<str> {
 }
 
 /// `title` with one setting written, or left out when `json` is none.
-priv fn with_setting(title: str, key: str, json: Option<str>) -> str {
+fn with_setting(title: str, key: str, json: Option<str>) -> str {
     let v: Option<std.json.Value> = try std.json.Value.parse(title)
     let .Some(t) = v else { return title.clone() }
     let keys: Vec<str> = []

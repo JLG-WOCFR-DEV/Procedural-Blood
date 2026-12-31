@@ -229,6 +229,13 @@ _Static_assert(offsetof(SegInst, was_ay) == 36, "SegInst.was_ay: offset");
 _Static_assert(offsetof(SegInst, was_bx) == 40, "SegInst.was_bx: offset");
 _Static_assert(offsetof(SegInst, was_by) == 44, "SegInst.was_by: offset");
 
+typedef struct Curve {
+    float xy[96];
+} Curve;
+_Static_assert(sizeof(Curve) == 384, "Curve: size");
+_Static_assert(_Alignof(Curve) == 4, "Curve: align");
+_Static_assert(offsetof(Curve, xy) == 0, "Curve.xy: offset");
+
 typedef struct FieldInst {
     uint32_t kind;
     uint32_t target;
@@ -242,8 +249,14 @@ typedef struct FieldInst {
     float freq;
     float speed;
     float amount;
+    float at;
+    float spread;
+    float ragged;
+    float pose;
+    float length;
+    Curve line;
 } FieldInst;
-_Static_assert(sizeof(FieldInst) == 48, "FieldInst: size");
+_Static_assert(sizeof(FieldInst) == 452, "FieldInst: size");
 _Static_assert(_Alignof(FieldInst) == 4, "FieldInst: align");
 _Static_assert(offsetof(FieldInst, kind) == 0, "FieldInst.kind: offset");
 _Static_assert(offsetof(FieldInst, target) == 4, "FieldInst.target: offset");
@@ -257,6 +270,12 @@ _Static_assert(offsetof(FieldInst, angle) == 32, "FieldInst.angle: offset");
 _Static_assert(offsetof(FieldInst, freq) == 36, "FieldInst.freq: offset");
 _Static_assert(offsetof(FieldInst, speed) == 40, "FieldInst.speed: offset");
 _Static_assert(offsetof(FieldInst, amount) == 44, "FieldInst.amount: offset");
+_Static_assert(offsetof(FieldInst, at) == 48, "FieldInst.at: offset");
+_Static_assert(offsetof(FieldInst, spread) == 52, "FieldInst.spread: offset");
+_Static_assert(offsetof(FieldInst, ragged) == 56, "FieldInst.ragged: offset");
+_Static_assert(offsetof(FieldInst, pose) == 60, "FieldInst.pose: offset");
+_Static_assert(offsetof(FieldInst, length) == 64, "FieldInst.length: offset");
+_Static_assert(offsetof(FieldInst, line) == 68, "FieldInst.line: offset");
 
 typedef struct OverlayInst {
     float x;

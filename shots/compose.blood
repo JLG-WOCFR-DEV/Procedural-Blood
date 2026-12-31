@@ -94,18 +94,75 @@ pub fn blank_frame() -> pblood.contract.FrameU {
     }
 }
 
+/// The age the specimen of `u` is taken at to be reached by a front.
+priv fn posed(u: pblood.contract.FrameU, f: pblood.fields.Field) -> f64 { if f.path.pose is .Some(t) { t.to_f64() } else { u.t.to_f64() } }
+
+/// How much of each cell the fronts of `fields` have let grow.
+priv fn grown_cells(u: pblood.contract.FrameU, fields: [pblood.fields.Field], n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(n, 1.0)
+    for f in fields {
+        if f.kind != .Path || f.target == .Opacity { continue }
+        // the same cells in the same order, whatever their age
+        let then = pblood.gen.cells.at(u.seed, posed(u, f), pblood.gen.cells.Params {})
+        for i in 0..n { out[i] *= f.grown(then[i].x, then[i].y, u.t) }
+    }
+    out
+}
+
+/// Below this, a stem is too thin to be drawn.
+const THREAD: f32 = 0.02
+
+/// The segments of a fern as far as the fronts of `fields` have let it grow: each one tapers off to where
+/// the front stands.
+priv fn grown_stems(u: pblood.contract.FrameU, fields: [pblood.fields.Field], all: [pblood.contract.SegInst]) -> Vec<pblood.contract.SegInst> {
+    let a: Vec<f32> = Vec.filled(all.len(), 1.0)
+    let b: Vec<f32> = Vec.filled(all.len(), 1.0)
+    for f in fields {
+        if f.kind != .Path || f.target == .Opacity { continue }
+        let then = if f.path.pose is .Some(t) { pblood.gen.fern.at(u.seed, t.to_f64(), u.scale, u.wobble, u.flow) } else { all.to_vec() }
+        let end: f32 = 1.0
+        for i in 0..all.len() {
+            // most segments start where the one before ends
+            let start = if i > 0 && then[i].ax == then[i - 1].bx && then[i].ay == then[i - 1].by { end } else { f.grown(then[i].ax, then[i].ay, u.t) }
+            end = f.grown(then[i].bx, then[i].by, u.t)
+            a[i] *= start
+            b[i] *= end
+        }
+    }
+    let out: Vec<pblood.contract.SegInst> = Vec.with_capacity(all.len())
+    for i in 0..all.len() {
+        let s = all[i]
+        if a[i] < THREAD && b[i] < THREAD { continue }
+        // cut where it gets too thin, from either end
+        let (from, to) = (if a[i] < THREAD { (THREAD - a[i]) / (b[i] - a[i]) } else { 0.0f32 }, if b[i] < THREAD { (a[i] - THREAD) / (a[i] - b[i]) } else { 1.0f32 })
+        out.push(pblood.contract.SegInst {
+            ax: mix(s.ax, s.bx, from), ay: mix(s.ay, s.by, from), bx: mix(s.ax, s.bx, to), by: mix(s.ay, s.by, to),
+            was_ax: mix(s.was_ax, s.was_bx, from), was_ay: mix(s.was_ay, s.was_by, from), was_bx: mix(s.was_ax, s.was_bx, to), was_by: mix(s.was_ay, s.was_by, to),
+            r0: mix(s.r0, s.r1, from) * mix(a[i], b[i], from), r1: mix(s.r0, s.r1, to) * mix(a[i], b[i], to), ..s
+        })
+    }
+    out
+}
+
 /// What Blood builds for the generator `u` describes: hero cells, fern and vein segments.
 priv fn instances(mut u: pblood.contract.FrameU, fields: [pblood.fields.Field], skeletons: [Vec<pblood.contract.SegInst>], slot: u64, mut cells: Vec<pblood.contract.CellInst>, mut segs: Vec<pblood.contract.SegInst>) {
     u.cell_first = cells.len().to_u32()
     u.seg_first = segs.len().to_u32()
     match pblood.contract.Generator.from_id(u.gen_kind) {
         .Cells => {
-            for c in pblood.gen.cells.at(u.seed, u.t.to_f64(), pblood.gen.cells.Params {}) {
-                let g = pblood.fields.scale_at(fields, c.x, c.y, u.t)
+            let all = pblood.gen.cells.at(u.seed, u.t.to_f64(), pblood.gen.cells.Params {})
+            let grown = grown_cells(u, fields, all.len())
+            for i in 0..all.len() {
+                let c = all[i]
+                let g = pblood.fields.scale_at(fields, c.x, c.y, u.t) * grown[i]
                 if g > 0.02 { cells.push(pblood.contract.CellInst { radius: c.radius * g, ..c }) }
             }
         },
-        .Fern => { for s in pblood.gen.fern.moving(u.seed, u.t.to_f64(), u.dt.to_f64(), u.scale, u.wobble, u.flow) { segs.push(s) } },
+        .Fern => {
+            let all = pblood.gen.fern.moving(u.seed, u.t.to_f64(), u.dt.to_f64(), u.scale, u.wobble, u.flow)
+            if fields.any({ f => f.kind == .Path && f.target != .Opacity }) { for s in grown_stems(u, fields, all) { segs.push(s) } }
+            else { for s in all { segs.push(s) } }
+        },
         .Venation => {
             if slot < skeletons.len() && skeletons[slot].len() > 0 { for s in skeletons[slot] { segs.push(s) } }
             else { for s in pblood.gen.venation.build_skeleton(u.seed, u.density, u.scale) { segs.push(s) } }

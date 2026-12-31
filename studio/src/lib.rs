@@ -3,6 +3,7 @@
 //! it through the five functions below (`native/pb_face.m`).
 
 mod board;
+mod front;
 mod home;
 mod icons;
 mod link;

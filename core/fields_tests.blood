@@ -23,6 +23,6 @@ test "a radial reveal springs the centre in before the rim" {
 
 test "no field leaves instances untouched and labels round-trip" {
     assert scale_at([], 0.2, 0.2, 1.0) == 1.0
-    for k in [Kind.Radial, .Linear, .Wave, .Noise] { assert Kind.parse(k.label()) == .Some(k) }
+    for k in Kind.all() { assert Kind.parse(k.label()) == .Some(k) }
     for t in [Target.Size, .Opacity, .Reveal] { assert Target.parse(t.label()) == .Some(t) }
 }
