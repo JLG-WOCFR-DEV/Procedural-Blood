@@ -38,6 +38,9 @@ cat > "$new/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
 <key>NSHighResolutionCapable</key><true/>
+$(for of in RemovableVolumes NetworkVolumes DesktopFolder DocumentsFolder DownloadsFolder; do
+    echo "<key>NS${of}UsageDescription</key><string>Your films are kept there: the studio reads them, saves them and exports them.</string>"
+done)
 </dict></plist>
 PLIST
 set="build/icon.iconset"
@@ -50,7 +53,9 @@ done
 iconutil -c icns "$set" -o "$new/Contents/Resources/icon.icns"
 rm -r "$set"
 codesign --force --sign - "$new/Contents/MacOS/libpblood_studio.dylib"
-codesign --force --sign - "$new"
+# Without a certificate, macOS knows an application by the hash of its program, and asks again after
+# each build whether it may read the disk. Known by its name, it keeps the leave it was given.
+codesign --force --sign - --requirements '=designated => identifier "dev.pblood.studio"' "$new"
 rm -rf "$app"
 mv "$new" "$app"
 echo "$app"

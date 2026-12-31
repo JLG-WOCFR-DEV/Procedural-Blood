@@ -421,6 +421,9 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
 
 - **Where the films are**: in `films/` of the project the application was built in. Moved elsewhere, it keeps them in `Movies/Procedural Blood`, which
   it starts with a copy of these.
+- **Leave to read the disk**: when the films are on an external disk, or in Documents, Desktop or Downloads, macOS asks once whether the application
+  may read them. Until it is answered, the window says what it waits for. The answer holds after a new build: `build.sh` signs the application so
+  that macOS knows it by its identifier. That signature is made on this Mac, without a certificate: it says nothing of who built it.
 - **Shots**: `Add a shot`, the arrows and the bin next to it add, move and remove the shot under the playhead. `Titles` adds, writes and places its titles.
 - **Export** (Cmd+E): H.264, HEVC or ProRes 4444, in HD or 4K, of the film on screen or of what loops. It goes on while you work, with the time
   left in the status bar. The file only gets its name in `out/` once it is whole: stopping an export leaves the last good one alone.

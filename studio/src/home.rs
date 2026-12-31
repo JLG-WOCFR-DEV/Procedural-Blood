@@ -40,7 +40,7 @@ pub fn home(s: &Ui, k: &Kit, cx: &mut Cx<Ui>, layer: &mut Vec<El>) -> El {
     if !h.note.is_empty() {
         body = body.child(text(h.note.as_str()).font(k.ty.ui).color(k.c.danger.fg).wrap());
     }
-    if h.films.is_empty() {
+    if h.films.is_empty() && h.note.is_empty() {
         body = body.child(text("No film in films/ yet. Start one with New film.").font(k.ty.ui).color(k.c.text_muted));
     }
     let cards = h.films.iter().fold(row().w_full().flex_wrap().gap(20.0), |r, f| r.child(card(s, k, f)));

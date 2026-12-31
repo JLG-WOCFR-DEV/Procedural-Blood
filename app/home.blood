@@ -19,6 +19,17 @@ priv fn stem_of(path: str) -> str {
 
 priv fn thumb_of(path: str) -> str { "$THUMBS_DIR/${stem_of(path)}.png" }
 
+/// Why the films cannot be listed, empty when they can or when there are none yet.
+fn barred() -> str needs { std.sys.Fs } {
+    let _ = std.sys.Fs.list(FILMS_DIR) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return "",
+        // the system's own refusal is `NotPermitted`, that of the folder's rights `Denied`
+        std.sys.IoError { kind: .NotPermitted, .. } => return "macOS does not let Procedural Blood read $FILMS_DIR/. Allow it in System Settings > Privacy & Security > Files and Folders, then open it again.",
+        std.sys.IoError { kind, .. } => return "cannot read $FILMS_DIR/ ($kind)",
+    }
+    ""
+}
+
 /// The films there are, last changed first. One that cannot be read says why.
 fn films_there() -> Vec<CardShown> needs { std.sys.Fs } {
     let out: Vec<CardShown> = []
@@ -115,7 +126,7 @@ fn home(note: str, mut movies: Movies) -> Leave needs { pblood.engine.Face, pblo
     while done is .None {
         let next: Option<str> = .None
         for f in films { if f.picture.is_empty() && f.broken.is_empty() && !given_up.contains(f.path) { next = .Some(f.path.clone()); break } }
-        let json = std.json.encode(HomeShown { films: films.clone(), gens: generator_words(), note: say.clone(), busy: next is .Some(_) })
+        let json = std.json.encode(HomeShown { films: films.clone(), gens: generator_words(), note: if films.is_empty() && say.is_empty() { barred() } else { say.clone() }, busy: next is .Some(_) })
         if json != last { pblood.engine.Face.show(std.bytes.of_str(json)); last = json }
         watch_movies(mut movies, std.perf.now_ns())
         for line in hear(if next is .Some(_) { 1_000_000 } else { 500_000_000 }) {

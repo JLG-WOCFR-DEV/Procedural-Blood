@@ -35,6 +35,11 @@ pub unsafe extern "C" fn pbs_run(title: *const u8, n: usize) -> u64 {
     // the studio must hear that nobody is there any more, however the window ended
     let ran = std::panic::catch_unwind(|| ui::run(title));
     Link::get().tell(link::did("quit").n(1));
+    // closed before the first word of a studio that the system keeps from reading its disk: it has
+    // nothing to put away, and the program would wait for it for ever
+    if !Link::get().has_spoken() && !Link::get().wait_gone(Duration::from_secs(1)) {
+        std::process::exit(0);
+    }
     match ran {
         Ok(Ok(())) => 1,
         Ok(Err(why)) => {

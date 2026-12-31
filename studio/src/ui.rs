@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rune::{App, AppSpec, CloseResponse, Color, ColorScheme, Image, ImageCache, Key, KeyEvent, QuitResponse, TextEdit, Titlebar, Tx, Waker};
 use rune_kit::{Kit, NodeGraphState, PaletteSeed};
@@ -23,6 +23,9 @@ pub const GRAPH: usize = 3;
 pub const TITLES: usize = 4;
 
 pub const BAR: f32 = 48.0;
+
+/// How long the studio may stay silent at first before the window says what can hold it back.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -61,6 +64,7 @@ pub struct Ui {
     pub link: &'static Link,
     pub k: Rc<Kit>,
     pub place: Place,
+    since: Instant,
     pub opening: Option<String>,
     pub words: Rc<Words>,
     pub now: Now,
@@ -91,6 +95,8 @@ pub struct Ui {
     pub thumbs: HashMap<String, (i64, Image)>,
     /// How many of them were there to be drawn.
     ready: usize,
+    /// Whether the window says that it is held back.
+    slow: bool,
 }
 
 /// The studio's own colours, over the kit's.
@@ -163,6 +169,7 @@ impl Ui {
             link,
             k: Rc::new(kit()),
             place: Place::Waiting,
+            since: Instant::now(),
             opening: None,
             words: Rc::default(),
             now: Now::default(),
@@ -186,6 +193,7 @@ impl Ui {
             images: None,
             thumbs: HashMap::new(),
             ready: 0,
+            slow: false,
         }
     }
 
@@ -246,6 +254,12 @@ impl Ui {
             Leaving::Films => self.tell(did("open").text("").n(n)),
             Leaving::Quit => self.tell(did("quit").n(n)),
         }
+    }
+
+    /// The studio has not said a word for a while: most often the system makes it wait for the user's
+    /// leave to read the disk its films are on.
+    pub fn held_back(&self) -> bool {
+        self.place == Place::Waiting && self.since.elapsed() >= PATIENCE
     }
 
     pub fn edited(&self) -> bool {
@@ -367,13 +381,20 @@ impl Ui {
 fn setup(s: &mut Ui, waker: Waker) {
     s.images = Some(ImageCache::new(waker.clone()));
     s.link.set_waker(waker);
+    let link = s.link;
+    std::thread::spawn(move || {
+        std::thread::sleep(PATIENCE);
+        link.wake();
+    });
 }
 
 fn poll(s: &mut Ui, _: f64, tx: &mut Tx) -> bool {
     // they are read apart: one that has come since is drawn now
     let ready = s.thumbs.values().filter(|(_, i)| i.is_ready()).count();
     let came = std::mem::replace(&mut s.ready, ready) != ready;
-    s.take(tx) || came
+    let held_back = s.held_back();
+    let slow = std::mem::replace(&mut s.slow, held_back) != held_back;
+    s.take(tx) || came || slow
 }
 
 fn on_key(s: &mut Ui, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -473,7 +494,8 @@ fn on_key(s: &mut Ui, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The studio decides when the window may close: it still has to put its things away.
 fn may_quit(s: &mut Ui) -> bool {
-    if s.link.is_gone() {
+    // before its first word the studio has nothing to put away, and may not be able to hear
+    if s.link.is_gone() || !s.link.has_spoken() {
         return true;
     }
     s.leave(Leaving::Quit);
@@ -506,7 +528,7 @@ pub fn run(title: String) -> Result<(), String> {
         .on_quit(|s, _| {
             // the system may end the process as soon as this returns
             s.tell(did("quit").n(1));
-            s.link.wait_gone(Duration::from_secs(4));
+            s.link.wait_gone(if s.link.has_spoken() { Duration::from_secs(4) } else { Duration::from_millis(200) });
         })
         .on_open_files(on_open_files)
         .try_run()

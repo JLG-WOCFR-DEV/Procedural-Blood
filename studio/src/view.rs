@@ -15,7 +15,7 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     let k = &*s.k;
     let mut layer = Vec::new();
     let (key, body) = match s.place {
-        Place::Waiting => ("waiting", col().w_full().h_full().child(bar(s, k, cx, el(), el())).child(waiting(k, "Opening the studio…"))),
+        Place::Waiting => ("waiting", col().w_full().h_full().child(bar(s, k, cx, el(), el())).child(if s.held_back() { held_back(k) } else { waiting(k, "Opening the studio…") })),
         Place::Home => ("home", home::home(s, k, cx, &mut layer)),
         Place::Studio => ("studio", studio(s, k, cx, &mut layer)),
     };
@@ -30,6 +30,18 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
 
 pub fn waiting(k: &Kit, what: &str) -> El {
     col().grow(1.0).w_full().center().child(text(what).font(k.ty.ui).color(k.c.text_muted))
+}
+
+/// Nothing came from the studio yet, for longer than it takes.
+fn held_back(k: &Kit) -> El {
+    let line = |t: &'static str| text(t).font(k.ty.ui).color(k.c.text_muted);
+    let words = col()
+        .items_center()
+        .gap(8.0)
+        .child(text("Waiting for access to your films").font(k.ty.ui_medium).color(k.c.text_base))
+        .child(line("If macOS asks whether Procedural Blood may read your files, choose Allow. The message may be behind another window."))
+        .child(line("Already refused? Allow it in System Settings > Privacy & Security > Files and Folders, then open it again."));
+    col().key("held back").grow(1.0).w_full().center().child(words)
 }
 
 /// The top of the window, which also moves it.

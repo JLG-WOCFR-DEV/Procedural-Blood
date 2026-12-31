@@ -2,6 +2,7 @@
 //! things to draw the other.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -17,6 +18,8 @@ pub struct Link {
     mail: Mutex<Mail>,
     waker: Mutex<Option<Waker>>,
     surface: OnceLock<NativeSurface>,
+    /// The studio has said something at least once.
+    spoke: AtomicBool,
     gone: Mutex<bool>,
     gone_bell: Condvar,
 }
@@ -66,6 +69,7 @@ impl Link {
 
     pub fn show(&self, json: &[u8]) -> Result<(), serde_json::Error> {
         let part: Part = serde_json::from_slice(json)?;
+        self.spoke.store(true, Ordering::Release);
         hold(&self.mail).put(part);
         self.wake();
         Ok(())
@@ -90,14 +94,19 @@ impl Link {
         self.wake();
     }
 
+    pub fn has_spoken(&self) -> bool {
+        self.spoke.load(Ordering::Acquire)
+    }
+
     pub fn is_gone(&self) -> bool {
         *hold(&self.gone)
     }
 
-    /// Waits for the studio to have put its things away.
-    pub fn wait_gone(&self, most: Duration) {
+    /// Waits for the studio to have put its things away. Whether it has.
+    pub fn wait_gone(&self, most: Duration) -> bool {
         let g = hold(&self.gone);
-        drop(self.gone_bell.wait_timeout_while(g, most, |gone| !*gone));
+        let (g, _) = self.gone_bell.wait_timeout_while(g, most, |gone| !*gone).unwrap_or_else(PoisonError::into_inner);
+        *g
     }
 }
 
