@@ -1,0 +1,220 @@
+/// A film gathered with its sources, in a folder that can be moved: its JSON, its LUTs, its sound, and
+/// what they were when they were put there.
+///
+///   film.json      the film, which names its sources by their place in the folder
+///   sources/       the LUTs and the sound
+///   sources.json   the digest of each file, where it came from, and the engine that drew the film
+///
+/// Elsewhere, the files a film names are looked for from where the program runs. Beside a
+/// `sources.json` they are looked for in its folder only, and must be what they were: this is checked
+/// before anything is drawn, and what is missing is named.
+namespace pblood.pack
+
+pub const MANIFEST: str = "sources.json"
+pub const FILM: str = "film.json"
+const FOLDER: str = "sources"
+
+@derive(Show)
+pub struct Bad { pub msg: str }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct Source {
+    /// Its place in the folder.
+    pub path: str
+    /// What the film called it. Only the name of a file given by its whole path: the folders of its
+    /// author do not travel.
+    pub was: str
+    pub bytes: u64
+    pub blake3: str
+}
+
+/// The program, and the system it draws on.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct Maker { pub version: str, pub build: str, pub system: str = "" }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct Manifest {
+    pub format: u64 = 1
+    pub engine: Maker
+    /// Digest of the film.
+    pub film: str
+    pub sources: Vec<Source> = []
+}
+
+/// A film ready to be prepared: its sources can be read from here.
+pub struct Opened {
+    pub film: pblood.shots.Film
+    pub text: str
+    /// The folder it was gathered in, "" for a film that was not.
+    pub root: str = ""
+    pub manifest: Option<Manifest> = .None
+}
+
+fn digest(b: [u8]) -> str { std.text.to_hex(std.hash.blake3(b).to_vec()) }
+
+/// The files a film names, each one once.
+pub fn named(f: pblood.shots.Film) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in f.luts() { if !p.is_empty() && !out.contains(p) { out.push(p.clone()) } }
+    if !(f.audio is "" | "synth") && !out.contains(f.audio) { out.push(f.audio.clone()) }
+    out
+}
+
+/// `path` as seen from `root`.
+pub fn seen_from(root: str, path: str) -> str { if root.is_empty() || std.path.is_abs(path) { path.clone() } else { std.path.join(root, path) } }
+
+/// `f` with its files where they are from here.
+pub fn placed(move f: pblood.shots.Film, root: str) -> pblood.shots.Film {
+    if root.is_empty() { return f }
+    if !f.lut.is_empty() { f.lut = seen_from(root, f.lut) }
+    if !(f.audio is "" | "synth") { f.audio = seen_from(root, f.audio) }
+    for i in 0..f.shots.len() { if !f.shots[i].lut.is_empty() { f.shots[i].lut = seen_from(root, f.shots[i].lut) } }
+    f
+}
+
+/// The JSON of a film with the files `from` renamed `to`. The rest stays as its author wrote it.
+priv fn renamed(text: str, from: [str], to: [str]) -> str fails { pblood.agent.Refused } {
+    if from.len() == 0 { return text.clone() }
+    let shots: Vec<str> = []
+    for s in pblood.json.items(parsed(text)?, "shots") { shots.push(moved(s, ["lut"], from, to)?) }
+    let film = moved(text, ["lut", "audio"], from, to)?
+    let out = pblood.agent.merge(film, pblood.json.object(["shots"], [pblood.json.list(shots)]))?
+    std.json.format_pretty(out) ?? out
+}
+
+priv fn parsed(text: str) -> std.json.Value fails { pblood.agent.Refused } {
+    std.json.Value.parse(text) catch { e => fail pblood.agent.Refused { msg: "not JSON: $e" } }
+}
+
+/// `owner` with the files its `keys` name renamed.
+priv fn moved(owner: str, keys: [str], from: [str], to: [str]) -> str fails { pblood.agent.Refused } {
+    let v = parsed(owner)?
+    let out = owner.clone()
+    for k in keys {
+        let was = pblood.json.text(v, k) ?? continue
+        for i in 0..from.len() {
+            if from[i] == was { out = pblood.agent.merge(out, pblood.json.object([k.clone()], [std.json.encode(to[i])]))? }
+        }
+    }
+    out
+}
+
+/// The JSON of a film gathered in `root` for a file kept elsewhere: its sources are named from here.
+pub fn detached(text: str, root: str) -> str fails { pblood.agent.Refused, pblood.shots.SpecError } {
+    if root.is_empty() { return text.clone() }
+    let from = named(pblood.shots.decode_film(text)?)
+    let to: Vec<str> = []
+    for p in from { to.push(seen_from(root, p)) }
+    renamed(text, from, to)?
+}
+
+/// The folder of a gathered film, "" for another film.
+priv fn root_of(path: str) -> str needs { std.sys.Fs } {
+    let dir = std.path.parent(path) ?? "."
+    let at = if dir.is_empty() { "." } else { dir }
+    if std.sys.Fs.exists(std.path.join(at, MANIFEST)) ?? false { at } else { "" }
+}
+
+/// The film `path` stands for: itself, or the one in that folder.
+pub fn film_at(path: str) -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists(std.path.join(path, MANIFEST)) ?? false { std.path.join(path, FILM) } else { path.clone() }
+}
+
+priv fn manifest_in(root: str) -> Manifest needs { std.sys.Fs } fails { Bad } {
+    let at = std.path.join(root, MANIFEST)
+    let text = std.sys.Fs.read_text(at) catch { e => fail Bad { msg: "cannot read $at" } }
+    let m = std.json.decode<Manifest>(text) catch { e => fail Bad { msg: "$at is not what pack writes: $e" } }
+    if m.format != 1 { fail Bad { msg: "$at is of format ${m.format}, which this version does not know" } }
+    for s in m.sources {
+        // it only speaks of its own folder
+        if !s.path.starts_with("$FOLDER/") || s.path.split("/").any({ p => p is "" | "." | ".." }) { fail Bad { msg: "$at names a file out of its folder: ${s.path}" } }
+    }
+    m
+}
+
+/// What is wrong with the sources of a gathered film, one line each.
+pub fn faults(f: pblood.shots.Film, root: str, m: Manifest) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for s in m.sources {
+        let origin = if s.was == s.path { "" } else { " (it was ${s.was})" }
+        match try std.sys.Fs.read(std.path.join(root, s.path)) {
+            .Err(std.sys.IoError { kind: .NotFound, .. }) => { out.push("${s.path} is missing$origin") },
+            .Err(std.sys.IoError { kind, .. }) => { out.push("${s.path} cannot be read ($kind)$origin") },
+            .Ok(b) => { if digest(b) != s.blake3 { out.push("${s.path} is no longer the file that was gathered$origin") } },
+        }
+    }
+    for p in named(f) { if !m.sources.any({ s => s.path == p }) { out.push("$p is not one of the sources of this folder: gather the film again") } }
+    out
+}
+
+/// Reads a film, and checks the sources that travel with it. Those of a film that was not gathered are
+/// only named: reading them is for whoever prepares it.
+pub fn open(path: str) -> Opened needs { std.sys.Fs } fails { Bad, pblood.shots.SpecError, std.sys.IoError, std.Malformed } {
+    let at = film_at(path)
+    let text = std.sys.Fs.read_text(at)?
+    let film = pblood.shots.decode_film(text)?
+    let root = root_of(at)
+    if root.is_empty() { return Opened { film, text } }
+    let m = manifest_in(root)?
+    let bad = faults(film, root, m)
+    if bad.len() > 0 { fail Bad { msg: "$root cannot be drawn:\n  ${std.text.join(bad, "\n  ")}" } }
+    Opened { film: placed(film, root), text, root, manifest: .Some(m) }
+}
+
+/// What may make the pictures of a gathered film differ from those its author saw, one line each.
+pub fn Opened.notes(o: Opened, me: Maker) -> Vec<str> {
+    let out: Vec<str> = []
+    let m = o.manifest ?? return out
+    if digest(std.bytes.of_str(o.text)) != m.film { out.push("$FILM was edited since it was gathered") }
+    if m.engine.build != me.build { out.push("gathered with pblood ${m.engine.version}, build ${m.engine.build}; this is ${me.version}, build ${me.build}: the pictures may differ") }
+    if !m.engine.system.is_empty() && !me.system.is_empty() && m.engine.system != me.system { out.push("gathered on ${m.engine.system}; this is ${me.system}: the pictures may differ") }
+    out
+}
+
+/// A place in the folder for a file called `name`, which no other has.
+priv fn place(name: str, taken: [Source]) -> str {
+    let file = std.path.file_name(name) ?? "source"
+    let dot: Option<u64> = try file.rfind(".")
+    let (stem, ext) = if dot is .Some(i) { if i > 0 { (file[0..i].clone(), file[i..file.len()].clone()) } else { (file.clone(), "") } } else { (file.clone(), "") }
+    let out = "$FOLDER/$file"
+    let k: u64 = 2
+    // names that only differ by their case are one file for macOS
+    while taken.any({ s => s.path.lower() == out.lower() }) { out = "$FOLDER/${stem}_$k$ext"; k += 1 }
+    out
+}
+
+/// Gathers a film in the new folder `dir`. `text` is its JSON, whose files are seen from `root`.
+/// Everything is read before anything is written, and the manifest comes last: a folder without one is
+/// not whole.
+pub fn gather(text: str, root: str, dir: str, me: Maker) -> Manifest needs { std.sys.Fs } fails { Bad, pblood.agent.Refused, pblood.shots.SpecError, std.sys.IoError } {
+    let film = pblood.shots.decode_film(text)?
+    if std.sys.Fs.exists(dir)? { fail Bad { msg: "$dir already exists: choose another name" } }
+    let from = named(film)
+    let to: Vec<str> = []
+    let sources: Vec<Source> = []
+    let files: Vec<Vec<u8>> = []
+    let bad: Vec<str> = []
+    for p in from {
+        let b = std.sys.Fs.read(seen_from(root, p)) catch {
+            std.sys.IoError { kind, .. } => { bad.push(if kind is .NotFound { "$p is missing" } else { "$p cannot be read ($kind)" }); continue },
+        }
+        let at = place(p, sources)
+        sources.push(Source { path: at.clone(), was: if std.path.is_abs(p) { std.path.file_name(p) ?? p.clone() } else { p.clone() }, bytes: b.len(), blake3: digest(b) })
+        to.push(at)
+        files.push(b)
+    }
+    if bad.len() > 0 { fail Bad { msg: "the film cannot be gathered:\n  ${std.text.join(bad, "\n  ")}" } }
+    let new = renamed(text, from, to)?
+    std.sys.Fs.make_dir_all(std.path.join(dir, FOLDER))?
+    for i in 0..files.len() { std.sys.Fs.write_atomic(std.path.join(dir, sources[i].path), files[i])? }
+    std.sys.Fs.write_atomic(std.path.join(dir, FILM), std.bytes.of_str(new))?
+    let m = Manifest { engine: me.clone(), film: digest(std.bytes.of_str(new)), sources }
+    let raw = std.json.encode(m)
+    std.sys.Fs.write_atomic(std.path.join(dir, MANIFEST), std.bytes.of_str(std.json.format_pretty(raw) ?? raw))?
+    m
+}
+
+/// This very program.
+pub fn me(version: str, system: str) -> Maker needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    Maker { version: version.clone(), build: digest(std.sys.Fs.read(std.sys.Process.self_path()?)?)[0..16].clone(), system: system.clone() }
+}

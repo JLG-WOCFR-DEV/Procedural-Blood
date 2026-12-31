@@ -278,8 +278,14 @@ priv fn read_film(path: str) -> str needs { std.sys.Fs } fails { Refused } {
 }
 
 priv fn load(path: str) -> pblood.shots.Film needs { std.sys.Fs } fails { Refused } {
-    let text = read_film(path)?
-    pblood.shots.decode_film(text) catch { pblood.shots.SpecError { msg } => fail Refused { msg: "$path: $msg" } }
+    let _ = read_film(path)?
+    let o = pblood.pack.open(path) catch {
+        pblood.pack.Bad { msg } => fail Refused { msg },
+        pblood.shots.SpecError { msg } => fail Refused { msg: "$path: $msg" },
+        std.sys.IoError { kind, path: at } => fail Refused { msg: "cannot read $at ($kind)" },
+        std.Malformed { .. } => fail Refused { msg: "$path is not UTF-8" },
+    }
+    o.film
 }
 
 /// Saves a film and answers with its timeline and the JSON of the shot that changed.
@@ -348,7 +354,7 @@ priv fn create(a: CreateArgs) -> mcp.Tool.Result needs { std.sys.Fs } fails { Re
 
 priv fn new_file(path: str, text: str) needs { std.sys.Fs } fails { Refused } {
     let dir = std.path.parent(path) catch { std.NotFound { .. } => "." }
-    if dir != "." { std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => fail Refused { msg: "cannot create $dir ($kind)" } } }
+    if !(dir is "" | ".") { std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => fail Refused { msg: "cannot create $dir ($kind)" } } }
     write_film(path, text)?
 }
 

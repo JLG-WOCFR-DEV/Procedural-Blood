@@ -66,10 +66,11 @@ priv fn reload_film(e: pblood.engine.Engine, film_path: str, mut film: pblood.sh
     let res = try open_film(e, film_path, s.lut)
     match move res {
         .Err(OpenError { msg }) => { s.status = "film err: $msg" },
-        .Ok((nf, np, text)) => {
+        .Ok((nf, np, text, root)) => {
             film = nf
             ready = np
             s.film = film.clone()
+            s.root = root
             s.doc.put(text, .None, 0, now)
             s.doc.saved = text.clone()
             s.conflict = false
@@ -259,15 +260,17 @@ fn save_first(path: str, known: FileStamp, mut s: State) -> FileStamp needs { st
 
 struct OpenError { msg: str }
 
-/// Reads and prepares a film and returns it with its text, folding every failure into one message for the status line.
-priv fn open_film(e: pblood.engine.Engine, film_path: str, lut_path: str) -> (pblood.shots.Film, pblood.assets.Prepared, str) needs { pblood.engine.Native, std.sys.Fs } fails { OpenError } {
-    let text = if film_path.is_empty() { pblood.shots.encode_film(pblood.shots.specimen_01()) } else {
-        std.sys.Fs.read_text(film_path) catch {
+/// Reads and prepares a film and returns it with its text and the folder it was gathered in, folding every failure into one message for the status line.
+priv fn open_film(e: pblood.engine.Engine, film_path: str, lut_path: str) -> (pblood.shots.Film, pblood.assets.Prepared, str, str) needs { pblood.engine.Native, std.sys.Fs } fails { OpenError } {
+    let o = if film_path.is_empty() { pblood.pack.Opened { film: pblood.shots.specimen_01(), text: pblood.shots.encode_film(pblood.shots.specimen_01()) } } else {
+        pblood.pack.open(film_path) catch {
+            pblood.pack.Bad { msg } => fail OpenError { msg: msg.replace("\n  ", " ") },
+            pblood.shots.SpecError { msg } => fail OpenError { msg },
             std.sys.IoError { kind, path } => fail OpenError { msg: "io $kind $path" },
             std.Malformed { .. } => fail OpenError { msg: "invalid utf-8" },
         }
     }
-    let film = pblood.shots.decode_film(text) catch { pblood.shots.SpecError { msg } => fail OpenError { msg } }
+    let film = o.film.clone()
     if !lut_path.is_empty() { film.use_lut(lut_path) }
     let ready = pblood.assets.prepare(e, film) catch {
         pblood.engine.EngineError { msg } => fail OpenError { msg },
@@ -277,7 +280,7 @@ priv fn open_film(e: pblood.engine.Engine, film_path: str, lut_path: str) -> (pb
         std.sys.IoError { kind, path } => fail OpenError { msg: "io $kind $path" },
         std.Malformed { .. } => fail OpenError { msg: "lut invalid utf-8" },
     }
-    (film, ready, text)
+    (film, ready, o.text.clone(), o.root.clone())
 }
 
 /// The film of `e` made ready on a new engine of another size or precision.
@@ -336,17 +339,20 @@ enum Leave { Quit, Go { path: str }, Failed { msg: str } }
 
 /// Shows one film until it is left. With `face`, the window is told what to draw and says what was
 /// done; without it, only the steps of the replay are.
-priv fn session(o: ViewOptions, steps: [Step], face: bool, mut movies: Movies) -> Leave needs { pblood.engine.Face, pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn session(asked: ViewOptions, steps: [Step], face: bool, mut movies: Movies) -> Leave needs { pblood.engine.Face, pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let o = asked.clone()
+    if !o.film.is_empty() { o.film = pblood.pack.film_at(o.film) }
     let e = pblood.assets.open_engine(o.width, o.height, o.strict) catch {
         pblood.engine.EngineError { msg } => return .Failed { msg: "engine: $msg" },
         color.CurveError { .. } => return .Failed { msg: "built-in LUT" },
     }
     e.set_output(.Display)
-    let (film, ready, text) = open_film(e, o.film, o.lut) catch {
+    let (film, ready, text, root) = open_film(e, o.film, o.lut) catch {
         OpenError { msg } => { e.close(); return .Failed { msg } },
     }
 
     let s = open_state(film, text)
+    s.root = root
     s.strict = o.strict
     s.width = o.width
     s.height = o.height
@@ -398,6 +404,16 @@ priv fn session(o: ViewOptions, steps: [Step], face: bool, mut movies: Movies) -
         if s.want_movie is .Some(_) {
             let (format, times) = std.mem.replace(mut s.want_movie, .None) ?? ("", 1)
             start_movie(mut movies, s, format, times) catch { NoMovie { msg } => { s.status = msg } }
+        }
+        if s.want_pack {
+            s.want_pack = false
+            match try pack_film(s, e.system()) {
+                .Ok(dir) => {
+                    s.status = "gathered with its sources in $dir"
+                    if face { reveal(dir) }
+                },
+                .Err(NoMovie { msg }) => { s.status = msg },
+            }
         }
         if s.want_save { st_film = save_first(o.film, st_film, mut s) }
         if s.quit { break }

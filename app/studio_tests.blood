@@ -270,3 +270,28 @@ test "an export is the film on screen, or what loops, under a name of its own" {
     assert s.want_movie == .Some(("hevc", 2))
     assert plain_word(" My film: 2/3 ") == "My_film_23" && plain_word("///") == "film" && last_line("a\nb \n\n") == "b"
 }
+
+test "a film gathered with its sources is in the list, opens in its folder and is copied out of it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("films/notes")?
+        std.sys.Fs.make_dir_all("looks")?
+        std.sys.Fs.write("looks/a.cube", std.bytes.of_str("one"))?
+        let text = "{\"name\":\"boxed\",\"lut\":\"looks/a.cube\",\"shots\":[{\"seconds\":2,\"generator\":\"gel\"}]}"
+        let _ = pblood.pack.gather(text, "", "films/boxed", pblood.pack.Maker { version: "1", build: "a" })?
+        let all = films_there()
+        assert all.len() == 1
+        assert all[0].path == "films/boxed" && all[0].name == "boxed" && all[0].broken == ""
+        assert thumb_of(all[0].path) == "out/thumbs/boxed.png"
+        let copy = copy_film("films/boxed") catch { OpenError { msg } => msg }
+        assert copy == "films/boxed_copy.json"
+        assert pblood.pack.open(copy)?.film.lut == "films/boxed/sources/a.cube"
+
+        // an edit keeps the files of the folder, and the text keeps their names in it
+        let o = pblood.pack.open("films/boxed")?
+        let s = open_state(o.film, o.text)
+        s.root = o.root.clone()
+        update(mut s, Msg.AddShot, 0)
+        assert s.film.shots.len() == 2 && s.film.lut == "films/boxed/sources/a.cube"
+        assert s.doc.text.contains("\"sources/a.cube\"") && !s.doc.text.contains("films/boxed/sources")
+    }
+}

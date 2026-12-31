@@ -53,7 +53,7 @@ fn start_movie(mut m: Movies, s: State, format: str, times: u64) needs { std.sys
     let log = "$stem.log"
     let (args, out, part) = movie_args(s, format, times, film) ?? fail NoMovie { msg: "unknown format $format" }
     // a pair being compared is only on screen: the file on show is the one of the variation
-    let text = if paired(s) { pblood.shots.encode_film(s.film) } else { s.doc.text.clone() }
+    let text = if paired(s) { pblood.shots.encode_film(s.film) } else { pblood.pack.detached(s.doc.text, s.root) catch { _ => fail NoMovie { msg: "cannot export: the film does not read" } } }
     try { std.sys.Fs.make_dir_all("out")?; std.sys.Fs.write_atomic(film, std.bytes.of_str(text))? } catch { e => fail NoMovie { msg: "cannot export: ${e.kind} ${e.path}" } }
     let cmd = std.sys.command(std.sys.Process.self_path() catch { e => fail NoMovie { msg: "cannot export: ${e.kind}" } })
     for a in args { cmd.args.push(a.clone()) }
@@ -99,6 +99,36 @@ fn last_line(text: str) -> str {
     out
 }
 
+/// Shows a file of ours in the Finder.
+priv fn reveal(path: str) needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command("/usr/bin/open")
+    cmd.args.push("-R")
+    cmd.args.push(path.clone())
+    let shown: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if shown is .None { std.sys.Stdio.eprintln("pblood: cannot show $path in the Finder") }
+}
+
+/// Gathers the film as it is on screen with its sources, in a folder nobody has yet, and says where.
+/// `system` is what it is drawn on.
+fn pack_film(s: State, system: str) -> str needs { std.sys.Fs, std.sys.Process } fails { NoMovie } {
+    if !s.lut.is_empty() { fail NoMovie { msg: "not gathered: --lut is not in the film" } }
+    let text = if paired(s) { pblood.shots.encode_film(s.film) } else { s.doc.text.clone() }
+    let stem = "out/${plain_word(s.film_name)}_pack"
+    let dir = stem.clone()
+    let k: u64 = 2
+    while std.sys.Fs.exists(dir) ?? false { dir = "${stem}_$k"; k += 1 }
+    // what a comparison shows was already placed
+    let root = if paired(s) { "" } else { s.root.clone() }
+    let me = pblood.pack.me(pblood.VERSION, system) catch { e => fail NoMovie { msg: "not gathered: ${e.kind} ${e.path}" } }
+    let _ = pblood.pack.gather(text, root, dir, me) catch {
+        pblood.pack.Bad { msg } => fail NoMovie { msg: msg.replace("\n  ", " ") },
+        pblood.agent.Refused { msg } => fail NoMovie { msg: "not gathered: $msg" },
+        pblood.shots.SpecError { msg } => fail NoMovie { msg: "not gathered: $msg" },
+        std.sys.IoError { kind, path } => fail NoMovie { msg: "not gathered: $kind $path" },
+    }
+    dir
+}
+
 /// Whether `line` was about an export, wherever the window is: then it is done.
 fn movie_heard(mut m: Movies, line: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let got: Option<Did> = try std.json.decode<Did>(line)
@@ -107,12 +137,7 @@ fn movie_heard(mut m: Movies, line: str) -> bool needs { std.sys.Fs, std.sys.Pro
     if m.all.len() == 0 { return true }
     let i = m.all.len() - 1
     if d.act == "show_export" {
-        let out = m.all[i].out.clone()
-        let cmd = std.sys.command("/usr/bin/open")
-        cmd.args.push("-R")
-        cmd.args.push(out)
-        let shown: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-        if shown is .None { std.sys.Stdio.eprintln("pblood: cannot show the film in the Finder") }
+        reveal(m.all[i].out)
     } else if m.all[i].end.is_empty() {
         let pid = m.all[i].child.pid().to_u64()
         std.sys.Process.kill(pid, 15) ?? ()

@@ -21,6 +21,8 @@ pub enum Msg {
     Loop
     CopyLoop
     CopyExport
+    /// Gathers the film with its sources.
+    Pack
     /// Writes the film as a movie of `times` the size of HD.
     Export { format: str, times: u64 }
     /// Shows the other of the two variations compared, or number `i` of them.
@@ -204,12 +206,15 @@ pub struct State {
     pub path: str = ""
     /// `--lut`, applied on top of the film without being written to it.
     pub lut: str = ""
+    /// The folder the film was gathered in with its sources, "" for another.
+    pub root: str = ""
     pub tab: u32 = 0
     pub active: Option<Target> = .None
     pub pending: bool = false
     pub settle_at: u64 = 0
     pub want_save: bool = false
     pub want_movie: Option<(str, u64)> = .None
+    pub want_pack: bool = false
     /// Nobody is at the window any more.
     pub alone: bool = false
     /// The file changed on disk while edits were waiting to be saved.
@@ -274,6 +279,7 @@ priv fn follow(mut s: State) {
 /// Takes `s.doc.text` as the film. The text was checked when it was written.
 fn adopt(mut s: State, wait: u64, now: u64) {
     let film = pblood.shots.decode_film(s.doc.text) catch { pblood.shots.SpecError { msg } => { s.status = msg; return } }
+    film = pblood.pack.placed(film, s.root)
     if !s.lut.is_empty() { film.use_lut(s.lut) }
     s.film = film
     follow_sides(mut s)
@@ -385,6 +391,7 @@ pub fn update(mut s: State, move msg: Msg, now: u64) {
         },
         Msg.CopyLoop => { if s.span is .Some(p) { s.to_copy = "--from ${p.first} --to ${p.last}"; s.copy_note = "" } },
         Msg.Export { format, times } => { s.want_movie = .Some((format, times)); s.status = "" },
+        Msg.Pack => { s.want_pack = true; s.status = "" },
         Msg.CopyExport => { s.to_copy = s.export_line(); s.copy_note = s.not_exported() },
         Msg.Flip => { flip(mut s, now) },
         Msg.Show { i } => { if i != s.shown { flip(mut s, now) } },

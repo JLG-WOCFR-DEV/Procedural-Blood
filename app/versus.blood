@@ -18,6 +18,7 @@ fn paired(s: State) -> bool { s.sides.len() == 2 }
 /// The film of the document with `patch` on the shot compared.
 priv fn patched(s: State, patch: str) -> pblood.shots.Film fails { pblood.agent.Refused, pblood.shots.SpecError } {
     let film = pblood.shots.decode_film(pblood.agent.apply(s.doc.text, s.sides_shot, .Patch { json: patch.clone() })?)?
+    film = pblood.pack.placed(film, s.root)
     if !s.lut.is_empty() { film.use_lut(s.lut) }
     film
 }

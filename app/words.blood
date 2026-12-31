@@ -104,6 +104,7 @@ fn understood(s: State, line: str) -> Option<Msg> {
         "copy_loop" => .Some(Msg.CopyLoop),
         // `id` the format, `n` 1 for HD and 2 for 4K
         "export" => .Some(Msg.Export { format: d.id.clone(), times: if n > 1 { 2 } else { 1 } }),
+        "pack" => .Some(Msg.Pack),
         "copy_export" => .Some(Msg.CopyExport),
         "flip" => .Some(Msg.Flip),
         "show_side" => .Some(Msg.Show { i: frames(n) }),

@@ -1,5 +1,5 @@
 /// The list of films the studio opens on: a picture of each, a new one, a copy. The films are the
-/// files of `films/`; the pictures are kept in `out/thumbs/`, drawn again when their film changes.
+/// files of `films/`, and the folders there that hold a film with its sources; the pictures are kept in `out/thumbs/`, drawn again when their film changes.
 namespace pblood.app
 
 const FILMS_DIR: str = "films"
@@ -35,11 +35,12 @@ fn films_there() -> Vec<CardShown> needs { std.sys.Fs } {
     let out: Vec<CardShown> = []
     let all = std.sys.Fs.list(FILMS_DIR) ?? []
     for f in all {
-        if f.hidden || !f.name.ends_with(".json") { continue }
         let path = "$FILMS_DIR/${f.name}"
-        let when = stamp_of(path).mtime_ns
+        let at = pblood.pack.film_at(path)
+        if f.hidden || (!f.name.ends_with(".json") && at == path) { continue }
+        let when = stamp_of(at).mtime_ns
         let card = CardShown { path: path.clone(), name: stem_of(path), seconds: 0.0, fps: 0, shots: 0, gens: [], picture: "", when, broken: "" }
-        let text: Option<str> = try std.sys.Fs.read_text(path)
+        let text: Option<str> = try std.sys.Fs.read_text(at)
         match try pblood.shots.decode_film(text ?? "") {
             _ if text is .None => { card.broken = "cannot be read" },
             .Ok(film) => {
@@ -73,7 +74,7 @@ priv fn best_shot(f: pblood.shots.Film) -> u64 {
 
 /// Draws the picture of a film; false when it could not.
 priv fn draw_thumb(e: pblood.engine.Engine, path: str) -> bool needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } {
-    let (film, ready, _) = open_film(e, path, "") catch { OpenError { .. } => return false }
+    let (film, ready, _, _) = open_film(e, path, "") catch { OpenError { .. } => return false }
     let i = best_shot(film)
     let at = ((film.starts()[i] + film.shots[i].seconds * 0.55) * film.fps.to_f64()).to_u64()
     let rep = pblood.export.Report {}
@@ -108,7 +109,11 @@ priv fn put_film(name: str, text: str) -> str needs { std.sys.Fs } fails { OpenE
 
 /// A copy of a film under another name.
 priv fn copy_film(path: str) -> str needs { std.sys.Fs } fails { OpenError } {
-    let text = std.sys.Fs.read_text(path) catch { _ => fail OpenError { msg: "cannot read $path" } }
+    let o = pblood.pack.open(path) catch {
+        pblood.pack.Bad { msg } => fail OpenError { msg: msg.replace("\n  ", " ") },
+        _ => fail OpenError { msg: "cannot read $path" },
+    }
+    let text = pblood.pack.detached(o.text, o.root) catch { _ => fail OpenError { msg: "cannot read $path" } }
     let name = "${stem_of(path)}_copy"
     put_film(name, pblood.agent.merge(text, pblood.json.object(["name"], [std.json.encode(name)])) catch { pblood.agent.Refused { msg } => fail OpenError { msg } })?
 }

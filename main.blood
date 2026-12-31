@@ -33,6 +33,9 @@
 ///   pblood graph  --film PATH [--out PATH]         the film as a typed graph of nodes, as JSON
 ///   pblood graph  --graph PATH [--out PATH]        check a graph and write the film it describes
 ///   pblood graph                                   the node kinds, their inputs and settings
+///   pblood pack   --film PATH [--out DIR]          the film with its LUTs and its sound, in a new folder that can be moved
+///   pblood check  --film PATH                      its LUTs and its sound: there, missing or changed
+///                                                  everywhere, --film also takes such a folder
 ///   pblood mcp                                     serve the film tools to an agent, on stdio
 ///   pblood header                                  write the generated MSL and C contract headers
 ///   pblood score  --film PATH [--out PATH]         write the film's soundtrack as WAV
@@ -185,6 +188,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
     if !a.sort.is_empty() && a.like is .Some(_) { fail Usage { msg: "give either --sort or --like" } }
     if !a.graph.is_empty() && a.cmd != "graph" { fail Usage { msg: "--graph is for the graph command: pblood graph --graph PATH --out film.json" } }
     if !a.graph.is_empty() && !a.film.is_empty() { fail Usage { msg: "give either --film or --graph" } }
+    if (a.cmd is "pack" | "check") && (a.film.is_empty() || !a.lut.is_empty()) { fail Usage { msg: "${a.cmd} needs --film, and takes the film as it is, without --lut" } }
     if a.passes && a.format != .Exr { fail Usage { msg: "--passes needs --format exr" } }
     if a.resume && !a.format.sequence() { fail Usage { msg: "--resume needs --format png16 or exr: a video file cannot be continued" } }
     if a.plan && (!a.resume || a.cmd != "render") { fail Usage { msg: "--plan is for render with --resume: pblood render --format exr --out DIR --resume --plan" } }
@@ -193,9 +197,44 @@ pub fn parse_args(argv: [str]) -> Args fails { Usage } {
 
 priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$s\n")) ?? () }
 
-priv fn load_film(a: Args) -> pblood.shots.Film needs { std.sys.Fs } fails { pblood.shots.SpecError, std.sys.IoError, std.Malformed } {
-    if a.film.is_empty() { pblood.shots.specimen_01() }
-    else { pblood.shots.load_film_file(a.film)? }
+priv fn load_film(a: Args) -> pblood.shots.Film needs { std.sys.Fs } fails { pblood.pack.Bad, pblood.shots.SpecError, std.sys.IoError, std.Malformed } { load(a)?.film }
+
+priv fn load(a: Args) -> pblood.pack.Opened needs { std.sys.Fs } fails { pblood.pack.Bad, pblood.shots.SpecError, std.sys.IoError, std.Malformed } {
+    if a.film.is_empty() { return pblood.pack.Opened { film: pblood.shots.specimen_01(), text: "" } }
+    pblood.pack.open(a.film)?
+}
+
+/// Says why the pictures may not be those of whoever gathered the film.
+priv fn say_notes(o: pblood.pack.Opened, system: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if o.root.is_empty() { return }
+    for n in o.notes(pblood.pack.me(VERSION, system)?) { say("note: $n") }
+}
+
+priv fn cmd_pack(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { pblood.pack.Bad, pblood.agent.Refused, pblood.shots.SpecError, pblood.engine.EngineError, color.CurveError, std.sys.IoError, std.Malformed } {
+    let o = load(a)?
+    let e = pblood.assets.open_engine(64, 64, a.strict)?
+    let system = e.system()
+    e.close()
+    let dir = if a.out.is_empty() { "out/${o.film.name}_pack" } else { a.out.clone() }
+    let m = pblood.pack.gather(o.text, o.root, dir, pblood.pack.me(VERSION, system)?)?
+    for s in m.sources { say("  ${s.path}  ${pblood.stats.mib(s.bytes)} MiB  ${s.blake3[0..16]}  was ${s.was}") }
+    say("wrote $dir: ${pblood.pack.FILM}, ${m.sources.len()} ${if m.sources.len() == 1 { "source" } else { "sources" }} and ${pblood.pack.MANIFEST}")
+    say("draw it from anywhere: pblood render --film $dir")
+}
+
+priv fn cmd_check(a: Args) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { pblood.pack.Bad, pblood.shots.SpecError, std.sys.IoError, std.Malformed } {
+    let o = load(a)?
+    say_notes(o, "")?
+    if o.manifest is .Some(m) {
+        for s in m.sources { say("  ${s.path}  ${s.blake3[0..16]}  as it was gathered") }
+        say("${o.film.name}: the ${m.sources.len()} files it was gathered with are there, unchanged")
+        return
+    }
+    let bad: Vec<str> = []
+    let all = pblood.pack.named(o.film)
+    for p in all { if std.sys.Fs.exists(p)? { say("  $p  there") } else { bad.push("$p is missing") } }
+    if bad.len() > 0 { fail pblood.pack.Bad { msg: "${o.film.name} cannot be drawn:\n  ${std.text.join(bad, "\n  ")}" } }
+    say(if all.len() == 0 { "${o.film.name} needs no file but its own" } else { "${o.film.name}: the ${all.len()} files it names are there" })
 }
 
 priv fn open_for_film(a: Args, mut film: pblood.shots.Film) -> (pblood.engine.Engine, pblood.assets.Prepared) needs { pblood.engine.Native, std.sys.Fs } fails { pblood.engine.EngineError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {
@@ -213,7 +252,7 @@ priv fn cmd_header() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError
     for p in pblood.contract.Plane.all() { say("  g${p.slot()} ${p.label()} ${p.format()}") }
 }
 
-priv fn cmd_score(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { pblood.shots.SpecError, audio.Error, std.sys.IoError, std.Malformed } {
+priv fn cmd_score(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { pblood.pack.Bad, pblood.shots.SpecError, audio.Error, std.sys.IoError, std.Malformed } {
     let film = load_film(a)?
     let t0 = std.perf.now_ns()
     let path = pblood.export.write_sound(pblood.assets.soundtrack(film)?, if a.out.is_empty() { "out/${film.name}.wav" } else { a.out.clone() })?
@@ -266,10 +305,12 @@ priv fn print_report(label: str, rep: pblood.export.Report, e: pblood.engine.Eng
     say("  rss ${pblood.stats.mib(pblood.engine.Native.rss())} MiB, footprint ${pblood.stats.mib(pblood.engine.Native.footprint())} MiB, gpu alloc ${pblood.stats.mib(pblood.engine.Native.gpu_allocated(e.handle))} MiB")
 }
 
-priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, image.Error, std.sys.IoError, std.Malformed } {
-    let film = load_film(a)?
+priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { pblood.pack.Bad, pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, image.Error, std.sys.IoError, std.Malformed } {
+    let opened = load(a)?
+    let film = opened.film.clone()
     let (e, ready) = open_for_film(a, mut film)?
     defer e.close()
+    say_notes(opened, e.system())?
     let last = std.num.min(a.last, film.total_frames() - 1)
     let seq = a.format.sequence()
     let out = if !a.out.is_empty() {
@@ -314,7 +355,7 @@ priv fn cmd_render(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Pr
     }
 }
 
-priv fn cmd_estimate(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, image.Error, std.sys.IoError, std.Malformed } {
+priv fn cmd_estimate(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { pblood.pack.Bad, pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, image.Error, std.sys.IoError, std.Malformed } {
     let film = load_film(a)?
     let (e, ready) = open_for_film(a, mut film)?
     defer e.close()
@@ -335,7 +376,7 @@ priv fn ground_of(a: Args, film: pblood.shots.Film) -> pblood.export.Ground need
     pblood.export.Ground { width: a.width, height: a.height, linear: a.format == .Exr, engine: "${a.strict} $build", luts }
 }
 
-priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.export.ExportError, pblood.shots.SpecError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {
+priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.pack.Bad, pblood.engine.EngineError, pblood.export.ExportError, pblood.shots.SpecError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {
     let film = load_film(a)?
     let (e, ready) = open_for_film(a, mut film)?
     defer e.close()
@@ -354,7 +395,7 @@ priv fn cmd_bench(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Std
     print_report("bench", rep, e, "encode     ")
 }
 
-priv fn cmd_suite(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {
+priv fn cmd_suite(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.pack.Bad, pblood.engine.EngineError, pblood.shots.SpecError, pblood.export.ExportError, color.CurveError, color.CubeError, audio.Error, std.sys.IoError, std.Malformed } {
     let film = if a.film.is_empty() { pblood.shots.load_film_file("films/launch_01.json")? } else { load_film(a)? }
     let (e, ready) = open_for_film(a, mut film)?
     defer e.close()
@@ -405,9 +446,11 @@ priv fn cmd_golden(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.St
     if !v.ok { fail pblood.export.ExportError { msg: "the pictures are not the recorded ones" } }
 }
 
-priv fn cmd_vary(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.vary.Bad, pblood.agent.Refused, pblood.engine.EngineError, pblood.shots.SpecError, color.CurveError, image.Error, std.sys.IoError, std.Malformed } {
-    let text = std.sys.Fs.read_text(a.film)?
-    let film = pblood.shots.decode_film(text)?
+priv fn cmd_vary(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.pack.Bad, pblood.vary.Bad, pblood.agent.Refused, pblood.engine.EngineError, pblood.shots.SpecError, color.CurveError, image.Error, std.sys.IoError, std.Malformed } {
+    let opened = pblood.pack.open(a.film)?
+    // what is written elsewhere finds its files too
+    let text = pblood.pack.detached(opened.text, opened.root)?
+    let film = opened.film
     if a.shot >= film.shots.len() { fail pblood.vary.Bad { msg: "no shot ${a.shot}: the film has ${film.shots.len()}, numbered from 0" } }
     let shot = film.shots[a.shot]
     if a.pick is .Some(k) {
@@ -438,7 +481,7 @@ priv fn cmd_vary(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdi
     say("compare two in motion: pblood view --film ${a.film} --shot ${a.shot} --seed ${a.seed} --spread ${a.spread} --compare NUMBER,NUMBER")
 }
 
-priv fn cmd_focus(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.engine.EngineError, pblood.export.ExportError, pblood.shots.SpecError, color.CurveError, color.CubeError, audio.Error, image.Error, std.sys.IoError, std.Malformed } {
+priv fn cmd_focus(a: Args) needs { pblood.engine.Native, std.sys.Fs, std.sys.Stdio } fails { pblood.pack.Bad, pblood.engine.EngineError, pblood.export.ExportError, pblood.shots.SpecError, color.CurveError, color.CubeError, audio.Error, image.Error, std.sys.IoError, std.Malformed } {
     let film = load_film(a)?
     if a.frame >= film.total_frames() { fail pblood.export.ExportError { msg: "no frame ${a.frame}: the film has ${film.total_frames()}, numbered from 0" } }
     if !a.lut.is_empty() { film.use_lut(a.lut) }
@@ -484,6 +527,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     let a = parse_args(argv) catch {
         Usage { msg } => { say("pblood: $msg"); return 2 }
     }
+    // a folder stands for the film gathered in it
+    if !a.film.is_empty() { a.film = pblood.pack.film_at(a.film) }
     provide { pblood.engine.Face, pblood.engine.Native, std.tasks.PoolTasks } {
         try {
             if a.cmd == "header" { cmd_header()? }
@@ -499,6 +544,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             else if a.cmd == "vary" { cmd_vary(a)? }
             else if a.cmd == "focus" { cmd_focus(a)? }
             else if a.cmd == "triplets" { cmd_triplets(a)? }
+            else if a.cmd == "pack" { cmd_pack(a)? }
+            else if a.cmd == "check" { cmd_check(a)? }
             else if a.cmd == "mcp" { pblood.agent.serve(VERSION)? }
             else if a.cmd == "view" { 
                 return pblood.app.run(pblood.app.ViewOptions {
@@ -512,6 +559,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         } catch {
             pblood.engine.EngineError { msg } => { say("pblood: engine: $msg"); 1 },
             pblood.shots.SpecError { msg } => { say("pblood: film: $msg"); 1 },
+            pblood.pack.Bad { msg } => { say("pblood: $msg"); 1 },
             pblood.trial.Bad { msg } => { say("pblood: triplets: $msg"); 1 },
             pblood.vary.Bad { msg } => { say("pblood: vary: $msg"); 1 },
             pblood.agent.Refused { msg } => { say("pblood: film: $msg"); 1 },

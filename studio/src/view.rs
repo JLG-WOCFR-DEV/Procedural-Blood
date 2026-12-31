@@ -248,6 +248,15 @@ fn export(s: &Ui, k: &Kit, e: Export, layer: &mut Vec<El>) {
                 })
                 .build(k),
         )
+        .child(
+            Button::new("Pack with sources")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut Ui| {
+                    s.export = None;
+                    s.tell(did("pack"));
+                })
+                .build(k),
+        )
         .child(el().grow(1.0))
         .child(Button::new("Cancel").variant(ButtonVariant::Neutral).on_press(|s: &mut Ui| s.export = None).build(k))
         .child(
@@ -260,12 +269,12 @@ fn export(s: &Ui, k: &Kit, e: Export, layer: &mut Vec<El>) {
         .w_full()
         .padding(16.0)
         .gap(14.0)
-        .child(SegmentedControl::new(&names, Some(e.format)).key("format").label("Format").width(Some(428.0)).on_pick(set(|e, i| e.format = i)).build(k))
+        .child(SegmentedControl::new(&names, Some(e.format)).key("format").label("Format").width(Some(468.0)).on_pick(set(|e, i| e.format = i)).build(k))
         .child(text(FORMATS[e.format].2).font(k.ty.small).color(k.c.text_muted))
         .child(SegmentedControl::new(&["1080p", "4K"], Some(usize::from(e.large))).key("size").label("Size").width(Some(200.0)).on_pick(set(|e, i| e.large = i == 1)).build(k))
         .child(text(part).font(k.ty.small).color(k.c.text_muted))
         .child(foot);
-    Dialog::new("export", "Export the film").width(460.0).fit().open(true).on_close(|s: &mut Ui| s.export = None).child(body).build(k, layer);
+    Dialog::new("export", "Export the film").width(500.0).fit().open(true).on_close(|s: &mut Ui| s.export = None).child(body).build(k, layer);
 }
 
 /// How the last export is doing.

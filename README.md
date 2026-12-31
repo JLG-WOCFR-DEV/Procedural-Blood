@@ -42,6 +42,11 @@ open "build/Procedural Blood.app"            # or: ./build/pblood, and with a fi
 ./build/pblood render --film films/launch_01.json --format exr --passes --out out/launch_exr --resume --plan   # what would an edit redraw, and why?
 ./build/pblood render --film films/launch_01.json --format exr --passes --out out/launch_exr --resume   # after an interruption, or an edit
 
+# The film with its LUTs and its sound, in one folder to move, keep or send
+./build/pblood pack --film films/launch_01.json --out out/launch_pack             # film.json, sources/, sources.json
+./build/pblood check --film out/launch_pack                                       # is everything there, and unchanged?
+./build/pblood render --film out/launch_pack --preset master                      # from wherever the folder now is
+
 # After any change to the shaders or the engine: does it still draw the recorded pictures?
 ./build/pblood golden                                                            # `--bless` records what this build draws
 
@@ -436,6 +441,27 @@ EXR export with its passes. The EXR frames are also in the 1080p set: when they 
     `exr`, which is taken before them; and after a moved cut, an `exr` that only changed number is renamed. A `png16` is not: its grain follows the number.
   - Another size, precision or build redraws everything. Each file is read again and compared with its hash before being kept.
 
+### A film with its sources
+
+A film names its LUTs and its sound by their path, seen from where the program runs. `pblood pack` gathers them, to move the film or to keep it:
+
+```
+out/launch_pack/
+  film.json       the film as it was written, except for the names of its files
+  sources/        its LUTs and its sound
+  sources.json    the BLAKE3 digest of each, the version and build of the engine, the macOS and the GPU
+```
+
+- **`--film` takes the folder** as it takes a film, in every command and in the studio. Put in `films/`, it is in the list of films.
+- **Checked before the first frame.** The files are looked for in the folder and nowhere else. If one is missing, changed or was never gathered, nothing is
+  drawn and the error names each: `sources/a.cube is missing (it was looks/a.cube)`.
+- **Notes, not errors**: a `film.json` edited since, another build of the engine, another macOS or GPU. The film is drawn, but the pictures may differ.
+- **Nothing is overwritten**: `--out` must be a new folder. If a file is missing, no folder is made.
+- Not in the folder: the engine itself, and the fonts of the titles, which belong to macOS. A file given by its whole path keeps only its name in
+  `sources.json`, so that the folders of its author do not travel.
+
+In the studio, `Pack with sources` (in `Export`) gathers the film as it is on screen, unsaved edits included.
+
 ### The studio
 
 `Procedural Blood.app`, or `./build/pblood`, opens on the films there are. Click one to open it, duplicate it, or press Cmd+N for a new one:
@@ -580,6 +606,7 @@ export    FFmpeg pipe, PNG16 or EXR             <----  FINISH  ACES, LUT A/B, gr
 | `films/*.json` | `launch_01` (25.5 s showcase), `physarum_01` (24 s), `layers_01` (13 s, merged layers), `pulse_01` (15 s, layers with their own light, driven by sound), `trail_01` (15 s, trails), `wake_01` (21.8 s, several trails, animated, borrowed, driven by sound), `germination_01` and `germination_02` (22 s, cut by an agent through the MCP server), `dna_01` (52 s, a title sequence made of gels, 2.39:1), `specimen_01` and `specimen_02_all6` (references) |
 | `engine/native.blood`, `engine/assets.blood` | `extern service` over Metal engine, `.cube` LUT + blue noise upload |
 | `export/export.blood`, `export/exr.blood` | pipelined FFmpeg ProRes/HEVC/H.264/FFV1 export, PNG16 and EXR sequences, BLAKE3 `--verify` |
+| `export/pack.blood` | a film gathered with its sources: `pack`, `check`, and what is checked before drawing |
 | `export/redo.blood` | `--resume` and `--plan`: what a frame is drawn from, what an edit leaves to keep |
 | `export/golden.blood`, `golden/` | reference film and its recorded hashes, per macOS build and GPU |
 | `export/estimate.blood`, `export/motion.blood`, `export/sound.blood` | how long an export will take, what moves in a film, level of the soundtrack |

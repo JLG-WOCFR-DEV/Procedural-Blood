@@ -476,9 +476,16 @@ quelques passages et de comparer deux variantes en mouvement. Les critères ci-d
 
   - **Limites** : PNG16 et EXR seulement, une vidéo se refait en entier. En PNG16, le grain suit le numéro de l'image : une coupe déplacée refait la suite. Dans `wake_01`, les
     traînées écoutent la bande-son, écrite d'après les coupes : en déplacer une refait presque tout.
-- [ ] **Emporter un film avec ses sources.** Rassembler dans un dossier le JSON, les LUT et le son externe, avec leurs
+- [x] **Emporter un film avec ses sources.** Rassembler dans un dossier le JSON, les LUT et le son externe, avec leurs
   empreintes et la version du moteur. Déplacer le dossier, rendre sans accès aux originaux sur la même machine et comparer
   les images et le son décodé. Retirer ensuite une LUT et vérifier que le contrôle la nomme avant la première image.
+  - `pblood pack` écrit `film.json`, `sources/` et `sources.json`. `pblood check` contrôle un film sans rien dessiner. Toutes les commandes et le studio prennent le dossier
+    à la place d'un film ; le studio a un bouton `Pack with sources`.
+  - **Vérifié** : film de 3 s à 60 images/s, avec deux LUT de même nom à la casse près et un WAV. Dossier déplacé, originaux rendus illisibles, rendu depuis un autre
+    répertoire : les 180 PNG 16 bits sont identiques à l'octet près, comme l'image et le son décodés en FFV1 et en HEVC. Une LUT retirée ou modifiée est nommée, et aucun
+    fichier n'est écrit. Les 132 images de référence n'ont pas bougé.
+  - **Limites** : le moteur et les polices des titres ne sont pas dans le dossier. Avec une autre version du moteur, un autre macOS ou un autre GPU, le film est rendu et une
+    note prévient que les images peuvent changer. Jamais essayé sur une autre machine.
 
 ---
 

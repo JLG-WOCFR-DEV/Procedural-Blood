@@ -1,0 +1,127 @@
+namespace pblood.pack
+
+const PACKED: str = "{\"name\":\"two\",\"fps\":24,\"lut\":\"looks/a.cube\",\"audio\":\"/Users/me/sound/a.wav\",\"shots\":[{\"seconds\":1,\"generator\":\"gel\"},{\"seconds\":1,\"generator\":\"gel\",\"lut\":\"other/A.cube\",\"zoom_to\":1.3},{\"seconds\":1,\"generator\":\"gel\",\"lut\":\"looks/a.cube\"}]}"
+
+fn a_maker() -> Maker { Maker { version: "1.0", build: "aaaa", system: "here" } }
+
+/// The folder `box` with the film above, made from three files.
+fn boxed() -> Manifest needs { std.sys.Fs } fails { Bad, pblood.agent.Refused, pblood.shots.SpecError, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("looks")?
+    std.sys.Fs.make_dir_all("other")?
+    std.sys.Fs.make_dir_all("/Users/me/sound")?
+    std.sys.Fs.write("looks/a.cube", std.bytes.of_str("one"))?
+    std.sys.Fs.write("other/A.cube", std.bytes.of_str("two"))?
+    std.sys.Fs.write("/Users/me/sound/a.wav", std.bytes.of_str("three"))?
+    gather(PACKED, "", "box", a_maker())?
+}
+
+fn why_not(dir: str) -> str needs { std.sys.Fs } fails { pblood.agent.Refused, pblood.shots.SpecError, std.sys.IoError } {
+    let _ = gather(PACKED, "", dir, a_maker())? catch { Bad { msg } => return msg, _ => ? }
+    ""
+}
+
+fn why_shut(path: str) -> str needs { std.sys.Fs } fails { pblood.shots.SpecError, std.sys.IoError, std.Malformed } {
+    let _ = open(path)? catch { Bad { msg } => return msg, _ => ? }
+    ""
+}
+
+test "a film leaves with its files, whose names stay apart whatever their case" {
+    provide { std.sys.MemFs } {
+        let m = boxed()?
+        assert m.sources.len() == 3
+        assert m.sources[0].path == "sources/a.cube"
+        assert m.sources[1].path == "sources/A_2.cube"
+        assert m.sources[2].path == "sources/a.wav"
+        assert std.sys.Fs.read_text("box/sources/A_2.cube")? == "two"
+        let o = open("box")?
+        assert o.film.lut == "box/sources/a.cube"
+        assert o.film.shots[0].lut == ""
+        assert o.film.shots[1].lut == "box/sources/A_2.cube"
+        assert o.film.shots[2].lut == "box/sources/a.cube"
+        assert o.film.audio == "box/sources/a.wav"
+        // the rest is as it was written
+        assert o.film.shots[1].zoom_to == 1.3
+        assert o.text.contains("\"zoom_to\"") && !o.text.contains("\"seed\"")
+    }
+}
+
+test "the folders of the author do not travel" {
+    provide { std.sys.MemFs } {
+        let m = boxed()?
+        assert m.sources[2].was == "a.wav"
+        assert m.sources[0].was == "looks/a.cube"
+        assert !std.sys.Fs.read_text("box/sources.json")?.contains("/Users")
+        assert !std.sys.Fs.read_text("box/film.json")?.contains("/Users")
+    }
+}
+
+test "every file missing or changed is named, with what it was" {
+    provide { std.sys.MemFs } {
+        let _ = boxed()?
+        std.sys.Fs.remove("box/sources/A_2.cube")?
+        std.sys.Fs.write("box/sources/a.wav", std.bytes.of_str("else"))?
+        let said = why_shut("box/film.json")?
+        assert said.contains("sources/A_2.cube is missing (it was other/A.cube)")
+        assert said.contains("sources/a.wav is no longer the file that was gathered (it was a.wav)")
+        assert !said.contains("sources/a.cube")
+    }
+}
+
+test "a gathered film never looks outside its folder" {
+    provide { std.sys.MemFs } {
+        let _ = boxed()?
+        let text = std.sys.Fs.read_text("box/film.json")?
+        std.sys.Fs.write("box/film.json", std.bytes.of_str(text.replace("sources/a.wav", "/Users/me/sound/a.wav")))?
+        assert why_shut("box")?.contains("/Users/me/sound/a.wav is not one of the sources")
+        std.sys.Fs.write("box/film.json", std.bytes.of_str(text))?
+        let list = std.sys.Fs.read_text("box/sources.json")?
+        std.sys.Fs.write("box/sources.json", std.bytes.of_str(list.replace("sources/a.wav", "sources/../../a.wav")))?
+        assert why_shut("box")?.contains("out of its folder")
+    }
+}
+
+test "nothing is written when a file is missing, or over what is there" {
+    provide { std.sys.MemFs } {
+        let _ = boxed()?
+        assert why_not("box")?.contains("already exists")
+        std.sys.Fs.remove("other/A.cube")?
+        assert why_not("crate")?.contains("other/A.cube is missing")
+        assert !std.sys.Fs.exists("crate")?
+    }
+}
+
+test "a gathered film can be gathered again, and copied elsewhere" {
+    provide { std.sys.MemFs } {
+        let _ = boxed()?
+        let o = open("box")?
+        let m = gather(o.text, o.root, "deeper/crate", a_maker())?
+        assert m.sources.len() == 3
+        assert why_shut("deeper/crate")? == ""
+        let copy = pblood.shots.decode_film(detached(o.text, o.root)?)?
+        assert copy.lut == "box/sources/a.cube" && copy.shots[1].lut == "box/sources/A_2.cube" && copy.audio == "box/sources/a.wav"
+    }
+}
+
+test "an edited film still opens and says so, like another engine or system" {
+    provide { std.sys.MemFs } {
+        let _ = boxed()?
+        assert open("box")?.notes(a_maker()).len() == 0
+        assert open("box")?.notes(Maker { version: "1.0", build: "bbbb", system: "there" }).len() == 2
+        let text = std.sys.Fs.read_text("box/film.json")?
+        std.sys.Fs.write("box/film.json", std.bytes.of_str(text.replace("1.3", "1.4")))?
+        let notes = open("box")?.notes(a_maker())
+        assert notes.len() == 1 && notes[0].contains("edited")
+    }
+}
+
+test "a film that was not gathered keeps its files where they were" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("films")?
+        std.sys.Fs.write("films/f.json", std.bytes.of_str(PACKED))?
+        let o = open("films/f.json")?
+        assert o.root == "" && o.film.lut == "looks/a.cube" && film_at("films") == "films"
+        assert named(o.film).len() == 3
+        assert named(pblood.shots.specimen_01()).len() == 0
+        assert detached(o.text, o.root)? == PACKED
+    }
+}

@@ -5,7 +5,7 @@ namespace pblood.export
 pub fn write_sound(sound: Option<audio.Buffer>, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, audio.Error } {
     let .Some(b) = sound else { return "" }
     let parent = std.path.parent(path) catch { std.NotFound { .. } => "." }
-    if parent != "." { std.sys.Fs.make_dir_all(parent)? }
+    if !(parent is "" | ".") { std.sys.Fs.make_dir_all(parent)? }
     std.sys.Fs.write(path, audio.encode_wav_i24(b)?)?
     path.clone()
 }

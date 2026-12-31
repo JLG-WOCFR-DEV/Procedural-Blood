@@ -359,7 +359,7 @@ pub fn run_ffmpeg(e: pblood.engine.Engine, film: pblood.shots.Film, a: pblood.sh
     let m = meter(o)
     let t0 = std.perf.now_ns()
     let parent = std.path.parent(o.dir) catch { std.NotFound { .. } => "." }
-    if parent != "." { std.sys.Fs.make_dir_all(parent)? }
+    if !(parent is "" | ".") { std.sys.Fs.make_dir_all(parent)? }
 
     let cmd = std.sys.command("ffmpeg")
     cmd.args = ffmpeg_args(o.format, e.width, e.height, film.fps, o.audio, o.first, o.dir)
